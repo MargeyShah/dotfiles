@@ -92,3 +92,87 @@ through a **netsh portproxy on the Windows host**:
   via its own `~/.ssh/allowed_signers` (`ssh_allowed_signers()`).
 - Single branch `main`; boxes auto-converge via the lazy-pull prompt. Push
   from any box; others pick it up on next shell start.
+- Multiple boxes push concurrently: if origin moved, `git fetch && git
+  rebase origin/main`, resolve conflicts faithfully (keep both sides'
+  intent), put new design work in a separate commit on top, then push.
+
+## DRY — single source per fact
+
+Before adding a new list or config surface, grep the repo for an existing
+source and **derive from it at runtime** instead of copying:
+
+- fleet boxes to connect to → `dotfiles/ssh/config` (parsed by `q()`)
+- "is this one of our machines" → `dotfiles/zsh/env.zsh` (`is_known_host`)
+- fleet pubkey mesh → `dotfiles/ssh/authorized_keys`
+- install constants (ports, IPs, versions) → `setup/lib.sh` section 1
+
+If you find a third copy of any of these, delete the copy. Verify against the
+real helpers (`line_present`, `is_known_host`, …) before trusting test mocks —
+they exist and have their own semantics.
+
+## Testing install-script changes — containers
+
+Never validate an install change only on a live host. Run it in a container,
+all affected targets, then clean up:
+
+- **ubuntu / wsl targets**: latest Ubuntu LTS image (`ubuntu:26.04` as of
+  2026-12). The script refuses root, so create a non-root user with
+  NOPASSWD sudo (`useradd -m ci; echo 'ci ALL=(ALL) NOPASSWD:ALL' >
+  /etc/sudoers.d/ci` — install `sudo` first if missing, `mkdir -p
+  /etc/sudoers.d`). Mount the repo rw at the user's `~/.scripts`. Two gotchas:
+  the bind mount auto-creates the parent dir root-owned → `chown` `/home/ci`
+  before running; set `TERM` (debconf falls back to Noninteractive otherwise).
+  Run: `bash .scripts/setup/fresh_install.sh --profile <p> --yes`, tee to a log.
+- **Bazzite target**: run the real image, not a simulation —
+  `docker run -d --privileged --security-opt seccomp=unconfined
+  --cap-add SYS_ADMIN -v $HOME/.scripts:/home/<user>/.scripts
+  ghcr.io/margeyshah/bazzite-gnome:latest /usr/lib/systemd/systemd`, wait for
+  systemd, then `docker exec` the install as the image's user. A fresh run
+  (`--profile dotfiles`) must do the host work AND provision the nested
+  Distrobox: `bazzite_core` (podman-docker check, host zsh, flameshot portal,
+  `create_container` from `setup/bazzite/distrobox.ini` → Ubuntu distrobox
+  sharing $HOME) then `provision_container()` re-runs the script inside it.
+  After that, re-run the install **inside the distrobox** (`distrobox enter
+  bazzite-ubuntu -- bash ~/.scripts/fresh_install.sh --profile dotfiles --yes`)
+  — it must be idempotent: `create_container` is guarded by `distrobox list`,
+  in-box detection is `is_distrobox` (distrobox exports `CONTAINER_ID`), and
+  GUI_APPS are skipped in-box. If the image won't boot systemd in a container,
+  fall back to the Ubuntu LTS container with `CONTAINER_ID` set (simulates the
+  in-box run) and say so in the report.
+- **Design decision (do not "fix")**: the bare-metal Bazzite host login shell
+  stays **bash**. `install_host_zsh` installs the Homebrew zsh but must not
+  change the login shell — the homebrew zsh lives under `$HOME/linuxbrew`, and
+  non-interactive ssh sessions exec the login shell in a minimal environment
+  where that home-path zsh (and its dotfiles/PATH) is unusable, which breaks
+  ssh exec/sftp. zsh is reached through the Distrobox toolchain (its distro
+  zsh, per `distrobox.ini`).
+- **Test all affected targets**: every profile (`server|desktop|disney|
+  dotfiles`) × family the change touches. A new function must degrade to a
+  clean no-op where it doesn't apply (see `wsl_inbound_ssh`'s
+  `OS == wsl` + `is_known_host` gates).
+- **Idempotency**: run the install **twice** in the same container; the second
+  run must be clean (no duplicates, no breakage, no new prompts).
+- **Prereq discipline**: the `dotfiles` profile must be self-contained —
+  `dotfile_setup` runs `install_deps` first. If a new dotfile config needs a
+  binary (git for the lazy-pull block, fzf + ssh for `q()`, awk for roster
+  parsing), the package must be in `install_deps` / an `app_*`. A fresh-user
+  container run is the check — don't rely on tools the live host happens to
+  have.
+- **Not containerizable**: mac — review those changes and verify on the real
+  machine.
+
+### Container cleanup afterwards (no wasted disk)
+
+Tear down every test artifact when done:
+
+```sh
+docker rm -f <test-container>
+docker rmi <test-image>          # e.g. ubuntu:26.04 if only pulled for the test
+docker volume prune -f           # only if no live workloads use volumes
+docker system df                 # before/after: confirm nothing was left
+```
+
+`podman` / `nerdctl` (containerd) are equivalent (`podman rm -f`,
+`podman image prune`). The bulk aliases `dstop && drm && ddelimages`
+(`dotfiles/zsh/aliases.zsh`) nuke *everything* — only on boxes with no live
+containers/images (element runs workloads; don't).

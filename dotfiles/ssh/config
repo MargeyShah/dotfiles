@@ -9,13 +9,21 @@
 
 Include ~/.ssh/config.local
 
+# Uniform layout: every box uses its own ~/.ssh/id_ed25519 (one key per box,
+# see dotfiles/ssh/authorized_keys for the mesh of pubkeys). q() derives its
+# picker list from this file, so the roster lives here and nowhere else.
+
 Host Pistachio pistachio
     HostName 192.168.0.2
     User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
 
 Host Macadamia macadamia
     HostName 192.168.0.3
     User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
 
 Host cashew
     HostName 192.168.0.166
@@ -28,4 +36,17 @@ Host Pine pine
     User margey
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+
+# Temporary: element is WSL2 (NAT), so dial it through the reverse tunnel to
+# pistachio (element-inbound.service) until .wslconfig networkingMode=mirrored
+# takes effect (wsl --shutdown). Afterwards replace with a direct "Host element".
+Host element-tunnel
+    HostName 192.168.0.2
+    Port 2224
+    User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+# octopi: not provisioned yet (unreachable, user "pi") — add a Host block here
+# once it gets an IP and a key, and append its pubkey to authorized_keys.
 

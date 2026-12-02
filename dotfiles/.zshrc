@@ -11,7 +11,10 @@ if [[ -o interactive && -d "$HOME/.scripts/.git" ]]; then
         print -n -- "$(date +%s)" > "$_df_stamp" 2>/dev/null
         if timeout 10 git -C "$HOME/.scripts" fetch origin main --quiet 2>/dev/null; then
             _df_behind=$(git -C "$HOME/.scripts" rev-list --count HEAD..origin/main 2>/dev/null)
-            _df_dirty=$(git -C "$HOME/.scripts" status --porcelain 2>/dev/null)
+            # Untracked files don't block a fast-forward, so only tracked
+            # modifications gate the prompt (a box with untracked cruft would
+            # otherwise never be offered an update).
+            _df_dirty=$(git -C "$HOME/.scripts" status --porcelain --untracked-files=no 2>/dev/null)
             # Only prompt when the pull is a clean fast-forward (local not ahead).
             if [[ -n "${_df_behind:-}" && $_df_behind -gt 0 && -z "${_df_dirty:-}" ]] \
                && git -C "$HOME/.scripts" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then

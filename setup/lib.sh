@@ -1634,8 +1634,9 @@ install_system_extras() {
     fi
 }
 
-# Host shell: zsh from Homebrew (never rpm-ostree; Bazzite ships Homebrew).
-# There is no chsh on this image, so the login shell is changed with usermod.
+# Host zsh: install zsh from Homebrew (never rpm-ostree; Bazzite ships
+# Homebrew) but leave the host login shell as bash — a homebrew zsh under
+# $HOME/linuxbrew as the login shell breaks non-interactive ssh (see below).
 install_host_zsh() {
     step "bazzite: host zsh"
     local brew_bin
@@ -1656,27 +1657,15 @@ install_host_zsh() {
         brew install zsh || { echo "WARN: 'brew install zsh' failed"; return 0; }
     fi
 
-    local zsh_path
-    zsh_path="$(brew --prefix)/bin/zsh"
-    if [ ! -x "$zsh_path" ]; then
-        echo "WARN: zsh not found at ${zsh_path}; not changing the login shell."
-        return 0
-    fi
-
-    # PAM/login only accept shells listed in /etc/shells.
-    if ! grep -qxF "$zsh_path" /etc/shells 2>/dev/null; then
-        echo "$zsh_path" | sudo tee -a /etc/shells >/dev/null \
-            && echo "Added ${zsh_path} to /etc/shells."
-    fi
-
-    if command -v chsh >/dev/null 2>&1; then
-        sudo chsh -s "$zsh_path" "$(id -un)" \
-            || echo "WARN: 'chsh -s ${zsh_path}' failed"
-    else
-        sudo usermod -s "$zsh_path" "$(id -un)" \
-            || echo "WARN: 'usermod -s ${zsh_path}' failed"
-    fi
-    echo "Host login shell is now ${zsh_path} (takes effect on next login)."
+    # Deliberately NOT making this the host login shell: the Bazzite zsh is the
+    # Homebrew one under $HOME/linuxbrew, and non-interactive ssh sessions exec
+    # the login shell in a minimal environment where that home-path zsh (and
+    # its dotfiles/PATH) is not usable — it breaks ssh exec/sftp. The bare
+    # metal host stays on bash; zsh is reached through the Distrobox toolchain
+    # (its Ubuntu zsh, per setup/bazzite/distrobox.ini). zsh is still installed
+    # so it stays available for interactive opt-in.
+    echo "Host zsh available at $(brew --prefix)/bin/zsh; host login shell left as bash" \
+        "(homebrew zsh as login shell breaks non-interactive ssh — see comment)."
 }
 
 # Verify the podman-docker shim (baked into the custom image) so `docker` works.

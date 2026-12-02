@@ -57,6 +57,8 @@ LOCAL_SSH_IPS=(
   "margey@Pistachio"
   "pi@octopi"
   "margey@Macadamia"
+  "margey@cashew"
+  "margey@Pine"
 )
 
 function q(){

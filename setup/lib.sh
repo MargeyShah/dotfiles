@@ -344,6 +344,8 @@ resolve_pkg() {
                 luarocks) echo "apt:luarocks"; return ;;
                 rsync)    echo "apt:rsync";    return ;;
                 neofetch) echo "apt:neofetch"; return ;;
+                nfs)      echo "apt:nfs-common"; return ;;
+                busybox)  echo "apt:busybox-static"; return ;;
                 xh)       echo "cargo:xh";     return ;;
                 dog)      echo "cargo:doggo";  return ;;
             esac
@@ -402,6 +404,8 @@ app_ripgrep()  { step "ripgrep";  install_pkg ripgrep; }
 app_luarocks() { step "luarocks"; install_pkg luarocks; }
 app_rsync()    { step "rsync";    install_pkg rsync; }
 app_neofetch() { step "neofetch"; install_pkg neofetch; }
+app_nfs()      { step "nfs-common"; install_pkg nfs; }
+app_busybox()  { step "busybox-static"; install_pkg busybox; }
 app_procs()    { step "procs";    install_pkg procs; }
 app_dust()     { step "dust";     install_pkg dust; }
 app_gping()    { step "gping";    install_pkg gping; }
@@ -820,6 +824,14 @@ app_cron() {
     sync_system_config
 }
 
+# Install host units (Docker<->mount ordering, HA VM autostart, HW NIC tuning)
+# and the AppArmor local override, then bring up the fstab mounts BEFORE Docker.
+app_system_host_config() {
+    step "system: units/apparmor/mounts"
+    sync_system_units
+    sudo mount -a 2>/dev/null || true
+}
+
 # Write ~/.ssh/allowed_signers and point git at it so SSH signatures verify
 # locally. Without it, `git log --show-signature`/`git verify-commit` fail with
 # "gpg.ssh.allowedSignersFile needs to be configured". Idempotent.
@@ -1012,8 +1024,11 @@ install_desktop() {
 }
 
 install_server() {
+    # Order matters: nfs-common + fstab (via cron) must be in place, then host
+    # units/AppArmor/mounts, BEFORE docker starts (docker.service requires the
+    # NFS mount units).
     install_apps server \
-        cron just sdkman vbox kubectl gh aws speedtest docker openssh
+        cron nfs busybox just sdkman vbox system_host_config kubectl gh aws speedtest docker openssh
 }
 
 # Disney = work Mac profile. Only runs its apps when work-profiled.
@@ -1047,6 +1062,10 @@ nvim_handroll() {
 # Sync system config (fstab + crontabs) from the repo, deduping existing lines.
 sync_system_config() {
     step "system: fstab"
+    # Drop deprecated mount lines (renamed mount points) before re-adding.
+    if [ -f /etc/fstab ]; then
+        sudo sed -i '/\/disks\/pistachio\//d' /etc/fstab
+    fi
     while IFS= read -r line; do
         append_if_missing "$line" /etc/fstab
     done < "$PROJECT_DIR/setup/etc/fstab"
@@ -1070,6 +1089,36 @@ sync_system_config() {
         line_present "$line" <<<"$user_file" || user_file+=$'\n'"$line"
     done < "$PROJECT_DIR/setup/cron/margey"
     printf '%s\n' "$user_file" | sudo crontab -u "$cur_user" -
+}
+
+# install_system_file <src> <dst> — idempotent copy of a repo-managed system file.
+install_system_file() {
+    local src="$1" dst="$2"
+    [ -f "$src" ] || return 0
+    sudo install -D -m 0644 "$src" "$dst"
+}
+
+# Install and enable host systemd units + the AppArmor fusermount3 local
+# override. Gated per host: server units, plus pistachio-only HW tuning.
+sync_system_units() {
+    load_host_lists || true
+    local src="$PROJECT_DIR/setup/systemd"
+    if is_server; then
+        install_system_file "$src/docker.service.d/override.conf" \
+            /etc/systemd/system/docker.service.d/override.conf
+        install_system_file "$src/HOMEASSISTANTVM.service" \
+            /etc/systemd/system/HOMEASSISTANTVM.service
+        sudo systemctl enable HOMEASSISTANTVM.service
+        install_system_file "$PROJECT_DIR/setup/apparmor/fusermount3" \
+            /etc/apparmor.d/local/fusermount3
+        sudo apparmor_parser -r /etc/apparmor.d/fusermount3 2>/dev/null || true
+    fi
+    if is_pistachio; then
+        install_system_file "$src/disable-nic-offload-eno1.service" \
+            /etc/systemd/system/disable-nic-offload-eno1.service
+        sudo systemctl enable disable-nic-offload-eno1.service
+    fi
+    sudo systemctl daemon-reload
 }
 
 # Config-only half of dotfile_setup(): back up, remove and symlink the dotfiles.

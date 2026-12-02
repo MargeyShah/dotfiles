@@ -29,10 +29,34 @@ layout) stays at starship's defaults.
 ## Host-gated config
 
 `dotfiles/zsh/env.zsh` holds the hostname lists (`HOSTS_WSL`, `HOSTS_LINUX`,
-`HOSTS_MAC`) and the `is_env` / `is_linux_desktop` / `is_server` / `is_work_mac`
-helpers. Per-host settings are gated on those lists rather than on the physical
-OS, e.g. the LM Studio `lms` PATH entry in `dotfiles/zsh/init_apps.zsh` only
-applies on `HOSTS_LINUX` hosts.
+`HOSTS_MAC`, plus role/HW lists `HOSTS_SERVER`, `HOSTS_PISTACHIO`,
+`HOSTS_WORK_MAC`) and the `is_env` / `is_linux_desktop` / `is_server` /
+`is_pistachio` / `is_work_mac` helpers. Per-host settings are gated on those
+lists rather than on the physical OS, e.g. the LM Studio `lms` PATH entry in
+`dotfiles/zsh/init_apps.zsh` only applies on `HOSTS_LINUX` hosts.
+
+### Server host config (`install_server`)
+
+A fresh server needs host system config that is not dotfiles, or it will not
+come up correctly. The installer lays it down from the repo:
+
+- `nfs-common` (apt) must exist **before** the NFS mounts can be mounted.
+- `setup/etc/fstab` (the NFS exports) is synced; deprecated `/disks/pistachio/*`
+  lines are pruned automatically.
+- `setup/systemd/docker.service.d/override.conf` makes `docker.service` require
+  the NFS mount units (`mnt-cloud.mount`, `mnt-win\x2dbackups.mount`,
+  `mnt-strm.mount`) so Docker never starts before the shares are mounted.
+- `setup/systemd/HOMEASSISTANTVM.service` autostarts the Home Assistant VM.
+- `setup/apparmor/fusermount3` (→ `/etc/apparmor.d/local/fusermount3`) lets
+  containers FUSE-mount under `/data`; the stock `fusermount3` profile only
+  allows `$HOME`, `/mnt`, `/media`, `/tmp`, `/run/user`.
+- `setup/systemd/disable-nic-offload-eno1.service` is installed on pistachio
+  only (`is_pistachio`) — its Intel NIC needs offload disabled.
+- `busybox-static` provides the static shell that holyarr's distroless image
+  needs for its mount-sentinel healthcheck (mounted at `/usr/local/bin/busybox`).
+
+Install order (`install_server`): `nfs-common` + fstab (via `cron`) →
+`system_host_config` (units + AppArmor + `mount -a`) → `docker`.
 
 The zsh snippets are loaded in order by `.zshrc`:
 `env.zsh` (host identity) → `init_apps.zsh` (PATH/app runtime) →

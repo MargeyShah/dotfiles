@@ -1,0 +1,10 @@
+# Fleet mesh: every box's ed25519 pubkey so any box can reach any other.
+# Synced into ~/.ssh/authorized_keys by sync_authorized_keys() in
+# setup/lib.sh (appended when missing; never removes local-only entries).
+# octopi has no key yet (unreachable as of 2026-06-11) — add its pub here
+# once it is provisioned.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDTbXa1X5J3gpkSrZLTpHbVQuzs6/+oeJ02rk7gQ0h1f margey@element-linux
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOHHjMejFtNh/7Msir6L7/J0Ef8jzcpGkIXXxOlRiVqs margey@Pistachio
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0d0GcJXYCSoYyI7M5OrrI0XKkt1W9zt/LQoMdohNQx margey@cashew
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE79fvzWwk6ZifQYoNbzQ6yTyECuuzdciacpF1O6vOUW margey@pine
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPRekJyD45byrdqeY9q/+s/iLz9T4qm4Rjggbc0uLRkG margey@macadamia

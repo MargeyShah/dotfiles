@@ -52,17 +52,30 @@ nvimup() {
 }
 
 # ---------- SSH hosts ----------
-# Local SSH hosts for quick connect (used by q())
+# Local SSH hosts for quick connect (used by q()). The current host is
+# filtered out at runtime so the picker never offers to "connect" to
+# yourself (this list is shared by every box via the dotfiles).
 LOCAL_SSH_IPS=(
   "margey@Pistachio"
-  "pi@octopi"
-  "margey@Macadamia"
   "margey@cashew"
   "margey@Pine"
+  "margey@Macadamia"
+  "pi@octopi"
 )
 
 function q(){
-  ssh $(printf '%s\n' "${LOCAL_SSH_IPS[@]}" | fzf)
+  local -a targets
+  local entry _h
+  _h="${HOST:-$(hostname)}"
+  local current="${(L)_h}"
+  local base="${current%%.*}"
+  for entry in "${LOCAL_SSH_IPS[@]}"; do
+    local h="${(L)entry##*@}"
+    [[ "$h" == "$current" || "$h" == "$current".* || "$h" == "$base" ]] && continue
+    targets+=("$entry")
+  done
+  [[ ${#targets[@]} -eq 0 ]] && return 0
+  ssh $(printf '%s\n' "${targets[@]}" | fzf)
 }
 
 # ---------- Process helpers ----------

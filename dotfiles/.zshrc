@@ -1,6 +1,35 @@
 # If you come from bash you might have to change your $PATH.
 # export PATH=$HOME/bin:/usr/local/bin:$PATH
 
+# ---------- Dotfiles auto-update (lazy) ----------
+# Check origin for new dotfiles at most once every 5 min. If there are new
+# commits and the working tree is clean, ask once: y -> pull + restart shell.
+if [[ -o interactive && -d "$HOME/.scripts/.git" ]]; then
+    _df_stamp="${XDG_CACHE_HOME:-$HOME/.cache}/.dotfiles-check"
+    _df_last=$(cat "$_df_stamp" 2>/dev/null)
+    if [[ -z "${_df_last:-}" || $(( $(date +%s) - _df_last )) -gt 300 ]]; then
+        print -n -- "$(date +%s)" > "$_df_stamp" 2>/dev/null
+        if timeout 10 git -C "$HOME/.scripts" fetch origin main --quiet 2>/dev/null; then
+            _df_behind=$(git -C "$HOME/.scripts" rev-list --count HEAD..origin/main 2>/dev/null)
+            _df_dirty=$(git -C "$HOME/.scripts" status --porcelain 2>/dev/null)
+            # Only prompt when the pull is a clean fast-forward (local not ahead).
+            if [[ -n "${_df_behind:-}" && $_df_behind -gt 0 && -z "${_df_dirty:-}" ]] \
+               && git -C "$HOME/.scripts" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+                print -n "dotfiles: ${_df_behind} new commit(s) on origin ($(git -C "$HOME/.scripts" rev-parse --short HEAD) -> $(git -C "$HOME/.scripts" rev-parse --short origin/main)). Update? [y/N] "
+                read -r _df_ans
+                if [[ "${_df_ans:-}" == (y|Y) ]]; then
+                    if git -C "$HOME/.scripts" merge --ff-only origin/main; then
+                        print "dotfiles: updated, restarting shell..."
+                        exec zsh
+                    fi
+                fi
+            fi
+        fi
+        unset _df_behind _df_dirty
+    fi
+    unset _df_stamp _df_last _df_ans
+fi
+
 # ---------- Zinit (Plugin Manager) ----------
 export ZINIT_HOME="$HOME/.local/share/zinit/zinit.git"
 if [[ ! -f "$ZINIT_HOME/zinit.zsh" ]]; then

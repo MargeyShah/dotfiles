@@ -847,6 +847,26 @@ ssh_allowed_signers() {
     git -C "$HOME" config --global gpg.ssh.allowedSignersFile "$af"
 }
 
+# Append the fleet mesh pubkeys (dotfiles/ssh/authorized_keys) to
+# ~/.ssh/authorized_keys so every box can reach every other. Append-only:
+# local-only entries are never touched. Idempotent. Only on our own listed
+# hosts — a random host must not gain fleet access.
+sync_authorized_keys() {
+    local fleet="$PROJECT_DIR/dotfiles/ssh/authorized_keys"
+    [ -f "$fleet" ] || return 0
+    is_known_host || return 0
+    step "ssh: fleet authorized_keys"
+    mkdir -p "$HOME/.ssh"
+    local ak="$HOME/.ssh/authorized_keys" line
+    touch "$ak"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in \#*) continue ;; esac
+        line_present "$line" < "$ak" || printf '%s\n' "$line" >> "$ak"
+    done < "$fleet"
+    chmod 600 "$ak"
+}
+
 # SSH identity + git commit signing. Key generation and git signing run
 # everywhere; the key push to pistachio + GitHub runs only on our own listed
 # hosts (see dotfiles/zsh/env.zsh), and gh is never auto-authenticated.
@@ -961,6 +981,8 @@ app_ssh() {
     "${gc[@]}" config --global user.signingkey "$key.pub"
     "${gc[@]}" config --global commit.gpgsign true
     ssh_allowed_signers "$key.pub"
+
+    sync_authorized_keys
 }
 
 # --- Disney (work Mac) apps ---

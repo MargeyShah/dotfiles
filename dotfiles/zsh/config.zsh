@@ -52,27 +52,30 @@ nvimup() {
 }
 
 # ---------- SSH hosts ----------
-# Local SSH hosts for quick connect (used by q()). The current host is
-# filtered out at runtime so the picker never offers to "connect" to
-# yourself (this list is shared by every box via the dotfiles).
-LOCAL_SSH_IPS=(
-  "margey@Pistachio"
-  "margey@cashew"
-  "margey@Pine"
-  "margey@Macadamia"
-  "pi@octopi"
-)
-
+# Quick connect to other fleet hosts (used by q()). The target list is
+# derived at runtime from the ssh config (~/.ssh/config plus the machine-local
+# ~/.ssh/config.local that it Includes), so the ssh config is the single
+# roster: add a Host block there and it shows up in the picker. Hostnames are
+# emitted exactly as spelled in the config (ssh matches the first pass
+# case-sensitively). The current machine is filtered out case-insensitively,
+# comparing both directions plus the hostname's first segment (so an
+# "element-tunnel" alias is still hidden on the "Element-Windows" host).
 function q(){
-  local -a targets
-  local entry _h
-  _h="${HOST:-$(hostname)}"
-  local current="${(L)_h}"
-  local base="${current%%.*}"
-  for entry in "${LOCAL_SSH_IPS[@]}"; do
-    local h="${(L)entry##*@}"
-    [[ "$h" == "$current" || "$h" == "$current".* || "$h" == "$base" ]] && continue
-    targets+=("$entry")
+  local -a aliases targets
+  local alias a self selfseg
+  self="${(L)${HOST:-$(hostname)}}"
+  self="${self%%.*}"                  # "Pine.localdomain" -> "pine"
+  selfseg="${self%%[-.]*}"            # "element-windows" -> "element"
+  aliases=(${(f)"$(awk '/^Host /{for(i=2;i<=NF;i++) print $i}' ~/.ssh/config ~/.ssh/config.local 2>/dev/null | sort -u)"})
+  for alias in "${aliases[@]}"; do
+    [[ "$alias" == *"*"* ]] && continue  # wildcards aren't dialable
+    # Skip entries ssh can't resolve (broken HostName etc.)
+    ssh -G "$alias" 2>/dev/null | awk '$1=="user"{found=1; exit} END{exit found?0:1}' || continue
+    a="${(L)alias}"
+    [[ "$a" == "$self" ]] && continue
+    [[ "$self" == "$a".* || "$self" == "$a"-* ]] && continue  # hostname extends alias
+    [[ "$a" == "$self"* || "$a" == "$selfseg"* ]] && continue # alias extends hostname
+    targets+=("$alias")
   done
   [[ ${#targets[@]} -eq 0 ]] && return 0
   ssh $(printf '%s\n' "${targets[@]}" | fzf)

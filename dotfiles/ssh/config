@@ -1,9 +1,16 @@
 # Managed by the dotfiles repo (symlinked to ~/.ssh/config by setup/lib.sh).
 # Put machine-specific, non-committed entries in ~/.ssh/config.local and add:
 #   Include ~/.ssh/config.local
+#
+# Host patterns are matched case-sensitively against the command-line host
+# (the first config pass runs before ssh lowercases the name), so each entry
+# lists both the capitalised form q() uses and the lowercase one. Without an
+# explicit HostName the name falls through to DNS, which is not reliable.
 
-Host pistachio
+Host Pistachio pistachio
     HostName 192.168.0.2
     User margey
-    IdentityFile ~/.ssh/id_ed25519
-    IdentitiesOnly yes
+
+Host Macadamia macadamia
+    HostName 192.168.0.3
+    User margey

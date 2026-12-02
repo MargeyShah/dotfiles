@@ -11,6 +11,9 @@ export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
 # must also be in its OS-class list, e.g. server ⊂ linux, work_mac ⊂ mac).
 export HOSTS_SERVER=( "Pistachio" )
 export HOSTS_WORK_MAC=( "FR95FPVKK6" )
+# Hardware-specific list (not a role): hosts whose particular HW needs custom
+# tuning applied at install time.
+export HOSTS_PISTACHIO=( "Pistachio" )
 
 # current_env -> "wsl" | "linux" | "mac"
 # Explicit hostname lists win (role overrides); unlisted hosts fall back to
@@ -65,4 +68,11 @@ is_server() {
 is_work_mac() {
     local h="${HOST:-$(hostname)}"
     [[ " ${HOSTS_WORK_MAC[@]} " == *" $h "* ]]
+}
+
+# is_pistachio — true only on the pistachio hardware (pair with is_server).
+# Used for HW-specific installs/tweaks that must not leak to other servers.
+is_pistachio() {
+    local h="${HOST:-$(hostname)}"
+    [[ " ${HOSTS_PISTACHIO[@]} " == *" $h "* ]]
 }

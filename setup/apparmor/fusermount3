@@ -1,0 +1,5 @@
+# Allow FUSE mounts for the media stack (containers mount under /data).
+# Included by the stock /etc/apparmor.d/fusermount3 profile via
+# "include if exists <local/fusermount3>".
+mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw,noatime,dirsync,nodiratime,noexec,sync) -> /data/**/,
+umount /data/**/,

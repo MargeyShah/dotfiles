@@ -82,7 +82,7 @@ if is_server; then
   dcup2() { compose_up "$DOCKER_COMPOSE_T2" "$@"; }
   dclogs2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" logs -tf --tail="50"; }
   dcdown2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" down; }
-  dcrec2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" up -d --force-recreate --remove-orphans; }
+  dcrec2() { compose_up "$DOCKER_COMPOSE_T2" "$@"; }
   dcstop2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" stop; }
   dcrestart2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" restart; }
   dcpull2() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_T2" pull; }
@@ -91,7 +91,7 @@ if is_server; then
   dcup() { compose_up "$DOCKER_COMPOSE_GATHERLY" "$@"; }
   dclogs() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" logs -tf --tail="50"; }
   dcdown() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" down; }
-  dcrec() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" up -d --force-recreate --remove-orphans; }
+  dcrec() { compose_up "$DOCKER_COMPOSE_GATHERLY" "$@"; }
   dcstop() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" stop; }
   dcrestart() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" restart; }
   dcpull() { parse_docker_args "$@"; run_compose_parsed "$DOCKER_COMPOSE_GATHERLY" pull; }
@@ -125,7 +125,7 @@ if is_server; then
     debridfix () {
       cd "$HOME/docker"
       sudo docker compose --profile debrid down
-      sudo umount /disks/pistachio/plex/Media/remote/realdebrid
+      sudo umount /mnt/strm/Media/remote/realdebrid
       sleep 5
       sudo docker compose up -d decypharr
       sleep 5

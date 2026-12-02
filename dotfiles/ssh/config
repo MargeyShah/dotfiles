@@ -38,14 +38,17 @@ Host Pine pine
     IdentitiesOnly yes
 
 # Temporary: element is WSL2 (NAT), so dial it through the reverse tunnel to
-# pistachio (element-inbound.service) until .wslconfig networkingMode=mirrored
-# takes effect (wsl --shutdown). Afterwards replace with a direct "Host element".
+# pistachio (element-inbound.service). The forward binds pistachio's loopback
+# only (GatewayPorts no), hence the ProxyJump. Replace with a direct
+# "Host element" once .wslconfig networkingMode=mirrored is live (wsl --shutdown).
 Host element-tunnel
-    HostName 192.168.0.2
+    HostName localhost
     Port 2224
     User margey
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    ProxyJump pistachio
+    HostKeyAlias element
 
 # octopi: not provisioned yet (unreachable, user "pi") — add a Host block here
 # once it gets an IP and a key, and append its pubkey to authorized_keys.

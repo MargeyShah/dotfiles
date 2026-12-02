@@ -36,6 +36,11 @@ PISTACHIO_HOST="pistachio"
 PISTACHIO_IP="192.168.0.2"
 PISTACHIO_USER="margey"
 
+# Fleet convention: a fleet WSL box is dialable from the LAN through a netsh
+# portproxy on its Windows host (this TCP port -> WSL NAT IP:22). See
+# wsl_inbound_ssh() and the "Port" entries in dotfiles/ssh/config.
+WSL_SSH_PROXY_PORT=2225
+
 # Bazzite: the Ubuntu Distrobox that holds the apt CLI toolchain.
 CONTAINER_NAME="bazzite-ubuntu"
 
@@ -867,6 +872,99 @@ sync_authorized_keys() {
     chmod 600 "$ak"
 }
 
+# Make a fleet WSL box dialable from the LAN. WSL2 is NAT, so inbound SSH goes
+# through a netsh portproxy on the Windows host (0.0.0.0:$WSL_SSH_PROXY_PORT
+# -> WSL NAT IP:22) plus a firewall allow. Both rules persist on the Windows
+# side and survive reboots (the WSL NAT IP is stable across restarts on WSL
+# 3.x). netsh + New-NetFirewallRule need elevation, so a UAC prompt is raised
+# and the result awaited; if it is declined (or times out) the manual commands
+# are printed and the install continues. The box's Host entry is staged
+# (uncommitted) into dotfiles/ssh/config so the rest of the fleet can dial in
+# after the user commits + pushes; its host key registration is printed.
+# Idempotent: existing rules/entries are left alone.
+wsl_inbound_ssh() {
+    [[ "$OS" == "wsl" ]] || return 0
+    command -v powershell.exe >/dev/null 2>&1 || return 0
+    if ! is_known_host; then
+        echo "Skipping WSL inbound SSH (host ${HOST:-$(hostname)} is not in env.zsh host lists)"
+        return 0
+    fi
+    step "wsl: inbound ssh via Windows portproxy"
+
+    local port=$WSL_SSH_PROXY_PORT
+    local nat_ip lan_ip alias win_home win_dir ps1 result keyline cfg i
+    nat_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    if [ -z "$nat_ip" ]; then
+        echo "WARN: could not determine the WSL NAT IP; skipping WSL inbound SSH"
+        return 0
+    fi
+    alias="$(printf '%s' "${HOST:-$(hostname)}" | tr '[:upper:]' '[:lower:]' | cut -d- -f1 | cut -d. -f1)"
+    lan_ip="$(powershell.exe -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
+
+    local had_rule="no"
+    if powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null \
+            | grep -E "^[[:space:]]*0\.0\.0\.0[[:space:]]+$port[[:space:]]+" >/dev/null; then
+        had_rule="yes"
+        echo "WSL inbound SSH: portproxy on port $port already present on the Windows host."
+    else
+        win_home="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+        win_dir="$(printf '%s' "$win_home" | sed 's|\\|/|g; s|^C:/|/mnt/c/|')"
+        if [ -z "$win_dir" ] || [ ! -d "$win_dir" ]; then
+            echo "WARN: could not resolve the Windows user profile; skipping WSL inbound SSH"
+            return 0
+        fi
+        ps1="$win_dir/wsl-inbound-ssh.ps1"
+        result="$win_dir/wsl-inbound-ssh-result.txt"
+        cat > "$ps1" <<EOF
+\$out = Join-Path \$env:USERPROFILE 'wsl-inbound-ssh-result.txt'
+"start" | Out-File \$out
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=$port connectaddress=$nat_ip connectport=22 2>&1 | Out-File -Append \$out
+New-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow 2>&1 | Out-File -Append \$out
+"done" | Out-File -Append \$out
+EOF
+        rm -f "$result" 2>/dev/null || true
+        echo "A UAC prompt will appear on the Windows host (port $port -> $nat_ip:22)..."
+        powershell.exe -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${win_home//\\//}/wsl-inbound-ssh.ps1'" 2>/dev/null || true
+        for i in $(seq 1 30); do
+            [ -s "$result" ] && break
+            sleep 3
+        done
+
+        if powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null \
+                | grep -E "^[[:space:]]*0\.0\.0\.0[[:space:]]+$port[[:space:]]+" >/dev/null \
+           && [ "$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName \"WSL ssh inbound $alias\" -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n')" = "True" ]; then
+            echo "WSL inbound SSH: $alias is now dialable on the Windows host's LAN IP (${lan_ip:-?}) at port $port."
+        else
+            echo "WARN: WSL inbound SSH not configured (UAC declined or timed out? Log: $result)"
+            echo "  Run elevated on the Windows host:"
+            echo "    netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=$port connectaddress=$nat_ip connectport=22"
+            echo "    powershell: New-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow"
+        fi
+    fi
+
+    # Stage the roster entry (single source of truth for q(); see AGENTS.md).
+    cfg="$PROJECT_DIR/dotfiles/ssh/config"
+    if [ -f "$cfg" ] && ! grep -qE "^Host[[:space:]]+${alias}([[:space:]]|\$)" "$cfg"; then
+        {
+            echo ""
+            echo "Host $alias"
+            echo "    HostName ${lan_ip:-<WINDOWS LAN IP>}"
+            echo "    Port $port"
+            echo "    User $(id -un)"
+            echo "    IdentityFile ~/.ssh/id_ed25519"
+            echo "    IdentitiesOnly yes"
+            echo "    HostKeyAlias $alias"
+        } >> "$cfg"
+        echo "Staged 'Host $alias' in dotfiles/ssh/config — commit + push so the fleet can dial in."
+    fi
+
+    if [ "$had_rule" = "no" ] && [ -n "$lan_ip" ]; then
+        keyline="$(ssh-keyscan -p "$port" "$lan_ip" 2>/dev/null | grep -v '^#' | head -1 | sed -E 's/^[^,]*,//; s/^[^ ]+ //')"
+        [ -n "$keyline" ] && echo "Register the host key on each fleet box:  echo '$alias $keyline' >> ~/.ssh/known_hosts"
+    fi
+    return 0
+}
+
 # SSH identity + git commit signing. Key generation and git signing run
 # everywhere; the key push to pistachio + GitHub runs only on our own listed
 # hosts (see dotfiles/zsh/env.zsh), and gh is never auto-authenticated.
@@ -983,6 +1081,10 @@ app_ssh() {
     ssh_allowed_signers "$key.pub"
 
     sync_authorized_keys
+
+    # Fleet WSL boxes: open the inbound path on the Windows host (no-op
+    # everywhere else).
+    wsl_inbound_ssh
 }
 
 # --- Disney (work Mac) apps ---

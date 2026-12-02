@@ -37,17 +37,18 @@ Host Pine pine
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
 
-# Temporary: element is WSL2 (NAT), so dial it through the reverse tunnel to
-# pistachio (element-inbound.service). The forward binds pistachio's loopback
-# only (GatewayPorts no), hence the ProxyJump. Replace with a direct
-# "Host element" once .wslconfig networkingMode=mirrored is live (wsl --shutdown).
-Host element-tunnel
-    HostName localhost
-    Port 2224
+# element is WSL2 (NAT), so it is dialed on the Windows host's LAN IP through
+# a netsh portproxy rule (see below) until .wslconfig networkingMode=mirrored
+# is live (wsl --shutdown) — afterwards Port goes away (direct :22) and the
+# portproxy + firewall rules on Element-Windows can be removed:
+#   netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=2225
+#   Remove-NetFirewallRule -DisplayName "WSL element ssh"
+Host element
+    HostName 192.168.0.222
+    Port 2225
     User margey
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    ProxyJump pistachio
     HostKeyAlias element
 
 # octopi: not provisioned yet (unreachable, user "pi") — add a Host block here

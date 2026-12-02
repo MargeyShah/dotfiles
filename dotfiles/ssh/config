@@ -14,3 +14,16 @@ Host Pistachio pistachio
 Host Macadamia macadamia
     HostName 192.168.0.3
     User margey
+
+Host cashew
+    HostName 192.168.0.166
+    User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+
+Host Pine pine
+    HostName 192.168.0.141
+    User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+

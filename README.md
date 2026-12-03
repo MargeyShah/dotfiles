@@ -233,3 +233,12 @@ hostnames listed in `dotfiles/zsh/env.zsh` (`HOSTS_WSL`/`HOSTS_LINUX`/`HOSTS_MAC
 including `Element-Bazzite`). `gh` is never auto-authenticated; if `gh` is not
 already logged in, the key push is skipped with a note. The managed
 `~/.ssh/config` (`dotfiles/ssh/config`) defines the `pistachio` host.
+
+On fleet WSL boxes `app_ssh` also opens the inbound path and makes the
+Windows host a first-class node: in **mirrored** mode the distro's sshd moves
+to `:2222` while the Windows host's own sshd serves `:22` (both are LAN-dialable
+and both get roster entries); in **NAT** mode the distro is reached through a
+netsh portproxy on `:2225`. The Windows host's key lookup is also fixed up —
+the stock `Match Group administrators` block in `sshd_config` would otherwise
+silently break key login for admin users. Details: AGENTS.md, "WSL fleet
+boxes".

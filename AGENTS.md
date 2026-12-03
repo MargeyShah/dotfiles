@@ -51,13 +51,18 @@ The WSL box's networking mode decides the inbound shape (`networkingMode` in
 `.wslconfig` on the Windows host; the install detects it by comparing the
 distro's primary IP with the Windows host's LAN IP):
 
-- **mirrored** — the distro sits directly on the LAN at its own IP, and WSL
-  routes inbound `:22` to the distro's sshd. The Host entry dials `:22`
-  directly (no `Port`); **no Windows-side rules are needed** (a netsh
-  portproxy can only reach the Windows stack, never the distro), and any
-  stale NAT-era rules are removed.
-- **NAT** — the distro sits behind the Windows host; inbound goes through a
-  netsh portproxy + firewall allow on the Windows host:
+- **mirrored** — the distro sits directly on the LAN at the Windows host's own
+  IP, so the two nodes share the IP and cannot share a port: the distro's sshd
+  is moved to `WSL_SSH_MIRRORED_PORT` (`2222`) and the Windows host's own
+  sshd serves `:22`. The distro's Host entry dials `<IP>` with `Port 2222` +
+  `HostKeyAlias <alias>`; the Windows host gets its own entry on the default
+  `:22` with `HostKeyAlias <machine name, lowercased>` (the alias disambiguates
+  the two nodes' distinct sshd host keys on one IP). **No portproxy rules are
+  needed** (a netsh portproxy can only reach the Windows stack, never the
+  distro), and any stale NAT-era rules are removed.
+- **NAT** — the distro sits behind the Windows host and keeps listening on
+  `:22`; inbound goes through a netsh portproxy + firewall allow on the
+  Windows host:
 
       netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=2225 \
           connectaddress=<distro IP> connectport=22
@@ -66,25 +71,38 @@ distro's primary IP with the Windows host's LAN IP):
 
   `2225` is the fleet convention (`WSL_SSH_PROXY_PORT`); the Host entry dials
   the Windows host's LAN IP with `Port 2225` + `HostKeyAlias <alias>`. The
-  WSL NAT IP is stable across restarts on WSL 3.x.
+  Windows host's sshd also serves its own `:22` entry. The WSL NAT IP is
+  stable across restarts on WSL 3.x.
 
 - **The install path does all of this**: `wsl_inbound_ssh()` (`setup/lib.sh`,
-  called from `app_ssh()`) runs on fleet WSL hosts (`is_known_host`). It
-  detects the mode, raises at most one UAC prompt — only when the Windows-side
-  state differs from the desired state — verifies the result, and stages the
-  Host entry in the shape matching the mode (uncommitted) into
-  `dotfiles/ssh/config`. If the prompt is declined it prints the manual
-  commands and continues. Mode transitions (NAT↔mirrored) self-heal: stale
-  rules are removed and the entry is rewritten.
-- **The Windows host is also a fleet client** (`wsl_outbound_ssh()`): it gets
-  its own ed25519 identity (one key per node — the distro's key is not
-  shared), its pubkey staged into the fleet mesh, that key registered with
-  GitHub (auth + signing), and the roster config + `config.local` + merged
-  `known_hosts` copied to `C:\Users\<user>\.ssh`, so PowerShell's `ssh` dials
-  the fleet by name like every other box. Known limitation: the Windows host
-  cannot dial its own mirrored IP (`ssh element` from Windows times out —
-  hairpin; the Windows sshd is stopped and WSL only routes *external* `:22`).
-  Dial the box from any other node.
+  called from `app_ssh()`) runs on fleet WSL hosts (`is_known_host`). The
+  distro-side port change (sshd drop-in, plus an `ssh.socket` override when
+  the box uses socket-activated SSH) is local sudo only. The Windows side —
+  portproxy/firewall rules, the sshd service (Automatic + running), and
+  removal of the stock `Match Group administrators` block from
+  `C:\ProgramData\ssh\sshd_config` — raises at most one UAC prompt, only when
+  the state differs; if declined it prints the manual commands and continues.
+  Why the Match block: for local administrators it silently redirects key
+  lookup to `C:\ProgramData\ssh\administrators_authorized_keys`, which no
+  fleet sync writes — admin users get a password prompt instead of key login.
+  It stages both nodes' Host entries (uncommitted) into `dotfiles/ssh/config`
+  and prints a `known_hosts` registration line for each: the distro's key is
+  keyscanned from inside, but the Windows host's key is copied out by the
+  elevated step (`C:\ProgramData\ssh\ssh_host_ed25519_key.pub` → user
+  profile) because the distro cannot reach the Windows stack (hairpin).
+  Mode transitions (NAT↔mirrored) self-heal: stale rules/drop-ins are removed
+  and the entries are rewritten.
+- **The Windows host is a fleet client AND target** (`wsl_outbound_ssh()`):
+  it gets its own ed25519 identity (one key per node — the distro's key is
+  not shared), its pubkey staged into the fleet mesh, that key registered
+  with GitHub (auth + signing), the roster config + `config.local` + merged
+  `known_hosts` copied to `C:\Users\<user>\.ssh`, and the fleet mesh merged
+  into its `authorized_keys` — so PowerShell's `ssh` dials the fleet by name
+  like every other box, and every fleet box can log into the Windows host
+  (`<machine name, lowercased>`) on `:22`. Known limitation: the Windows
+  host cannot dial the *distro* at its own mirrored IP (`ssh element` from
+  Windows times out — hairpin; WSL routes only *external* traffic to the
+  distro's listeners). Dial the distro from any other node.
 
 **Wiring a new host into the fleet** — every node (normal LAN box, WSL
 distro, or its Windows host) is first-class:
@@ -103,7 +121,8 @@ distro, or its Windows host) is first-class:
 4. **Roster** — Host block in `dotfiles/ssh/config` (conventions above); WSL
    boxes get theirs staged by `wsl_inbound_ssh()`.
 5. **known_hosts** — register the host key on each fleet box (the install
-   prints the line, or `ssh-keyscan`).
+   prints the line, or `ssh-keyscan`). WSL boxes register **two** keys — the
+   distro's and the Windows host's (two nodes, one IP).
 6. **Commit + push.** Boxes converge at their next install pass / shell start.
 
 **`Element-Bazzite` note:** a Bazzite box (`HOSTS_LINUX`) that may sit at the
@@ -124,7 +143,10 @@ line itself; finish the roster entry + host key and push.
   intent), put new design work in a separate commit on top, then push.
 - **GitHub key hygiene:** GitHub mirrors the fleet mesh — a key that is in
   neither `dotfiles/ssh/authorized_keys` nor the box's own active key is
-  stale; delete it. `gh ssh-key list` shows both purposes in one table; to
+  stale; delete it. Exception: manual device keys in the mesh (trailing
+  comment `manual device, not a fleet node`, e.g. the iPhone) are never
+  registered with GitHub and are exempt from staleness. `gh ssh-key list`
+  shows both purposes in one table; to
   delete:
   - auth: `gh ssh-key delete -y <id>`
   - signing: `gh ssh-key delete` 404s on these — separate API collection:

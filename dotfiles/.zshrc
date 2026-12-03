@@ -1,26 +1,57 @@
 # If you come from bash you might have to change your $PATH.
 # export PATH=$HOME/bin:/usr/local/bin:$PATH
 
-# ---------- Dotfiles auto-update (lazy) ----------
-# Check origin for new dotfiles at most once every 5 min. If there are new
-# commits and the working tree is clean, ask once: y -> pull + restart shell.
-if [[ -o interactive && -d "$HOME/.scripts/.git" ]]; then
-    _df_stamp="${XDG_CACHE_HOME:-$HOME/.cache}/.dotfiles-check"
-    _df_last=$(cat "$_df_stamp" 2>/dev/null)
-    if [[ -z "${_df_last:-}" || $(( $(date +%s) - _df_last )) -gt 300 ]]; then
-        print -n -- "$(date +%s)" > "$_df_stamp" 2>/dev/null
-        if timeout 10 git -C "$HOME/.scripts" fetch origin main --quiet 2>/dev/null; then
-            _df_behind=$(git -C "$HOME/.scripts" rev-list --count HEAD..origin/main 2>/dev/null)
-            # Untracked files don't block a fast-forward, so only tracked
-            # modifications gate the prompt (a box with untracked cruft would
-            # otherwise never be offered an update).
+# ---------- Dotfiles + nvim config auto-update (lazy) ----------
+# Check origin at most once every 5 min for new dotfiles (~/.scripts) AND new
+# nvim-handroll commits. The nvim config is a shallow read-only mirror of
+# joermo/dotfiles (NVIM_HANDROLL_SRC, see nvim_handroll() in setup/lib.sh).
+# If either is behind, list the new commit subjects and ask once:
+#   y -> dotfiles: ff-only merge (the shell then restarts); nvim: fetch
+#        --depth 1 + reset --hard + clean (never a pull; takes effect at the
+#        next nvim start, no shell restart needed for it alone).
+# Full bodies before answering: git -C <repo> log HEAD..origin/main (fetched).
+if [[ -o interactive && ( -d "$HOME/.scripts/.git" || -d "${HOME}/.local/share/nvim-handroll/.git" ) ]]; then
+    _up_stamp="${XDG_CACHE_HOME:-$HOME/.cache}/.dotfiles-check"
+    _up_last=$(cat "$_up_stamp" 2>/dev/null)
+    if [[ -z "${_up_last:-}" || $(( $(date +%s) - _up_last )) -gt 300 ]]; then
+        print -n -- "$(date +%s)" > "$_up_stamp" 2>/dev/null
+        # Dotfiles: only prompt when the update is a clean fast-forward and
+        # the tree has no tracked modifications (untracked cruft doesn't
+        # block a fast-forward, so it must not gate the prompt).
+        _df_new=""
+        if [[ -d "$HOME/.scripts/.git" ]] \
+           && timeout 10 git -C "$HOME/.scripts" fetch origin main --quiet 2>/dev/null; then
             _df_dirty=$(git -C "$HOME/.scripts" status --porcelain --untracked-files=no 2>/dev/null)
-            # Only prompt when the pull is a clean fast-forward (local not ahead).
-            if [[ -n "${_df_behind:-}" && $_df_behind -gt 0 && -z "${_df_dirty:-}" ]] \
+            if [[ -z "${_df_dirty:-}" ]] \
                && git -C "$HOME/.scripts" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
-                print -n "dotfiles: ${_df_behind} new commit(s) on origin ($(git -C "$HOME/.scripts" rev-parse --short HEAD) -> $(git -C "$HOME/.scripts" rev-parse --short origin/main)). Update? [y/N] "
-                read -r _df_ans
-                if [[ "${_df_ans:-}" == (y|Y) ]]; then
+                _df_new=$(git -C "$HOME/.scripts" log --reverse --no-decorate --pretty=format:'%h %s' HEAD..origin/main 2>/dev/null)
+            fi
+        fi
+        # nvim-handroll: read-only mirror, so no clean-tree gate; the reset
+        # --hard is the documented update path (wipes local drift by design).
+        _nv_new=""
+        if [[ -d "${HOME}/.local/share/nvim-handroll/.git" ]] \
+           && timeout 10 git -C "${HOME}/.local/share/nvim-handroll" fetch --depth 1 origin --quiet 2>/dev/null; then
+            _nv_new=$(git -C "${HOME}/.local/share/nvim-handroll" log --reverse --no-decorate --pretty=format:'%h %s' HEAD..origin/main 2>/dev/null)
+        fi
+        if [[ -n "${_df_new}" || -n "${_nv_new}" ]]; then
+            if [[ -n "${_df_new}" ]]; then
+                print "dotfiles: new commit(s) on origin ($(git -C "$HOME/.scripts" rev-parse --short HEAD) -> $(git -C "$HOME/.scripts" rev-parse --short origin/main)):"
+                print -r -- "${_df_new}" | sed 's/^/    /'
+            fi
+            if [[ -n "${_nv_new}" ]]; then
+                print "nvim config (joermo/dotfiles): new commit(s) on origin:"
+                print -r -- "${_nv_new}" | sed 's/^/    /'
+            fi
+            print -n "update? [y/N] "
+            read -r _up_ans
+            if [[ "${_up_ans:-}" == (y|Y) ]]; then
+                if [[ -n "${_nv_new}" ]]; then
+                    git -C "${HOME}/.local/share/nvim-handroll" reset --hard --quiet origin/main 2>/dev/null \
+                        && git -C "${HOME}/.local/share/nvim-handroll" clean -fdq 2>/dev/null \
+                        && print "nvim config: updated (takes effect next nvim start)"
+                fi
+                if [[ -n "${_df_new}" ]]; then
                     if git -C "$HOME/.scripts" merge --ff-only origin/main; then
                         print "dotfiles: updated, restarting shell..."
                         exec zsh
@@ -28,9 +59,9 @@ if [[ -o interactive && -d "$HOME/.scripts/.git" ]]; then
                 fi
             fi
         fi
-        unset _df_behind _df_dirty
+        unset _df_dirty _df_new _nv_new _up_ans
     fi
-    unset _df_stamp _df_last _df_ans
+    unset _up_stamp _up_last
 fi
 
 # ---------- Zinit (Plugin Manager) ----------

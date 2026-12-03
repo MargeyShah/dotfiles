@@ -1267,6 +1267,16 @@ app_ssh() {
     "${gc[@]}" config --global commit.gpgsign true
     ssh_allowed_signers "$key.pub"
 
+    # Keep the fleet mesh complete: a known box whose key is missing from it
+    # (fresh box, or a returning box with a regenerated key) gets it staged —
+    # commit + push converges the fleet. Unknown hosts never touch the repo.
+    local mesh="$PROJECT_DIR/dotfiles/ssh/authorized_keys"
+    if [ -f "$mesh" ] && is_known_host \
+            && ! line_present "$(<"$key.pub")" < "$mesh"; then
+        printf '%s\n' "$(<"$key.pub")" >> "$mesh"
+        echo "Staged this box's key in dotfiles/ssh/authorized_keys — commit + push so the fleet accepts it."
+    fi
+
     sync_authorized_keys
 
     # Fleet WSL boxes: open the inbound path on the Windows host (no-op

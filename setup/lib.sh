@@ -985,7 +985,10 @@ wsl_inbound_ssh() {
             # Drop the stock 'Match Group administrators' block (redirects admin
             # key lookup to a ProgramData file that would never get the mesh).
             echo "\$cfg = Join-Path \$env:ProgramData 'ssh\sshd_config'"
-            echo "if (Select-String -Path \$cfg -Pattern 'Match Group administrators' -SimpleMatch -Quiet) { Copy-Item \$cfg \"\$cfg.bak\" -Force; Get-Content \$cfg | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch '^[ \t]*AuthorizedKeysFile[ \t]+__PROGRAMDATA__/ssh/administrators_authorized_keys' } | Set-Content \$cfg; Restart-Service sshd -ErrorAction SilentlyContinue 2>&1 | Out-File -Append \$out }"
+            # Buffer into a variable first: Get-Content $x | Set-Content $x
+            # fails on Windows (Set-Content opens the file while Get-Content
+            # still holds the read handle).
+            echo "if (Select-String -Path \$cfg -Pattern 'Match Group administrators' -SimpleMatch -Quiet) { Stop-Service sshd -ErrorAction SilentlyContinue; Copy-Item \$cfg \"\$cfg.bak\" -Force; \$lines = Get-Content \$cfg | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch '^[ \t]*AuthorizedKeysFile[ \t]+__PROGRAMDATA__/ssh/administrators_authorized_keys' }; Set-Content \$cfg \$lines; Start-Service sshd -ErrorAction SilentlyContinue 2>&1 | Out-File -Append \$out }"
             # Stash the host pubkey where the distro can read it: the distro cannot
             # keyscan the Windows stack directly (hairpin), and C:\ProgramData\ssh
             # is not user-readable.
@@ -1022,7 +1025,7 @@ wsl_inbound_ssh() {
                 echo "    powershell: New-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow"
             fi
             echo "    powershell: Set-Service sshd -StartupType Automatic; Start-Service sshd"
-            echo "    powershell: \$c = Join-Path \$env:ProgramData 'ssh\sshd_config'; Get-Content \$c | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch 'administrators_authorized_keys' } | Set-Content \$c; Restart-Service sshd"
+            echo "    powershell: Stop-Service sshd; \$c = Join-Path \$env:ProgramData 'ssh\sshd_config'; \$l = Get-Content \$c | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch 'administrators_authorized_keys' }; Set-Content \$c \$l; Start-Service sshd"
         fi
 
         # Host-key registration lines (the boxes were just (re)applied).

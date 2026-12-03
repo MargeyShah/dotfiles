@@ -52,4 +52,15 @@ Host element
 
 # octopi: not provisioned yet (unreachable, user "pi") — add a Host block here
 # once it gets an IP and a key, and append its pubkey to authorized_keys.
+#
+# Element-Bazzite — Bazzite box (HOSTS_LINUX); may share element's LAN IP
+# (same NIC). At first dial: uncomment, register the host key it presents
+# (the install prints the line), ensure its pubkey is in authorized_keys,
+# then commit + push.
+# Host Element-Bazzite element-bazzite
+#     HostName 192.168.0.222
+#     User margey
+#     IdentityFile ~/.ssh/id_ed25519
+#     IdentitiesOnly yes
+#     HostKeyAlias Element-Bazzite
 

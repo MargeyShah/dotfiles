@@ -13,5 +13,4 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILtJRL06ORSPgO6HwMiGUHCRODXRko4jfQ2kuRCh/llt
 # Manual device keys (not fleet nodes, not GitHub-registered -- the "manual
 # device" marker in the trailing comment keeps key hygiene from treating them
 # as stale; full-line comments do not sync, trailing ones do).
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHVyVNoO0yh9nWVEjcPfCH+upSuU2jB3IftypW3mLwO6 herdr-mobile (manual device, not a fleet node)
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA5IYZSjLiR9xR5JDVdBdisyr9ineP4Xkk76mg7HLXFW root@localhost (manual device, not a fleet node)

@@ -92,10 +92,10 @@ distro, or its Windows host) is first-class:
 1. **Key** — one ed25519 identity per node (`~/.ssh/id_ed25519`, comment
    `margey@<node>`); `app_ssh()` generates it when absent, reuses it when
    present.
-2. **Mesh** — append its pubkey to `dotfiles/ssh/authorized_keys` (installs
-   stage it for WSL boxes via `wsl_outbound_ssh()`; otherwise append
-   manually). Every box syncs the mesh append-only into
-   `~/.ssh/authorized_keys` on the next install pass.
+2. **Mesh** — the box's pubkey goes into `dotfiles/ssh/authorized_keys`:
+   `app_ssh()` stages the box's own key when it is missing (known hosts only),
+   and `wsl_outbound_ssh()` stages the Windows host's. Every box syncs the
+   mesh append-only into `~/.ssh/authorized_keys` on the next install pass.
 3. **GitHub** — register the pubkey: `gh ssh-key add <key.pub>` (auth) and
    `gh ssh-key add <key.pub> --type signing` (Verified commits). `app_ssh()`
    does the signing part every pass on known hosts and the auth part at key
@@ -106,6 +106,13 @@ distro, or its Windows host) is first-class:
    prints the line, or `ssh-keyscan`).
 6. **Commit + push.** Boxes converge at their next install pass / shell start.
 
+**`Element-Bazzite` note:** a Bazzite box (`HOSTS_LINUX`) that may sit at the
+same LAN IP as `element` (same NIC). Its roster entry (placeholder in
+`dotfiles/ssh/config`) therefore pins the same HostName but carries its own
+`HostKeyAlias` — the sshd host key is per install, so it is registered
+separately. If it appears with a regenerated key, the install stages the mesh
+line itself; finish the roster entry + host key and push.
+
 ## Git
 
 - Per-box ed25519 signing keys (`gpg.format=ssh`); each box verifies locally
@@ -115,6 +122,15 @@ distro, or its Windows host) is first-class:
 - Multiple boxes push concurrently: if origin moved, `git fetch && git
   rebase origin/main`, resolve conflicts faithfully (keep both sides'
   intent), put new design work in a separate commit on top, then push.
+- **GitHub key hygiene:** GitHub mirrors the fleet mesh — a key that is in
+  neither `dotfiles/ssh/authorized_keys` nor the box's own active key is
+  stale; delete it. `gh ssh-key list` shows both purposes in one table; to
+  delete:
+  - auth: `gh ssh-key delete -y <id>`
+  - signing: `gh ssh-key delete` 404s on these — separate API collection:
+    `curl -X DELETE -H "Authorization: token $(gh auth token)"
+     https://api.github.com/user/ssh_signing_keys/<id>`
+    (list: `GET /user/ssh_signing_keys`).
 
 ## DRY — single source per fact
 

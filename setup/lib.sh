@@ -1058,6 +1058,100 @@ _ensure_ssh_host_entry() {
     return 0
 }
 
+# The Windows user profile as a path usable from the distro (C:\Users\<name> ->
+# /mnt/c/Users/<name>); empty if it cannot be resolved.
+wsl_win_dir() {
+    local h
+    h="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+    [ -n "$h" ] || return 0
+    printf '%s\n' "$h" | sed 's|\\|/|g; s|^C:/|/mnt/c/|'
+}
+
+# Make the Windows host itself a fleet ssh client (the WSL distro is just one
+# node on it). It gets its own ed25519 identity (one key per node, like every
+# box; any pre-existing personal key is left alone), its pubkey staged into the
+# shared fleet mesh (dotfiles/ssh/authorized_keys — uncommitted, commit + push
+# so the fleet converges and starts accepting it), and the roster config + its
+# Include target + merged known_hosts copied over, so PowerShell's ssh dials
+# the fleet by name without prompts like the other boxes do. WSL-only and
+# local-only (nothing is pushed anywhere; the mesh line takes effect only once
+# committed). Idempotent: an existing key/config is left alone and a second run
+# changes and prints nothing.
+wsl_outbound_ssh() {
+    [[ "$OS" == "wsl" ]] || return 0
+    command -v powershell.exe >/dev/null 2>&1 || return 0
+
+    local win_dir win_ssh key mesh cfg cfg_local gh_src gh_dst added changed
+    win_dir="$(wsl_win_dir)"
+    [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
+    win_ssh="$win_dir/.ssh"
+    mkdir -p "$win_ssh"
+
+    # Own identity for the Windows host (generated here; ssh-keygen is the only
+    # tooling the install guarantees on a WSL box).
+    key="$win_ssh/id_ed25519"
+    if [ ! -f "$key" ]; then
+        ssh-keygen -t ed25519 -N "" -C "margey@$(hostname)" -f "$key" >/dev/null
+        echo "Created an ssh identity for the Windows host: $key"
+    fi
+
+    # Register its pubkey in the fleet mesh (staged, like a roster entry).
+    mesh="$PROJECT_DIR/dotfiles/ssh/authorized_keys"
+    if [ -f "$mesh" ] && ! line_present "$(<"$key.pub")" < "$mesh"; then
+        printf '%s\n' "$(<"$key.pub")" >> "$mesh"
+        echo "Staged the Windows host key in dotfiles/ssh/authorized_keys — commit + push so the fleet accepts it."
+    fi
+
+    # Register the key with GitHub (auth + signing) like every other fleet box
+    # — the Windows host is a node in its own right. Our machines only;
+    # idempotent (skips whatever GitHub already has).
+    if is_known_host && pkg_exists gh; then
+        local gh_title gh_list gh_matches
+        gh_title="margey@$(hostname) (windows host)"
+        # Match on key type + blob only: `gh ssh-key list` shows no comment
+        # (the comment is the key's title), so the full .pub line never hits.
+        gh_list="$(gh ssh-key list 2>/dev/null || true)"
+        gh_matches="$(grep -F "$(awk '{print $1, $2}' "$key.pub")" <<< "$gh_list" || true)"
+        if ! grep -q authentication <<< "$gh_matches"; then
+            gh ssh-key add "$key.pub" --title "$gh_title" 2>/dev/null \
+                && echo "GitHub: Windows host ssh key registered." \
+                || echo "NOTE: could not register the Windows host key with GitHub — check 'gh auth status' and re-run."
+        fi
+        if ! grep -q signing <<< "$gh_matches"; then
+            gh ssh-key add "$key.pub" --type signing --title "$gh_title (signing)" 2>/dev/null \
+                && echo "GitHub: Windows host signing key registered." \
+                || echo "NOTE: could not register the Windows host signing key — 'gh auth refresh -h github.com -s admin:ssh_signing_key' and re-run."
+        fi
+    fi
+
+    # Roster config (repo is the single source of truth) + its Include target.
+    cfg="$PROJECT_DIR/dotfiles/ssh/config"
+    if [ -f "$cfg" ] && ! cmp -s "$cfg" "$win_ssh/config"; then
+        cp "$cfg" "$win_ssh/config"
+        changed=1
+    fi
+    cfg_local="$HOME/.ssh/config.local"
+    if [ -f "$cfg_local" ] && ! cmp -s "$cfg_local" "$win_ssh/config.local"; then
+        cp "$cfg_local" "$win_ssh/config.local"
+        changed=1
+    fi
+
+    # known_hosts: append the distro's entries the Windows host lacks (a union,
+    # so Windows-only entries are never lost) — first dials skip the prompt.
+    gh_src="$HOME/.ssh/known_hosts"
+    gh_dst="$win_ssh/known_hosts"
+    if [ -f "$gh_src" ]; then
+        [ -f "$gh_dst" ] || : > "$gh_dst"
+        added="$(grep -vxFf "$gh_dst" "$gh_src" 2>/dev/null || true)"
+        if [ -n "$added" ]; then
+            printf '%s\n' "$added" >> "$gh_dst"
+            changed=1
+        fi
+    fi
+    [ -z "$changed" ] || echo "Synced the roster config + known_hosts to $win_ssh."
+    return 0
+}
+
 # SSH identity + git commit signing. Key generation and git signing run
 # everywhere; the key push to pistachio + GitHub runs only on our own listed
 # hosts (see dotfiles/zsh/env.zsh), and gh is never auto-authenticated.
@@ -1178,6 +1272,10 @@ app_ssh() {
     # Fleet WSL boxes: open the inbound path on the Windows host (no-op
     # everywhere else).
     wsl_inbound_ssh
+
+    # Fleet WSL boxes: make the Windows host a fleet ssh client in its own
+    # right (own key + mesh entry + roster config; no-op elsewhere).
+    wsl_outbound_ssh
 }
 
 # --- Disney (work Mac) apps ---

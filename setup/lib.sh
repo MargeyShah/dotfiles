@@ -973,6 +973,14 @@ EOF
 app_ssh() {
     step "ssh key + git signing"
 
+    # Fleet membership is independent of the signing method, so these run on
+    # every pass — before the GPG/SSH branches below. Both no-op on non-fleet
+    # hosts (`is_known_host` / `OS == wsl` gates); keeping them out of the
+    # signing branch means a box with GPG signing configured still joins the
+    # authorized_keys mesh and gets its WSL inbound path.
+    sync_authorized_keys
+    wsl_inbound_ssh
+
     # Use `git -C "$HOME"` everywhere: `git config` dies with "Unable to read
     # current working directory" if the caller's cwd has been removed (e.g. a
     # concurrent run's `rm -rf $TEMP_DIR`), which would otherwise abort the
@@ -1079,12 +1087,6 @@ app_ssh() {
     "${gc[@]}" config --global user.signingkey "$key.pub"
     "${gc[@]}" config --global commit.gpgsign true
     ssh_allowed_signers "$key.pub"
-
-    sync_authorized_keys
-
-    # Fleet WSL boxes: open the inbound path on the Windows host (no-op
-    # everywhere else).
-    wsl_inbound_ssh
 }
 
 # --- Disney (work Mac) apps ---

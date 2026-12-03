@@ -36,9 +36,14 @@ PISTACHIO_HOST="pistachio"
 PISTACHIO_IP="192.168.0.2"
 PISTACHIO_USER="margey"
 
-# Fleet convention: a fleet WSL box is dialable from the LAN through a netsh
-# portproxy on its Windows host (this TCP port -> WSL NAT IP:22). See
-# wsl_inbound_ssh() and the "Port" entries in dotfiles/ssh/config.
+# Fleet convention for a fleet WSL box's inbound SSH, per networking mode — see
+# wsl_inbound_ssh() and the "Port" entries in dotfiles/ssh/config:
+#   * mirrored: the distro's sshd listens on WSL_SSH_MIRRORED_PORT, and the
+#     Windows host's own sshd keeps :22 (both stacks share the LAN IP, so they
+#     must not share a port).
+#   * NAT: a netsh portproxy on the Windows host (WSL_SSH_PROXY_PORT -> WSL NAT
+#     IP:22); the Windows host's sshd also keeps :22.
+WSL_SSH_MIRRORED_PORT=2222
 WSL_SSH_PROXY_PORT=2225
 
 # Bazzite: the Ubuntu Distrobox that holds the apt CLI toolchain.
@@ -872,22 +877,28 @@ sync_authorized_keys() {
     chmod 600 "$ak"
 }
 
-# Make a fleet WSL box dialable from the LAN. Two networking modes:
+# Make a fleet WSL box dialable from the LAN -- and so is its Windows host.
+# Two networking modes:
 #   * mirrored (.wslconfig networkingMode=mirrored): the distro sits directly on
-#     the LAN at its own IP, and WSL routes inbound :22 to the distro's sshd. No
-#     Windows-side rules are needed -- a netsh portproxy can only reach the
-#     Windows stack, never the distro. Any stale NAT-era rules are removed.
-#   * NAT: the distro sits behind the Windows host, so inbound SSH goes through a
-#     netsh portproxy (0.0.0.0:$WSL_SSH_PROXY_PORT -> distro IP:22) plus a
-#     firewall allow. Both rules persist on the Windows side and survive reboots.
-# netsh + New-/Remove-NetFirewallRule need elevation, so at most one UAC prompt is
-# raised -- and only when the Windows-side state actually differs from the desired
-# state; if it is declined (or times out) the manual commands are printed and the
-# install continues. The box's Host entry is staged (uncommitted) into
-# dotfiles/ssh/config in the shape matching the mode (mirrored dials :22 directly,
-# NAT via the proxy port) so the rest of the fleet can dial in after commit + push.
-# Idempotent: when the Windows rules and the config entry already match, nothing is
-# changed and no prompt is raised.
+#     the LAN at its own IP (the Windows host's own LAN IP). The distro's sshd
+#     is moved to $WSL_SSH_MIRRORED_PORT and the Windows host's own sshd keeps
+#     :22, so both nodes are dialable. No portproxy rules are needed -- a netsh
+#     portproxy can only reach the Windows stack, never the distro. Any stale
+#     NAT-era rules are removed.
+#   * NAT: the distro sits behind the Windows host and keeps listening on :22;
+#     inbound SSH goes through a netsh portproxy
+#     (0.0.0.0:$WSL_SSH_PROXY_PORT -> distro IP:22) plus a firewall allow. The
+#     Windows host's sshd also serves :22. All rules persist on the Windows
+#     side and survive reboots.
+# netsh / New-NetFirewallRule / Set-Service need elevation, so at most one UAC
+# prompt is raised -- and only when the Windows-side state actually differs from
+# the desired state; if it is declined (or times out) the manual commands are
+# printed and the install continues. The distro-side port change is local sudo
+# only (no prompt). Both nodes' Host entries are staged (uncommitted) into
+# dotfiles/ssh/config in the shape matching the mode so the rest of the fleet
+# can dial in after commit + push.
+# Idempotent: when the Windows rules and the config entries already match,
+# nothing is changed and no prompt is raised.
 wsl_inbound_ssh() {
     [[ "$OS" == "wsl" ]] || return 0
     command -v powershell.exe >/dev/null 2>&1 || return 0
@@ -897,14 +908,19 @@ wsl_inbound_ssh() {
     fi
     step "wsl: inbound ssh"
 
-    local port=$WSL_SSH_PROXY_PORT
-    local nat_ip lan_ip alias mode pp_target fw win_home win_dir ps1 result keyline dial_ip dial_port i
+    local port=$WSL_SSH_PROXY_PORT mport=$WSL_SSH_MIRRORED_PORT
+    local nat_ip lan_ip alias win_alias win_pat mode pp_target fw sshd_ok matchblk win_home win_dir ps1 result keyline winkeyline winkey_file dial_ip dial_port i
     nat_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     if [ -z "$nat_ip" ]; then
         echo "WARN: could not determine the WSL box IP; skipping WSL inbound SSH"
         return 0
     fi
     alias="$(printf '%s' "${HOST:-$(hostname)}" | tr '[:upper:]' '[:lower:]' | cut -d- -f1 | cut -d. -f1)"
+    # The Windows host's roster alias is the full (lowercased) machine name --
+    # the distro's own alias is only its first segment.
+    win_alias="$(printf '%s' "${HOST:-$(hostname)}" | tr '[:upper:]' '[:lower:]' | cut -d. -f1)"
+    win_pat="$(printf '%s' "${HOST:-$(hostname)}" | cut -d. -f1)"
+    if [ "$win_pat" != "$win_alias" ]; then win_pat="$win_pat $win_alias"; fi
     lan_ip="$(powershell.exe -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
 
     # Mirrored mode: the distro's primary IP is the Windows host's own LAN IP, so it
@@ -916,14 +932,30 @@ wsl_inbound_ssh() {
         mode="nat"
     fi
 
-    # Current Windows-side state (both readable without elevation).
+    # Distro side (local sudo only -- no UAC prompt): mirrored mode moves the
+    # distro's sshd off :22 (the Windows host keeps it); NAT mode leaves it on
+    # :22 and drops the fleet drop-ins that mirrored mode would have added.
+    if [ "$mode" = "mirrored" ]; then
+        _wsl_distro_ssh_port "$mport"
+    else
+        _wsl_distro_ssh_port 22
+    fi
+
+    # Current Windows-side state (all readable without elevation).
     pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
     fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
+    sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+    # The stock Windows sshd_config redirects key lookup for local administrators
+    # to C:\ProgramData\ssh\administrators_authorized_keys, which silently swallows
+    # every publickey login by an admin user (password prompt instead). We remove
+    # that Match block so the user's ~/.ssh/authorized_keys (the fleet-mesh sync
+    # target) is consulted like on every other box.
+    matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
 
     local need_change="no"
-    if [ "$mode" = "mirrored" ] && { [ -n "$pp_target" ] || [ "$fw" = "True" ]; }; then
+    if [ "$mode" = "mirrored" ] && { [ -n "$pp_target" ] || [ "$fw" = "True" ] || [ "$sshd_ok" != "True" ] || [ "$matchblk" = "True" ]; }; then
         need_change="yes"
-    elif [ "$mode" = "nat" ] && { [ "$pp_target" != "$nat_ip:22" ] || [ "$fw" != "True" ]; }; then
+    elif [ "$mode" = "nat" ] && { [ "$pp_target" != "$nat_ip:22" ] || [ "$fw" != "True" ] || [ "$sshd_ok" != "True" ] || [ "$matchblk" = "True" ]; }; then
         need_change="yes"
     fi
 
@@ -947,6 +979,18 @@ wsl_inbound_ssh() {
             if [ "$mode" = "nat" ]; then
                 echo "New-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow 2>&1 | Out-File -Append \$out"
             fi
+            # The Windows host is a fleet node too: its own sshd serves :22.
+            echo "Set-Service sshd -StartupType Automatic -ErrorAction SilentlyContinue 2>&1 | Out-File -Append \$out"
+            echo "Start-Service sshd -ErrorAction SilentlyContinue 2>&1 | Out-File -Append \$out"
+            # Drop the stock 'Match Group administrators' block (redirects admin
+            # key lookup to a ProgramData file that would never get the mesh).
+            echo "\$cfg = Join-Path \$env:ProgramData 'ssh\sshd_config'"
+            echo "if (Select-String -Path \$cfg -Pattern 'Match Group administrators' -SimpleMatch -Quiet) { Copy-Item \$cfg \"\$cfg.bak\" -Force; Get-Content \$cfg | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch '^[ \t]*AuthorizedKeysFile[ \t]+__PROGRAMDATA__/ssh/administrators_authorized_keys' } | Set-Content \$cfg; Restart-Service sshd -ErrorAction SilentlyContinue 2>&1 | Out-File -Append \$out }"
+            # Stash the host pubkey where the distro can read it: the distro cannot
+            # keyscan the Windows stack directly (hairpin), and C:\ProgramData\ssh
+            # is not user-readable.
+            echo "Copy-Item \"\$env:ProgramData\ssh\ssh_host_ed25519_key.pub\" (Join-Path \$env:USERPROFILE 'wsl-inbound-ssh-winkey.txt') -Force -ErrorAction SilentlyContinue"
+            echo "if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH SSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-File -Append \$out }"
             echo '"done" | Out-File $out'
         } > "$ps1"
         rm -f "$result" 2>/dev/null || true
@@ -961,10 +1005,12 @@ wsl_inbound_ssh() {
         # Re-check the resulting state and report (or print the manual fallback).
         pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
         fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
-        if [ "$mode" = "mirrored" ] && [ -z "$pp_target" ] && [ "$fw" != "True" ]; then
-            echo "WSL inbound SSH: mirrored mode; $alias is dialable directly at $nat_ip:22 (stale Windows rules removed)."
-        elif [ "$mode" = "nat" ] && [ "$pp_target" = "$nat_ip:22" ] && [ "$fw" = "True" ]; then
-            echo "WSL inbound SSH: $alias is now dialable on the Windows host's LAN IP (${lan_ip:-?}) at port $port."
+        sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+        matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
+        if [ "$mode" = "mirrored" ] && [ -z "$pp_target" ] && [ "$fw" != "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
+            echo "WSL inbound SSH: mirrored mode; $alias is dialable at $nat_ip:$mport, the Windows host ($win_alias) at $lan_ip:22 (stale Windows rules removed)."
+        elif [ "$mode" = "nat" ] && [ "$pp_target" = "$nat_ip:22" ] && [ "$fw" = "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
+            echo "WSL inbound SSH: $alias is now dialable on the Windows host's LAN IP (${lan_ip:-?}) at port $port; the Windows host ($win_alias) at ${lan_ip:-?}:22."
         else
             echo "WARN: WSL inbound SSH not applied as expected (UAC declined or timed out? Log: $result)"
             echo "  Run elevated on the Windows host:"
@@ -975,50 +1021,114 @@ wsl_inbound_ssh() {
                 echo "    netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=$port connectaddress=$nat_ip connectport=22"
                 echo "    powershell: New-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -Direction Inbound -Protocol TCP -LocalPort $port -Action Allow"
             fi
+            echo "    powershell: Set-Service sshd -StartupType Automatic; Start-Service sshd"
+            echo "    powershell: \$c = Join-Path \$env:ProgramData 'ssh\sshd_config'; Get-Content \$c | Where-Object { \$_ -notmatch 'Match Group administrators' -and \$_ -notmatch 'administrators_authorized_keys' } | Set-Content \$c; Restart-Service sshd"
         fi
 
-        # Host-key registration line (the box was just (re)applied).
-        if [ "$mode" = "mirrored" ]; then dial_ip="$nat_ip"; dial_port=22; else dial_ip="$lan_ip"; dial_port="$port"; fi
+        # Host-key registration lines (the boxes were just (re)applied).
+        if [ "$mode" = "mirrored" ]; then dial_ip="$nat_ip"; dial_port="$mport"; else dial_ip="$lan_ip"; dial_port="$port"; fi
         if [ -n "$dial_ip" ]; then
             keyline="$(ssh-keyscan -p "$dial_port" "$dial_ip" 2>/dev/null | grep -v '^#' | head -1 | sed -E 's/^[^,]*,//; s/^[^ ]+ //')"
             if [ -n "$keyline" ]; then
                 echo "Register the host key on each fleet box:  echo '$alias $keyline' >> ~/.ssh/known_hosts"
             fi
+            # The elevated step above copied the Windows host pubkey (the distro
+            # itself cannot reach the Windows stack -- hairpin).
+            winkey_file="$win_dir/wsl-inbound-ssh-winkey.txt"
+            winkeyline=""
+            if [ -f "$winkey_file" ]; then
+                winkeyline="$(awk 'NR==1 {print $1, $2}' "$winkey_file" | tr -d '\r')"
+            fi
+            if [ -n "$winkeyline" ]; then
+                echo "Register the Windows host key on each fleet box:  echo '$win_alias $winkeyline' >> ~/.ssh/known_hosts"
+            else
+                echo "Register the Windows host key on each fleet box -- scan from any OTHER fleet box (the distro cannot reach the Windows stack directly):"
+                echo "    ssh-keyscan $lan_ip   # then prepend '$win_alias ' to the key line and append to ~/.ssh/known_hosts"
+            fi
         fi
     else
         if [ "$mode" = "mirrored" ]; then
-            echo "WSL inbound SSH: mirrored mode; $alias is dialable directly at $nat_ip:22 (no Windows rules needed)."
+            echo "WSL inbound SSH: mirrored mode; $alias is dialable at $nat_ip:$mport, the Windows host ($win_alias) at $lan_ip:22."
         else
-            echo "WSL inbound SSH: portproxy + firewall rule already correct on the Windows host."
+            echo "WSL inbound SSH: portproxy + firewall rule already correct on the Windows host; the Windows host ($win_alias) is dialable at ${lan_ip:-?}:22."
         fi
     fi
 
-    # Stage the roster entry (single source of truth for q(); see AGENTS.md) in the
-    # shape matching the mode: mirrored dials :22 directly, NAT dials via $port.
+    # Stage the roster entries (single source of truth for q(); see AGENTS.md) in
+    # the shape matching the mode: mirrored dials the distro at :$mport, NAT via
+    # the proxy port; the Windows host is always its LAN IP on the default :22.
     if [ "$mode" = "mirrored" ]; then
-        _ensure_ssh_host_entry "$alias" "$nat_ip" ""
+        _ensure_ssh_host_entry "$alias" "$nat_ip" "$mport"
     else
         _ensure_ssh_host_entry "$alias" "${lan_ip:-<WINDOWS LAN IP>}" "$port"
     fi
+    _ensure_ssh_host_entry "$win_alias" "${lan_ip:-<WINDOWS LAN IP>}" "" "$win_pat"
     return 0
+}
+
+# Ensure the WSL distro's sshd listens on $1: mirrored mode moves it to
+# $WSL_SSH_MIRRORED_PORT (the Windows host keeps :22); NAT mode passes 22, which
+# drops the fleet drop-ins mirrored mode would have added. Both listen styles are
+# covered: sshd self-listen (a Port drop-in in sshd_config.d) and Ubuntu's socket
+# activation, where ssh.socket's ListenStream wins over sshd_config and needs its
+# own drop-in. Local sudo only -- no UAC prompt. Idempotent: services restart only
+# when something actually changed.
+_wsl_distro_ssh_port() {
+    local want="$1" changed="no"
+    local dropin="/etc/ssh/sshd_config.d/10-fleet-port.conf"
+    local sock="/etc/systemd/system/ssh.socket.d/fleet-port.conf"
+    if [ "$want" = "22" ]; then
+        if [ -f "$dropin" ] || [ -f "$sock" ]; then
+            sudo rm -f "$dropin" "$sock"
+            changed="yes"
+        fi
+    else
+        if [ "$(cat "$dropin" 2>/dev/null)" != "Port $want" ]; then
+            printf 'Port %s\n' "$want" | sudo tee "$dropin" >/dev/null
+            changed="yes"
+        fi
+        if systemctl is-enabled ssh.socket >/dev/null 2>&1; then
+            local want_sock
+            want_sock="[Socket]
+ListenStream=
+ListenStream=0.0.0.0:$want
+ListenStream=[::]:$want"
+            if [ "$(cat "$sock" 2>/dev/null)" != "$want_sock" ]; then
+                printf '%s\n' "$want_sock" | sudo tee "$sock" >/dev/null
+                sudo systemctl daemon-reload
+                changed="yes"
+            fi
+        fi
+    fi
+    if [ "$changed" = "yes" ]; then
+        if [ "$want" != "22" ] && systemctl is-active ssh.socket >/dev/null 2>&1; then
+            sudo systemctl restart ssh.socket
+        fi
+        sudo systemctl restart ssh
+    fi
+    if ! ss -tln 2>/dev/null | grep -qE "[:.]$want( |$)"; then
+        echo "WARN: the distro's sshd is not listening on :$want (check 'systemctl status ssh')"
+    fi
 }
 
 # Ensure the box's Host entry in dotfiles/ssh/config has exactly the given shape, so
 # the roster (the single source of truth for q()) always matches the current dial:
-#   $1 alias  $2 hostname  $3 port ("" for a direct-:22 / mirrored entry)
+#   $1 alias  $2 hostname  $3 port ("" for the default :22)
+#   $4 host pattern (optional; defaults to $1 -- pass "Capitalised lowercase"
+#      for capitalised names so the roster lists both spelling forms)
 # Appends the entry if absent; rewrites it in place if present but a different shape
 # (a NAT<->mirrored transition adds or drops the Port line and fixes the HostName).
 # Leaves the file untouched when it already matches.
 _ensure_ssh_host_entry() {
-    local alias="$1" hostname="$2" port="$3"
+    local alias="$1" hostname="$2" port="$3" hostpat="${4:-$1}"
     local cfg="$PROJECT_DIR/dotfiles/ssh/config"
     [ -f "$cfg" ] || return 0
     local user tmp
     user="$(id -un)"
     tmp="${cfg}.new"
-    if ! awk -v alias="$alias" -v hostname="$hostname" -v port="$port" -v user="$user" '
+    if ! awk -v alias="$alias" -v hostpat="$hostpat" -v hostname="$hostname" -v port="$port" -v user="$user" '
         function emit_block() {
-            print "Host " alias
+            print "Host " hostpat
             print "    HostName " hostname
             if (port != "") print "    Port " port
             print "    User " user
@@ -1033,7 +1143,14 @@ _ensure_ssh_host_entry() {
                 inside = 0
                 emit_block()
             }
-            if ($0 ~ ("^Host[ \t]+" alias "([ \t]|$)")) { inside = 1; found = 1; next }
+            if ($0 ~ /^Host[ \t]/) {
+                # The target entry is any Host line listing the alias (a Host line
+                # may list several spelling forms of the same box).
+                target = 0
+                n = split($0, w, /[ \t]+/)
+                for (i = 2; i <= n; i++) if (w[i] == alias) target = 1
+                if (target) { inside = 1; found = 1; next }
+            }
             print $0
         }
         END {
@@ -1148,7 +1265,20 @@ wsl_outbound_ssh() {
             changed=1
         fi
     fi
-    [ -z "$changed" ] || echo "Synced the roster config + known_hosts to $win_ssh."
+
+    # Reverse mesh: the fleet's pubkeys into the Windows host's authorized_keys,
+    # so any fleet box can log into the Windows host too (a union/append-only
+    # merge, so Windows-only lines are never lost).
+    if [ -f "$mesh" ]; then
+        [ -f "$win_ssh/authorized_keys" ] || : > "$win_ssh/authorized_keys"
+        added="$(grep -vxFf "$win_ssh/authorized_keys" "$mesh" 2>/dev/null || true)"
+        if [ -n "$added" ]; then
+            printf '%s\n' "$added" >> "$win_ssh/authorized_keys"
+            chmod 600 "$win_ssh/authorized_keys"
+            changed=1
+        fi
+    fi
+    [ -z "$changed" ] || echo "Synced the roster config + known_hosts + fleet mesh to $win_ssh."
     return 0
 }
 

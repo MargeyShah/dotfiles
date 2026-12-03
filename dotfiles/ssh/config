@@ -38,17 +38,29 @@ Host Pine pine
     IdentitiesOnly yes
 
 # element is WSL2 in mirrored networking mode (.wslconfig networkingMode=mirrored),
-# so it sits directly on the LAN at its own IP and is dialed on :22 — no portproxy.
-# WSL routes inbound :22 to the distro's sshd itself (the Windows-side portproxy can
-# only reach the Windows stack, not the distro, so it does not work in mirrored mode).
-# It was previously NAT-mode, dialed through a netsh portproxy on the Windows host at
-# :2225; those Windows rules were removed when mirrored mode went live.
+# so the distro and its Windows host share the LAN IP 192.168.0.222 and cannot
+# share a port: the distro's sshd listens on :2222 (WSL_SSH_MIRRORED_PORT) and
+# the Windows host's own sshd serves :22 (the element-windows entry below).
+# No portproxy rules are needed (a netsh portproxy can only reach the Windows
+# stack, not the distro); stale NAT-era rules are removed by the install.
+# It was previously NAT-mode, dialed through a netsh portproxy at :2225.
 Host element
     HostName 192.168.0.222
+    Port 2222
     User margey
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
     HostKeyAlias element
+
+# The Windows host of the WSL box above — a fleet node in its own right,
+# dialed on the default :22 (the two nodes share the IP; HostKeyAlias
+# disambiguates their distinct sshd host keys).
+Host Element-Windows element-windows
+    HostName 192.168.0.222
+    User margey
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    HostKeyAlias element-windows
 
 # octopi: not provisioned yet (unreachable, user "pi") — add a Host block here
 # once it gets an IP and a key, and append its pubkey to authorized_keys.
@@ -63,4 +75,3 @@ Host element
 #     IdentityFile ~/.ssh/id_ed25519
 #     IdentitiesOnly yes
 #     HostKeyAlias Element-Bazzite
-

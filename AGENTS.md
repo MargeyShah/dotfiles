@@ -16,7 +16,10 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
   - `ssh/authorized_keys` — fleet mesh of pubkeys. Synced append-only into
     `~/.ssh/authorized_keys` by `sync_authorized_keys()` (`setup/lib.sh`,
     called from `app_ssh()`); local-only entries are never touched
-  - `zsh/*.zsh` — snippets loaded via zinit
+  - `zsh/*.zsh` — sourced at shell start via the symlinks in
+    `~/.local/share/zinit/snippets/` (env first). Deliberately **not** loaded
+    with `zinit snippet`: zinit copies + compiles local snippets into a cache
+    dir it never refreshes, so edits would stay stale until a full install
   - `zsh/env.zsh` — hostname roster (`HOSTS_*` lists); single source of truth
     for "is this one of our machines" (`is_known_host` gates key distribution,
     fleet access, and install extras)

@@ -79,12 +79,15 @@ command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 
 # ---------- Custom snippets (from dotfiles repo) ----------
 # Kept in ~/.local/share/zinit/snippets/ -> symlinked to ~/.scripts/dotfiles/zsh/
-zinit snippet "$HOME/.local/share/zinit/snippets/env.zsh"
-zinit snippet "$HOME/.local/share/zinit/snippets/init_apps.zsh"
-zinit snippet "$HOME/.local/share/zinit/snippets/aliases.zsh"
-zinit snippet "$HOME/.local/share/zinit/snippets/config.zsh"
-zinit snippet "$HOME/.local/share/zinit/snippets/server.zsh"
-zinit snippet "$HOME/.local/share/zinit/snippets/wsl.zsh"
+# Sourced, not loaded with `zinit snippet`: zinit copies + compiles a local
+# snippet into a cache dir it never refreshes, so edits through the symlink go
+# stale until a full install clears the cache. Sourcing right through the
+# symlink re-reads the repo every shell, so a lazy-pull update takes effect on
+# the next `exec zsh` (no install needed). Order matters: env first.
+for _df_zsh in env init_apps aliases config server wsl; do
+    source "$HOME/.local/share/zinit/snippets/${_df_zsh}.zsh"
+done
+unset _df_zsh
 
 # ---------- Completion ----------
 autoload -Uz compinit

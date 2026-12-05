@@ -57,12 +57,15 @@ nvimup() {
 # ~/.ssh/config.local that it Includes), so the ssh config is the single
 # roster: add a Host block there and it shows up in the picker. Hostnames are
 # emitted exactly as spelled in the config (ssh matches the first pass
-# case-sensitively). The current machine is filtered out case-insensitively,
-# comparing both directions plus the hostname's first segment (so an
-# "element-tunnel" alias is still hidden on the "Element-Windows" host).
+# case-sensitively); the config lists each capitalised host in both cases, so
+# the picker de-dupes case-insensitively. The current machine is filtered out
+# case-insensitively, comparing both directions plus the hostname's first
+# segment (so an "element-tunnel" alias is still hidden on the "Element-Windows"
+# host).
 function q(){
   local -a aliases targets
   local alias a self selfseg
+  local -A seen
   self="${(L)${HOST:-$(hostname)}}"
   self="${self%%.*}"                  # "Pine.localdomain" -> "pine"
   selfseg="${self%%[-.]*}"            # "element-windows" -> "element"
@@ -75,6 +78,8 @@ function q(){
     [[ "$a" == "$self" ]] && continue
     [[ "$self" == "$a".* || "$self" == "$a"-* ]] && continue  # hostname extends alias
     [[ "$a" == "$self"* || "$a" == "$selfseg"* ]] && continue # alias extends hostname
+    [[ -n "${seen[$a]:-}" ]] && continue                      # capitalised + lowercase forms -> show once
+    seen[$a]=1
     targets+=("$alias")
   done
   [[ ${#targets[@]} -eq 0 ]] && return 0

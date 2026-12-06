@@ -7,10 +7,13 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 - `dotfiles/` — tracked configs, symlinked into place by `setup/lib.sh`
   - `.zshrc` — shell startup. Top block: lazy update (5-min throttle) of
     **both** `~/.scripts` and the nvim-handroll config — lists the new commit
-    subjects and prompts only when behind origin; for dotfiles additionally
-    only when fast-forwardable *and* no tracked modifications. `y` → dotfiles
-    ff-only merge + `exec zsh`, nvim `fetch --depth 1` + `reset --hard` +
-    `clean` (same as `nvim_handroll()`; no restart needed for it alone)
+    subjects and prompts whenever behind origin and fast-forwardable. A dirty
+    tree does **not** suppress the dotfiles prompt: a fast-forward is safe (git
+    refuses, changing nothing, only if the merge would touch a dirty file), so
+    gating on a clean tree would strand a box behind origin over one unrelated
+    edit. `y` → dotfiles ff-only merge + `exec zsh` (or a "blocked by local
+    changes" note), nvim `fetch --depth 1` + `reset --hard` + `clean` (same as
+    `nvim_handroll()`; no restart needed for it alone)
   - `ssh/config` — **the single fleet roster for SSH** (see below); machine-
     specific overrides live in untracked `~/.ssh/config.local` (Included)
   - `ssh/authorized_keys` — fleet mesh of pubkeys. Synced append-only into

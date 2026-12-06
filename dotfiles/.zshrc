@@ -15,15 +15,15 @@ if [[ -o interactive && ( -d "$HOME/.scripts/.git" || -d "${HOME}/.local/share/n
     _up_last=$(cat "$_up_stamp" 2>/dev/null)
     if [[ -z "${_up_last:-}" || $(( $(date +%s) - _up_last )) -gt 300 ]]; then
         print -n -- "$(date +%s)" > "$_up_stamp" 2>/dev/null
-        # Dotfiles: only prompt when the update is a clean fast-forward and
-        # the tree has no tracked modifications (untracked cruft doesn't
-        # block a fast-forward, so it must not gate the prompt).
+        # Dotfiles: offer any fast-forwardable update. A fast-forward merge is
+        # safe even with local modifications — git refuses and changes nothing
+        # if the merge would touch a dirty file — so a dirty tree must NOT
+        # suppress the prompt, or a box with one unrelated edit (e.g. a local
+        # setup/lib.sh change) silently sits behind origin forever.
         _df_new=""
         if [[ -d "$HOME/.scripts/.git" ]] \
            && timeout 10 git -C "$HOME/.scripts" fetch origin main --quiet 2>/dev/null; then
-            _df_dirty=$(git -C "$HOME/.scripts" status --porcelain --untracked-files=no 2>/dev/null)
-            if [[ -z "${_df_dirty:-}" ]] \
-               && git -C "$HOME/.scripts" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+            if git -C "$HOME/.scripts" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
                 _df_new=$(git -C "$HOME/.scripts" log --reverse --no-decorate --pretty=format:'%h %s' HEAD..origin/main 2>/dev/null)
             fi
         fi
@@ -55,11 +55,14 @@ if [[ -o interactive && ( -d "$HOME/.scripts/.git" || -d "${HOME}/.local/share/n
                     if git -C "$HOME/.scripts" merge --ff-only origin/main; then
                         print "dotfiles: updated, restarting shell..."
                         exec zsh
+                    else
+                        print "dotfiles: fast-forward blocked by local changes —" >&2
+                        print "  commit or stash them, then retry:  git -C ~/.scripts status" >&2
                     fi
                 fi
             fi
         fi
-        unset _df_dirty _df_new _nv_new _up_ans
+        unset _df_new _nv_new _up_ans
     fi
     unset _up_stamp _up_last
 fi

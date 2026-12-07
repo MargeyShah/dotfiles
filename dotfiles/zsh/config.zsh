@@ -63,11 +63,12 @@ dotfilesup() {
 # ~/.ssh/config.local that it Includes), so the ssh config is the single
 # roster: add a Host block there and it shows up in the picker. Hostnames are
 # emitted exactly as spelled in the config (ssh matches the first pass
-# case-sensitively); the config lists each capitalised host in both cases, so
-# the picker de-dupes case-insensitively. The current machine is filtered out
-# case-insensitively, comparing both directions plus the hostname's first
-# segment (so an "element-tunnel" alias is still hidden on the "Element-Windows"
-# host).
+# case-sensitively) and in the config's order (no sort), so the first Host
+# block — Pistachio — is first in the picker. The config lists each capitalised
+# host in both cases, so the picker de-dupes case-insensitively (first spelling
+# wins). The current machine is filtered out case-insensitively, comparing both
+# directions plus the hostname's first segment (so an "element-tunnel" alias is
+# still hidden on the "Element-Windows" host).
 function q(){
   local -a aliases targets
   local alias a self selfseg
@@ -75,7 +76,7 @@ function q(){
   self="${(L)${HOST:-$(hostname)}}"
   self="${self%%.*}"                  # "Pine.localdomain" -> "pine"
   selfseg="${self%%[-.]*}"            # "element-windows" -> "element"
-  aliases=(${(f)"$(awk '/^Host /{for(i=2;i<=NF;i++) print $i}' ~/.ssh/config ~/.ssh/config.local 2>/dev/null | sort -u)"})
+  aliases=(${(f)"$(awk '/^Host /{for(i=2;i<=NF;i++) print $i}' ~/.ssh/config ~/.ssh/config.local 2>/dev/null)"})
   for alias in "${aliases[@]}"; do
     [[ "$alias" == *"*"* ]] && continue  # wildcards aren't dialable
     # Skip entries ssh can't resolve (broken HostName etc.)

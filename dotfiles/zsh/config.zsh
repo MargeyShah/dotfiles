@@ -51,6 +51,12 @@ nvimup() {
   bash "$HOME/.scripts/setup/fresh_install.sh" --nvim
 }
 
+# Converge this box to the repo: pull, re-link the managed dotfiles, install
+# only new deps, refresh the nvim mirror, and clear zinit's snippet cache.
+dotfilesup() {
+  bash "$HOME/.scripts/setup/fresh_install.sh" --update
+}
+
 # ---------- SSH hosts ----------
 # Quick connect to other fleet hosts (used by q()). The target list is
 # derived at runtime from the ssh config (~/.ssh/config plus the machine-local

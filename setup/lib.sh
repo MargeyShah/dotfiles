@@ -1502,6 +1502,224 @@ install_disney() {
 
 # ---------- 9. Dotfiles ----------
 
+# The managed (source, destination) dotfile pairs — the single list behind both
+# the fresh install (dotfile_config) and the update converge
+# (ensure_dotfile_links). One "src<TAB>dst" per line; zsh snippets are
+# per-file. zellij is desktop-only (same gate as dotfile_config).
+# ~/.config/nvim is not listed: nvim_handroll() owns that link.
+managed_dotfile_links() {
+    local f
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/kitty" "$HOME/.config/kitty"
+    if is_linux_desktop_host; then
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/zellij" "$HOME/.config/zellij"
+    fi
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
+    for f in "$PROJECT_DIR"/dotfiles/zsh/*; do
+        printf '%s\t%s\n' "$f" "$HOME/.local/share/zinit/snippets/${f##*/}"
+    done
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.zshrc" "$HOME/.zshrc"
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/ssh/config" "$HOME/.ssh/config"
+}
+
+# zinit copies + compiles local snippets into sibling cache dirs (named after
+# the absolute source path, e.g. home--margey--...--snippets/config.zsh) and
+# keeps loading those instead of re-reading edits through the symlinks — a bare
+# `git pull` can leave a box running months-old snippet code. Clear them so
+# updated snippets take effect on the next shell. (-mindepth 1 keeps the
+# snippets dir itself, so the symlinks survive; the cache dirs are real dirs,
+# the symlinks are not -type d.)
+clear_zinit_snippet_cache() {
+    find "$HOME/.local/share/zinit/snippets" -mindepth 1 -maxdepth 1 -type d \
+        -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Converge the managed dotfiles symlinks without destroying anything (the
+# --update path). Per managed pair:
+#   - link already correct                  -> silent
+#   - link missing (file added to the repo) -> create, report
+#   - link dangling (file removed/renamed)  -> re-point, report
+#   - link pointing elsewhere (a user's)    -> leave, report
+#   - REAL file/dir where the link belongs  -> ask (y/N: back up + convert);
+#     without a TTY just report. Never destroyed silently — the full profile
+#     (menu 4) stays the take-over path for those.
+# A pass with nothing to do prints a single confirmation line.
+ensure_dotfile_links() {
+    step "dotfiles: converge links"
+    local src dst ans added=0 re=0 kept=0
+    mkdir -p "$HOME/.config" "$HOME/.local/share/zinit/snippets" "$HOME/.ssh"
+
+    while IFS=$'\t' read -r src dst; do
+        [ -e "$src" ] || continue    # no longer in the repo; the sweep below
+        if [ -L "$dst" ]; then
+            if [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
+                continue
+            elif [ ! -e "$dst" ]; then
+                link "$src" "$dst"; re=$((re+1))
+                echo "Re-linked $dst (its target moved or was removed from the repo)."
+            else
+                kept=$((kept+1))
+                echo "Kept $dst (a local link pointing elsewhere)."
+            fi
+        elif [ ! -e "$dst" ]; then
+            link "$src" "$dst"; added=$((added+1))
+            echo "Linked $dst."
+        elif [ -t 0 ]; then
+            read -r -p "Overwrite local $dst with the managed version? [y/N]: " ans
+            if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
+                backup_path "$dst"
+                rm -rf "$dst"
+                link "$src" "$dst"; kept=$((kept+1))
+                echo "Converted $dst to the managed symlink (backup in ${BACKUP_DIR})."
+            else
+                kept=$((kept+1))
+                echo "Kept local $dst — run the dotfiles profile (menu 4) to take it over."
+            fi
+        else
+            kept=$((kept+1))
+            echo "Kept local $dst (a real file, not the managed symlink) — run the dotfiles profile (menu 4) in a terminal to take it over."
+        fi
+    done < <(managed_dotfile_links)
+
+    # Dangling links for files the repo no longer has (their old names are not
+    # in the pair list above). A link is managed only when its target is inside
+    # the repo — a dangling user link is left alone.
+    local l
+    for l in "$HOME/.config/kitty" "$HOME/.config/zellij" "$HOME/.config/starship.toml" \
+             "$HOME/.zshrc" "$HOME/.ssh/config" \
+             "$HOME"/.local/share/zinit/snippets/*; do
+        [ -L "$l" ] || continue
+        [[ "$(readlink "$l")" == "$PROJECT_DIR"/* ]] || continue
+        if [ ! -e "$l" ]; then
+            rm -f "$l"
+            echo "Pruned dangling link $l (removed from the repo)."
+            re=$((re+1))
+        fi
+    done
+
+    [ $((added + re + kept)) -gt 0 ] || echo "dotfiles: all managed links OK."
+    return 0
+}
+
+# The --update converge path for an EXISTING box (fresh_install.sh --update /
+# dotfilesup): pull the repo, then make the local state match it without the
+# destructive fresh-install dance:
+#   1. pull          — fast-forward only, tracked tree must be clean (same
+#                      gates as the .zshrc lazy check); otherwise named and
+#                      nothing is touched.
+#   2. links         — ensure_dotfile_links (new linked, removed pruned,
+#                      real files asked about).
+#   3. deps          — install_deps is idempotent: only NEW deps install.
+#   4. nvim          — nvim_handroll (fetch + hard-reset the joermo mirror).
+#   5. snippet cache — clear_zinit_snippet_cache (zinit never re-reads through
+#                      the symlinks, so new snippet code needs a clear + restart).
+# Prints a short summary; the caller restarts the shell.
+dotfiles_update() {
+    step "update: pull"
+    local before after dirty
+    before="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+    dirty="$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)"
+    if [ -n "$dirty" ]; then
+        echo "dotfiles update: local modifications present — not pulling:"
+        printf '%s\n' "$dirty" | sed 's/^/    /'
+        echo "  Commit them (or 'git -C $PROJECT_DIR checkout -- <file>'), then run 'dotfilesup' again."
+        return 1
+    fi
+    if git -C "$PROJECT_DIR" fetch origin main --quiet 2>/dev/null; then
+        if git -C "$PROJECT_DIR" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+            git -C "$PROJECT_DIR" merge --ff-only --quiet origin/main
+        else
+            echo "dotfiles update: local commits diverge from origin — rebase them, then run 'dotfilesup' again."
+            return 1
+        fi
+    else
+        echo "dotfiles update: could not fetch origin (offline?) — converging the local state only."
+    fi
+    after="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+
+    # The box's own sshd must accept the ZELLIJ var (see sshd_acceptenv_zellij)
+    # so an ssh from inside a zellij session never starts a nested one.
+    sshd_acceptenv_zellij
+
+    local nv_before nv_after
+    ensure_dotfile_links
+
+    # The Bazzite HOST is brew-only; the apt toolchain lives in the Distrobox,
+    # which converges through the in-box re-run (provision_update), like the
+    # profile dispatch does.
+    if [[ "$FAMILY" != "bazzite" ]] || is_distrobox; then
+        install_deps
+    fi
+
+    nv_before="$(git -C "$NVIM_HANDROLL_SRC" rev-parse --short HEAD 2>/dev/null || true)"
+    nvim_handroll
+    nv_after="$(git -C "$NVIM_HANDROLL_SRC" rev-parse --short HEAD 2>/dev/null || true)"
+    clear_zinit_snippet_cache
+
+    echo ""
+    echo "dotfiles update:"
+    if [ "$before" != "$after" ]; then
+        echo "  dotfiles: $before -> $after"
+        git -C "$PROJECT_DIR" log --reverse --no-decorate --pretty=format:'    %h %s' "$before..$after"
+        echo
+    else
+        echo "  dotfiles: current at $after"
+    fi
+    if [ -n "$nv_before" ] && [ "$nv_before" != "$nv_after" ]; then
+        echo "  nvim config: $nv_before -> $nv_after (takes effect at the next nvim start)"
+    elif [ -n "$nv_after" ]; then
+        echo "  nvim config: current at $nv_after"
+    fi
+    return 0
+}
+
+# Make this box's sshd accept the ZELLIJ environment variable from fleet ssh
+# clients (the roster's `SendEnv ZELLIJ`, dotfiles/ssh/config): a client inside
+# a zellij session sends it (zellij sets ZELLIJ in pane env), and the remote
+# shell's auto-start (init_apps.zsh) then skips starting a nested zellij.
+# OpenSSH only accepts what its AcceptEnv lists. Drop-in on boxes whose
+# sshd_config includes sshd_config.d, extend-or-append in the main config
+# otherwise (never a bare second AcceptEnv line — OpenSSH keeps the LAST one,
+# so an added line would drop the box's existing accepted vars). Known fleet
+# hosts only; best-effort: a box that cannot take it (no sshd, no sudo, reload
+# unsupported) degrades to today's nesting behaviour, never worse. Idempotent:
+# the service is reloaded only when the config actually changed (SIGHUP reload
+# re-reads the config without dropping active sessions).
+sshd_acceptenv_zellij() {
+    is_known_host || return 0
+    local cfg=/etc/ssh/sshd_config
+    [ -f "$cfg" ] || return 0
+    grep -qE '^[[:space:]]*AcceptEnv[[:space:]].*\bZELLIJ\b' "$cfg" 2>/dev/null && return 0
+
+    local changed="no" dropin=/etc/ssh/sshd_config.d/60-fleet-acceptenv.conf
+    if grep -qE '^[[:space:]]*Include[[:space:]].*sshd_config\.d' "$cfg" 2>/dev/null; then
+        if [ ! -f "$dropin" ] || [ "$(cat "$dropin" 2>/dev/null)" != "AcceptEnv ZELLIJ" ]; then
+            printf 'AcceptEnv ZELLIJ\n' | sudo tee "$dropin" >/dev/null
+            changed="yes"
+        fi
+    else
+        local tmp
+        tmp="$(mktemp)"
+        if grep -qE '^[[:space:]]*AcceptEnv[[:space:]]' "$cfg" 2>/dev/null; then
+            # Extend the existing line (cross-platform: no sed -i).
+            awk '/^AcceptEnv / && !done { print $0 " ZELLIJ"; done=1; next } { print }' \
+                "$cfg" > "$tmp"
+        else
+            cat "$cfg" > "$tmp"
+            printf 'AcceptEnv ZELLIJ\n' >> "$tmp"
+        fi
+        sudo cp "$tmp" "$cfg"
+        rm -f "$tmp"
+        changed="yes"
+    fi
+    if [ "$changed" = "yes" ]; then
+        echo "sshd: AcceptEnv ZELLIJ enabled (no nested zellij over ssh)."
+        # Best-effort: SIGHUP reload re-reads the config, active sessions survive.
+        systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+            || echo "NOTE: could not reload sshd — the setting applies at its next restart."
+    fi
+    return 0
+}
+
 # Pull the nvim-handroll config from joermo/dotfiles and symlink it to ~/.config/nvim.
 nvim_handroll() {
     if [ ! -d "$NVIM_HANDROLL_SRC/.git" ]; then

@@ -29,6 +29,8 @@
 #   fresh_install.sh --profile dotfiles    # skip the menu
 #   fresh_install.sh --yes                # skip the confirmation prompt
 #   fresh_install.sh --nvim               # only refresh the nvim config
+#   fresh_install.sh --update             # pull + converge an existing box
+#                                         #   (links/deps/nvim/snippet cache); no menu
 #   fresh_install.sh --no-gaming          # Bazzite: skip EmuDeck/Decky
 #   fresh_install.sh --no-extras          # Bazzite: skip ujust/brew extras
 
@@ -45,6 +47,7 @@ source "${SCRIPT_DIR}/lib.sh"
 PROFILE=""
 ASSUME_YES="no"
 NVIM_ONLY="no"
+UPDATE_ONLY="no"
 # Bazzite gaming/system extras are on by default: every target host is a gaming
 # host. The flags are harmless on the other families (they are only consulted by
 # bazzite_desktop_extras).
@@ -58,6 +61,7 @@ while [ $# -gt 0 ]; do
             PROFILE="$2"; shift ;;
         --yes|-y)      ASSUME_YES="yes" ;;
         --nvim)        NVIM_ONLY="yes" ;;
+        --update)      UPDATE_ONLY="yes" ;;
         --no-gaming)   GAMING_EXTRAS="no" ;;
         --no-extras)   SYSTEM_EXTRAS="no" ;;
         *) echo "Unknown option: $1"; exit 1 ;;
@@ -81,6 +85,13 @@ fi
 rm -rf "$TEMP_DIR"
 mkdir -p "$TEMP_DIR"
 cd "$TEMP_DIR"
+
+# Converge an existing box to the repo (the 'dotfilesup' command): pull + link
+# + deps + nvim + snippet cache, then exit. No profile, no menu, no prompt.
+if [ "$UPDATE_ONLY" = "yes" ]; then
+    dotfiles_update
+    exit 0
+fi
 
 if [ -z "$PROFILE" ]; then
     display_menu

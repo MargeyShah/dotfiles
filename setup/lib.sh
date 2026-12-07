@@ -46,6 +46,16 @@ PISTACHIO_USER="margey"
 WSL_SSH_MIRRORED_PORT=2222
 WSL_SSH_PROXY_PORT=2225
 
+# Windows PowerShell for WSL interop. Normally on PATH in a WSL terminal, but an
+# ssh session (sshd's minimal env) does not inherit the Windows PATH — so never
+# depend on it being on PATH. Fall back to the well-known location; if neither
+# resolves, WIN_PS stays empty and the WSL helpers no-op via the guard.
+WIN_PS="$(command -v powershell.exe 2>/dev/null || true)"
+if [ -z "$WIN_PS" ] \
+        && [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]; then
+    WIN_PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+fi
+
 # Bazzite: the Ubuntu Distrobox that holds the apt CLI toolchain.
 CONTAINER_NAME="bazzite-ubuntu"
 
@@ -901,7 +911,7 @@ sync_authorized_keys() {
 # nothing is changed and no prompt is raised.
 wsl_inbound_ssh() {
     [[ "$OS" == "wsl" ]] || return 0
-    command -v powershell.exe >/dev/null 2>&1 || return 0
+    [ -n "$WIN_PS" ] || return 0
     if ! is_known_host; then
         echo "Skipping WSL inbound SSH (host ${HOST:-$(hostname)} is not in env.zsh host lists)"
         return 0
@@ -921,7 +931,7 @@ wsl_inbound_ssh() {
     win_alias="$(printf '%s' "${HOST:-$(hostname)}" | tr '[:upper:]' '[:lower:]' | cut -d. -f1)"
     win_pat="$(printf '%s' "${HOST:-$(hostname)}" | cut -d. -f1)"
     if [ "$win_pat" != "$win_alias" ]; then win_pat="$win_pat $win_alias"; fi
-    lan_ip="$(powershell.exe -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
+    lan_ip="$("$WIN_PS" -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
 
     # Mirrored mode: the distro's primary IP is the Windows host's own LAN IP, so it
     # is directly on the LAN. (In NAT mode the distro's IP is a private WSL-NAT
@@ -942,15 +952,15 @@ wsl_inbound_ssh() {
     fi
 
     # Current Windows-side state (all readable without elevation).
-    pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
-    fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
-    sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+    pp_target="$("$WIN_PS" -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
+    fw="$("$WIN_PS" -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
+    sshd_ok="$("$WIN_PS" -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
     # The stock Windows sshd_config redirects key lookup for local administrators
     # to C:\ProgramData\ssh\administrators_authorized_keys, which silently swallows
     # every publickey login by an admin user (password prompt instead). We remove
     # that Match block so the user's ~/.ssh/authorized_keys (the fleet-mesh sync
     # target) is consulted like on every other box.
-    matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
+    matchblk="$("$WIN_PS" -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
 
     local need_change="no"
     if [ "$mode" = "mirrored" ] && { [ -n "$pp_target" ] || [ "$fw" = "True" ] || [ "$sshd_ok" != "True" ] || [ "$matchblk" = "True" ]; }; then
@@ -960,7 +970,7 @@ wsl_inbound_ssh() {
     fi
 
     if [ "$need_change" = "yes" ]; then
-        win_home="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+        win_home="$("$WIN_PS" -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
         win_dir="$(printf '%s' "$win_home" | sed 's|\\|/|g; s|^C:/|/mnt/c/|')"
         if [ -z "$win_dir" ] || [ ! -d "$win_dir" ]; then
             echo "WARN: could not resolve the Windows user profile; skipping WSL inbound SSH rules"
@@ -998,7 +1008,7 @@ wsl_inbound_ssh() {
         } > "$ps1"
         rm -f "$result" 2>/dev/null || true
         echo "A UAC prompt will appear on the Windows host (WSL inbound SSH: $mode)..."
-        powershell.exe -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${win_home//\\//}/wsl-inbound-ssh.ps1'" 2>/dev/null || true
+        "$WIN_PS" -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${win_home//\\//}/wsl-inbound-ssh.ps1'" 2>/dev/null || true
         for i in $(seq 1 30); do
             [ -s "$result" ] && break
             sleep 3
@@ -1006,10 +1016,10 @@ wsl_inbound_ssh() {
         rm -f "$ps1" 2>/dev/null || true
 
         # Re-check the resulting state and report (or print the manual fallback).
-        pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
-        fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
-        sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
-        matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
+        pp_target="$("$WIN_PS" -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
+        fw="$("$WIN_PS" -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
+        sshd_ok="$("$WIN_PS" -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+        matchblk="$("$WIN_PS" -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
         if [ "$mode" = "mirrored" ] && [ -z "$pp_target" ] && [ "$fw" != "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
             echo "WSL inbound SSH: mirrored mode; $alias is dialable at $nat_ip:$mport, the Windows host ($win_alias) at $lan_ip:22 (stale Windows rules removed)."
         elif [ "$mode" = "nat" ] && [ "$pp_target" = "$nat_ip:22" ] && [ "$fw" = "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
@@ -1182,7 +1192,7 @@ _ensure_ssh_host_entry() {
 # /mnt/c/Users/<name>); empty if it cannot be resolved.
 wsl_win_dir() {
     local h
-    h="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+    h="$("$WIN_PS" -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
     [ -n "$h" ] || return 0
     printf '%s\n' "$h" | sed 's|\\|/|g; s|^C:/|/mnt/c/|'
 }
@@ -1199,7 +1209,7 @@ wsl_win_dir() {
 # changes and prints nothing.
 wsl_outbound_ssh() {
     [[ "$OS" == "wsl" ]] || return 0
-    command -v powershell.exe >/dev/null 2>&1 || return 0
+    [ -n "$WIN_PS" ] || return 0
 
     local win_dir win_ssh key mesh cfg cfg_local gh_src gh_dst added changed
     win_dir="$(wsl_win_dir)"

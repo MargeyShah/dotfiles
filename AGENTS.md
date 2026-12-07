@@ -28,6 +28,15 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
     fleet access, and install extras)
 - `setup/` — `fresh_install.sh` (entrypoint, profiles: server|desktop|disney|
   dotfiles) + `lib.sh` (all steps, helpers, app objects)
+  - `fresh_install.sh --update` (a.k.a. the `dotfilesup` command) is the
+    converge path for an **existing** box: ff-pull, re-link the managed
+    dotfiles (`ensure_dotfile_links`, list in `managed_dotfile_links`), install
+    only new deps, refresh the nvim mirror, clear zinit's snippet cache, and
+    converge the WSL/Windows ssh pieces. The fresh profiles stay the
+    take-over path for real files where a link belongs.
+  - WSL helpers find Windows PowerShell via `WIN_PS` (PATH, else the
+    System32 location) because an ssh session does not inherit the Windows
+    PATH — do not call `powershell.exe` bare.
 
 ## The SSH roster — q() / fzf
 
@@ -35,7 +44,9 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 (`dotfiles/zsh/config.zsh`) parses `Host` aliases at runtime from
 `~/.ssh/config` + `config.local`, resolves each entry's user with `ssh -G`,
 and filters the current machine (case-insensitive, including the hostname's
-first segment, so `element` is hidden on `Element-Windows`).
+first segment, so `element` is hidden on `Element-Windows`). The picker keeps
+the config's order (no sort), so the first `Host` block — Pistachio — lists
+first; do not re-sort.
 
 **Adding a host to q() on every box = add a Host block to `dotfiles/ssh/config`,
 commit, push.** Each box picks it up at its next shell start (lazy-pull prompt)

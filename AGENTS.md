@@ -67,6 +67,15 @@ Entry conventions:
 
 ## WSL fleet boxes — SSH both ways
 
+There is **no Windows-side installer**: `fresh_install.sh` targets
+`mac|ubuntu|wsl|bazzite` (Windows is not a family). The Windows host is
+provisioned entirely *from the WSL distro* by `wsl_inbound_ssh()` (distro
+inbound + Windows sshd) and `wsl_outbound_ssh()` (Windows `.ssh` + git), both
+called from `app_ssh()` on the distro's install (`--profile dotfiles` is
+enough). A box that never ran the distro's install — or whose `app_ssh()` was
+skipped — leaves Windows unprovisioned; re-run the distro install (or
+`dotfilesup`).
+
 The WSL box's networking mode decides the inbound shape (`networkingMode` in
 `.wslconfig` on the Windows host; the install detects it by comparing the
 distro's primary IP with the Windows host's LAN IP):
@@ -116,10 +125,12 @@ distro's primary IP with the Windows host's LAN IP):
   it gets its own ed25519 identity (one key per node — the distro's key is
   not shared), its pubkey staged into the fleet mesh, that key registered
   with GitHub (auth + signing), the roster config + `config.local` + merged
-  `known_hosts` copied to `C:\Users\<user>\.ssh`, and the fleet mesh merged
-  into its `authorized_keys` — so PowerShell's `ssh` dials the fleet by name
-  like every other box, and every fleet box can log into the Windows host
-  (`<machine name, lowercased>`) on `:22`. Known limitation: the Windows
+  `known_hosts` copied to `C:\Users\<user>\.ssh`, the fleet mesh merged into
+  its `authorized_keys`, and its Windows `.gitconfig` set to the fleet
+  signing convention (`gpg.format=ssh`, `user.signingkey`, `commit.gpgsign`,
+  `gpg.ssh.allowedSignersFile` + `allowed_signers`) — so `git push` and
+  signed commits work from PowerShell, and every fleet box can log into the
+  Windows host (`<machine name, lowercased>`) on `:22`. Known limitation: the Windows
   host cannot dial the *distro* at its own mirrored IP (`ssh element` from
   Windows times out — hairpin; WSL routes only *external* traffic to the
   distro's listeners). Dial the distro from any other node.

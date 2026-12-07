@@ -1291,7 +1291,33 @@ wsl_outbound_ssh() {
             changed=1
         fi
     fi
-    [ -z "$changed" ] || echo "Synced the roster config + known_hosts + fleet mesh to $win_ssh."
+
+    # Windows git identity + SSH commit signing — same convention app_ssh()
+    # applies on the distro, so commits made from PowerShell are signed by the
+    # Windows host's own key (which is registered with GitHub for signing too).
+    # Written with the distro's git via --file, so the Windows global config is
+    # edited directly and the distro's own config is never touched. user.name is
+    # never set (app_ssh() leaves it alone; neither may this).
+    local win_user win_gitconfig win_sign
+    win_user="$(basename "$win_dir")"
+    win_gitconfig="$win_dir/.gitconfig"
+    win_sign="C:/Users/$win_user/.ssh/id_ed25519.pub"
+    [ "$(git config --file "$win_gitconfig" --get user.signingkey 2>/dev/null)" = "$win_sign" ] || changed=1
+    git config --file "$win_gitconfig" user.email margeyshah@live.com
+    git config --file "$win_gitconfig" gpg.format ssh
+    git config --file "$win_gitconfig" user.signingkey "$win_sign"
+    git config --file "$win_gitconfig" commit.gpgsign true
+    git config --file "$win_gitconfig" gpg.ssh.allowedSignersFile \
+        "C:/Users/$win_user/.ssh/allowed_signers"
+    if [ -f "$key.pub" ]; then
+        local kt kb
+        read -r kt kb _ < "$key.pub"
+        grep -qF "$kb" "$win_ssh/allowed_signers" 2>/dev/null \
+            || printf '%s %s %s %s\n' margeyshah@live.com "$kt" "$kb" "$(basename "$key.pub")" \
+                >> "$win_ssh/allowed_signers"
+    fi
+
+    [ -z "$changed" ] || echo "Synced the roster config + known_hosts + fleet mesh + git signing to $win_ssh."
     return 0
 }
 

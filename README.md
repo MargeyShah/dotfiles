@@ -16,6 +16,11 @@ family (`mac`, `wsl`, `ubuntu`, `bazzite`) and runs the matching flow; there is
 no separate Bazzite script. Option 4 (`--profile dotfiles`) installs the shared
 dependency set and symlinks the dotfiles, without the desktop/server extras.
 
+Windows is not a family: a WSL box's Windows host is provisioned **from the
+distro** (see "SSH & commit signing"). Re-converge an existing box (ff-pull,
+symlinks, new deps, nvim, signing) with `./fresh_install.sh --update` — also
+exposed as the `dotfilesup` command.
+
 `nvimup` will update nvim configs from the https://github.com/joermo/dotfiles remote
 
 ## Prompt
@@ -240,5 +245,7 @@ to `:2222` while the Windows host's own sshd serves `:22` (both are LAN-dialable
 and both get roster entries); in **NAT** mode the distro is reached through a
 netsh portproxy on `:2225`. The Windows host's key lookup is also fixed up —
 the stock `Match Group administrators` block in `sshd_config` would otherwise
-silently break key login for admin users. Details: AGENTS.md, "WSL fleet
-boxes".
+silently break key login for admin users. The Windows host also gets its own
+identity and git config (SSH commit signing, `allowed_signers`), so `git push`
+and signed commits work from PowerShell, not just from the distro. Details:
+AGENTS.md, "WSL fleet boxes".

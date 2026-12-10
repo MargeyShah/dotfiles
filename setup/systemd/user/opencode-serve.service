@@ -20,6 +20,18 @@ EnvironmentFile=-%h/.config/opencode/serve.env
 ExecStart=%h/.opencode/bin/opencode serve --service
 Restart=on-failure
 RestartSec=3
+# Contain runaway children (agent shells, terminals). The server itself is
+# modest (~1-2G anon); the danger is a spawned process ballooning and eating
+# the host's RAM+swap until the GLOBAL oom killer fires (happened 2026-12-10:
+# a stuck curl reached 10.9G anon, swap hit 0, kernel killed it and systemd
+# then restarted the whole unit). These caps keep that blast radius inside
+# this cgroup: soft pressure at 12G (page cache is reclaimed first), a hard
+# in-unit OOM at 16G (kills the largest child — opencode raises
+# oom_score_adj=200 on its tree, so children are targeted before the server),
+# and a 4G swap ceiling so a leak cannot drain host swap (peak was ~1.1G).
+MemoryHigh=12G
+MemoryMax=16G
+MemorySwapMax=4G
 
 [Install]
 WantedBy=default.target

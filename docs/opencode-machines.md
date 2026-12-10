@@ -9,14 +9,15 @@ records the whole process so it is not reinvented.
 | Host | OS | role | worker runtime |
 |---|---|---|---|
 | Pistachio | linux | **home** — the one managed `opencode serve` (`0.0.0.0:4096`, Traefik `oc.margeyshah.com`) | — |
-| cashew | linux | worker (local `opencode serve` is its own, unrelated) | bun (`~/.bun/bin/bun`) |
-| element | WSL | worker | bun |
-| element (Windows) | Windows | worker + its own local `serve` on `127.0.0.1:4097` | node (`node.exe`) |
-| Pine | macOS | worker | bun |
+| cashew | linux | worker + its own app server (`0.0.0.0:4096`) | bun (`~/.bun/bin/bun`) |
+| element | WSL | worker + its own app server (`0.0.0.0:4096`) | bun |
+| element (Windows) | Windows | worker + its own app server (`0.0.0.0:4097`) | node (`node.exe`) |
+| Pine | macOS | worker + its own app server (`0.0.0.0:4096`) | bun |
 
 The **home is the only server the mesh cares about**: workers dial it, and
-Traefik fronts it. A peer's own `opencode serve` (if any) exists only for that
-host's local CLI and is irrelevant to the mesh.
+Traefik fronts it. Each peer also runs its own managed `opencode serve` (for its
+local CLI and to be added under Settings > Servers) — that is separate from the
+mesh and does not need to be the home.
 
 element (Windows) uses `:4097` for its local server because it shares the
 mirrored LAN IP with the WSL distro (AGENTS.md "WSL fleet boxes": two nodes
@@ -35,10 +36,11 @@ The home runs **one** server, as the CLI's managed background service:
   attach to **this** server instead of spawning a second one on the default
   loopback port (`:49374`). That default only appears when `--service` finds no
   `service.json`.
-- `service.json` is provisioned by the installer, server-only
-  (`ensure_opencode_service_json` in `setup/lib.sh`), from the docker secret
-  `~/docker/secrets/oc_basic_auth` (base64 `opencode:<pw>`) — never committed,
-  never rotates, matches Traefik's prefilled Authorization.
+- `service.json` is provisioned by the installer on every fleet host
+  (`ensure_opencode_service_json` in `setup/lib.sh`): the server's password comes
+  from the docker secret `~/docker/secrets/oc_basic_auth` (base64
+  `opencode:<pw>`) — never committed, never rotates, matches Traefik's prefilled
+  Authorization; a peer keeps its own password (generated on first write).
 
 ## 1. Each host as an app server (Settings > Servers)
 
@@ -50,10 +52,9 @@ URL + optional password. `ensure_opencode_service_json` binds every fleet host t
 password (the server's from the docker secret; a peer keeps its existing one or
 gets one generated on first write, mode 600).
 
-Add each peer by its LAN address; the server password is the same credential as
-`oc.margeyshah.com` (Traefik prefills it there, so the browser never asks). This
-list lives in the app/browser, not on the home server — you add each entry once
-per device.
+Add each peer by its LAN address with its **own** password (the Add-server
+dialog's password field; the Basic user is `opencode`). This list lives in the
+app/browser, not on the home server — you add each entry once per device.
 
 Cross-origin: the app talks to each server from a different origin, so every
 host sends CORS headers for the fleet origins (`OPENCODE_CORS_ORIGINS` in
@@ -65,10 +66,11 @@ origin is in the list).
 
 WSL mirrored hairpin: the Windows host cannot reach the **distro** at the shared
 LAN IP unless `%USERPROFILE%\.wslconfig` sets `[experimental]
-hostAddressLoopback=true` (then `wsl --shutdown`). Without it the distro's
-server is reachable from other devices but times out from Windows itself (where
-`127.0.0.1:<port>` still reaches it). That is why `element` (WSL) needs the
-setting to be addable as a server on the Windows host too.
+hostAddressLoopback=true` (the installer writes it via `wsl_ensure_host_loopback`;
+apply it with `wsl --shutdown`). Without it the distro's server is reachable from
+other devices but times out from Windows itself (where `127.0.0.1:<port>` still
+reaches it). That is why `element` (WSL) needs the setting to be addable as a
+server on the Windows host too.
 
 | Host | URL the app dials | notes |
 |---|---|---|
@@ -157,9 +159,9 @@ Manager > Startup apps then shows the `.vbs` name ("OpenCode Server",
 "wscript.exe".
 
 Both loop scripts live in `%USERPROFILE%\.config\opencode`:
-- `OpenCodeServer.vbs` loops `sh.Run <cli.exe> serve --hostname 127.0.0.1 --port 4097, 0, True`
+- `OpenCodeServer.vbs` loops `sh.Run <cli.exe> serve --service, 0, True`
   (the desktop app no longer runs a background server, so the node runs its own
-  local one; hidden, restart).
+  managed one from service.json; hidden, restart).
 - `OpenCodeWorker.vbs` loops `sh.Run <node.exe> machine-worker.mjs, 0, True`
   (hidden, restart).
 - Startup `OpenCode Server.lnk` / `OpenCode Worker.lnk`: `TargetPath` = the

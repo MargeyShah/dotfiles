@@ -72,42 +72,49 @@ as `box`, `q`) → `server.zsh` (`is_server`-gated docker-compose helpers) →
 ### OpenCode background service + machines mesh
 
 Every fleet (`is_known_host`) Linux/WSL/macOS host (not just the server) runs
-opencode as a kept-alive background service that joins the machines mesh, so
-sessions are shared and resumable by the directory they started in:
+`opencode serve --service` as a kept-alive background service — the CLI's managed
+server — plus a headless **machines worker** daemon that dials the home so the
+host shows `online` in the mesh:
 
-- **Linux/WSL** — `setup/systemd/user/opencode-serve.service` installed by
-  `app_opencode_service()` to `~/.config/systemd/user/` and enabled, with
-  `enable-linger` so it survives logout.
-- **macOS** — `setup/launchd/com.margeyshah.opencode-serve.plist` (a launchd
-  agent with `KeepAlive`) wrapping the server in `caffeinate -s`, plus
-  `pmset -c displaysleep 1 disablesleep 1` so the lid can stay closed on AC.
+- **Linux/WSL** — `setup/systemd/user/opencode-serve.service` +
+  `opencode-machine-worker.service`, installed by `app_opencode_service()` to
+  `~/.config/systemd/user/` and enabled, with `enable-linger` so they survive
+  logout.
+- **macOS** — the matching `setup/launchd/*.plist` agents (`KeepAlive`, the
+  server wrapped in `caffeinate -s`), plus `pmset -c displaysleep 1 disablesleep 1`
+  so the lid can stay closed on AC.
 - **Distrobox** — no user systemd, so only the config is written; a paired box
   auto-connects when opencode runs there (a Distrobox shares `$HOME`).
 - **Windows (Element)** — provisioned from the WSL distro
   (`wsl_outbound_opencode`): the shared config is copied to
-  `%USERPROFILE%\.config\opencode`, the CLI is kept current via npm, and a logon
-  Task Scheduler task keeps `opencode serve` alive.
+  `%USERPROFILE%\.config\opencode`, the CLI is kept current via npm, and two
+  hidden `.vbs` loops (its own `serve --service` + the machines worker) are
+  launched at logon by Startup `.lnk`s whose target is the `.vbs` (so Task
+  Manager > Startup apps shows the name, not `wscript.exe`).
+  `wsl_ensure_host_loopback` also sets `[experimental] hostAddressLoopback=true`
+  in `.wslconfig` so the Windows host can reach the distro's server at the shared
+  LAN IP (mirrored-networking hairpin).
 
-The service reads `~/.config/opencode/serve.env` (installer-managed: the
-`machines` flag, plus the server's `OPENCODE_SERVER_PASSWORD` when the docker
-repo secret `~/docker/secrets/oc_basic_auth` exists). That secret is the
-**authority** — base64 of `opencode:<password>` — so the password never rotates
-and always matches Traefik's prefilled Basic header; there is no separate sync.
-The secret must exist **first** (it ships with the docker repo, `~/docker`); if it
-is missing, the service still runs, but opencode generates a random password and
-Traefik's prefilled header will not match.
+`serve --service` reads `~/.config/opencode/service.json`, written by
+`ensure_opencode_service_json` on every fleet host: bind `0.0.0.0` on
+`OPENCODE_PORT` (`4096`; the Windows node `OPENCODE_WIN_PORT` `4097`) so the host
+can be added under the app's Settings > Servers, with the CORS origins in
+`OPENCODE_CORS_ORIGINS`. The **server's** password is the authority — derived from
+the docker repo secret `~/docker/secrets/oc_basic_auth` (base64 of
+`opencode:<password>`) so it never rotates and always matches Traefik's prefilled
+Basic header (the secret ships with `~/docker`); a peer keeps its own
+(kept/generated). `~/.config/opencode/serve.env` (installer-managed) adds the
+`machines` flag and, on the server, `OPENCODE_SERVER_PASSWORD`.
 
 The shared (non-secret) `opencode.json` — `dotfiles/.config/opencode/opencode.json`
 — is symlinked on every fleet host (`is_known_host`) except the server; a device
-that is not ours is never touched. The server is authoritative and keeps
-its own caveman-rich config. On an existing fleet box the install
-**force-takes-over** a local `opencode.json` (backup in `~/install/backup`, then
-replace — no prompt) and clears a stale local `commands/`/`skills/`/`plugins/`
-set (also backed up), so the shared mesh config wins; run the dotfiles profile or
-`dotfilesup`. Per-box state (`service.json`/`cli.json`) is left alone. One-time
-pairing: `opencode machine add <name>` on the server, then redeem the join string
-on each peer. See `docs/opencode-machines.md` for the pairing mechanism, the
-current headless-pairing limitation, and reset steps.
+that is not ours is never touched. The server is authoritative and keeps its own
+caveman-rich config. On an existing fleet box the install **force-takes-over** a
+local `opencode.json` (backup in `~/install/backup`, then replace — no prompt)
+and clears a stale local `commands/`/`skills/`/`plugins/` set (also backed up), so
+the shared mesh config wins; run the dotfiles profile or `dotfilesup`. All
+opencode setup except the generic CLI binary is gated by `is_known_host`. Pairing
+(join strings, the Noise link, reset) is in `docs/opencode-machines.md`.
 
 ## Bazzite
 

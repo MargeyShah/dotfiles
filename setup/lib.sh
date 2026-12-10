@@ -1365,6 +1365,26 @@ wsl_outbound_ssh() {
     return 0
 }
 
+# Ensure `[experimental] hostAddressLoopback=true` in the Windows host's
+# .wslconfig (mirrored networking): without it the Windows host cannot reach the
+# distro's listeners (its `opencode serve`, sshd) at the shared LAN IP — the
+# "hairpin". Written idempotently; applying it needs a `wsl --shutdown`, which
+# the installer does NOT do mid-run, so it only prints a reminder.
+wsl_ensure_host_loopback() {
+    local win_dir="$1" wslcfg
+    wslcfg="$win_dir/.wslconfig"
+    if [ -f "$wslcfg" ] && grep -qiE '^[[:space:]]*hostAddressLoopback[[:space:]]*=' "$wslcfg"; then
+        return 0
+    fi
+    if [ -f "$wslcfg" ] && grep -qiE '^\[experimental\]' "$wslcfg"; then
+        awk 'BEGIN{done=0} {print} tolower($0) ~ /^\[experimental\]/ && !done {print "hostAddressLoopback=true"; done=1}' \
+            "$wslcfg" > "$wslcfg.tmp" && mv "$wslcfg.tmp" "$wslcfg"
+    else
+        printf '\n[experimental]\nhostAddressLoopback=true\n' >> "$wslcfg"
+    fi
+    echo "Set hostAddressLoopback=true in .wslconfig — run 'wsl --shutdown' (then reopen the distro) so the Windows host can reach the distro's opencode server."
+}
+
 # Provision the Windows host as its own opencode node: copy the shared config
 # (the CLI and the desktop client both read %USERPROFILE%\.config\opencode), keep
 # the CLI current via npm (the existing install), and drop a restart-loop
@@ -1378,6 +1398,7 @@ wsl_outbound_opencode() {
     local win_dir cfg_src startup
     win_dir="$(wsl_win_dir)"
     [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
+    wsl_ensure_host_loopback "$win_dir"
     cfg_src="$PROJECT_DIR/dotfiles/.config/opencode/opencode.json"
     [ -f "$cfg_src" ] || return 0
 

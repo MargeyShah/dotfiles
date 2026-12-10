@@ -63,6 +63,13 @@ so load the app over http (`http://192.168.0.2:4096`) to add the LAN peers; and
 the peer must answer the CORS preflight for the app's origin (it does, once the
 origin is in the list).
 
+WSL mirrored hairpin: the Windows host cannot reach the **distro** at the shared
+LAN IP unless `%USERPROFILE%\.wslconfig` sets `[experimental]
+hostAddressLoopback=true` (then `wsl --shutdown`). Without it the distro's
+server is reachable from other devices but times out from Windows itself (where
+`127.0.0.1:<port>` still reaches it). That is why `element` (WSL) needs the
+setting to be addable as a server on the Windows host too.
+
 | Host | URL the app dials | notes |
 |---|---|---|
 | Pistachio | `https://oc.margeyshah.com` | Traefik + Authentik |

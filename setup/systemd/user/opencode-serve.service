@@ -22,13 +22,15 @@ Restart=on-failure
 RestartSec=3
 # Contain runaway children (agent shells, terminals). The server itself is
 # modest (~1-2G anon); the danger is a spawned process ballooning and eating
-# the host's RAM+swap until the GLOBAL oom killer fires (happened 2026-12-10:
-# a stuck curl reached 10.9G anon, swap hit 0, kernel killed it and systemd
-# then restarted the whole unit). These caps keep that blast radius inside
-# this cgroup: soft pressure at 12G (page cache is reclaimed first), a hard
-# in-unit OOM at 16G (kills the largest child — opencode raises
-# oom_score_adj=200 on its tree, so children are targeted before the server),
-# and a 4G swap ceiling so a leak cannot drain host swap (peak was ~1.1G).
+# the host's RAM+swap until the GLOBAL oom killer fires. That happened
+# 2026-12-10: an agent test dd'd 7G of files into tmpfs /tmp (RAM-backed) and
+# curl --data-binary then buffered a 5.5G upload in its own memory (10.9G
+# anon) — host swap hit 0, the kernel killed the curl, and systemd restarted
+# the whole unit. These caps keep that blast radius inside this cgroup: soft
+# pressure at 12G (page cache is reclaimed first), a hard in-unit OOM at 16G
+# (kills the largest child — opencode raises oom_score_adj=200 on its tree, so
+# children are targeted before the server), and a 4G swap ceiling so a leak
+# cannot drain host swap (peak was ~1.1G).
 MemoryHigh=12G
 MemoryMax=16G
 MemorySwapMax=4G

@@ -24,6 +24,7 @@
           "name": "Qwen4 35B A3B NVFP4 (512K)",
           "limit": {
             "context": 524288,
+            "input": 400000,
             "output": 32768
           }
         },
@@ -31,6 +32,7 @@
           "name": "Qwen3.8 27B QUASAR (256K)",
           "limit": {
             "context": 262144,
+            "input": 245760,
             "output": 32768
           }
         },
@@ -38,10 +40,24 @@
           "name": "Qwen3.8 27B QUASAR (512K)",
           "limit": {
             "context": 524288,
+            "input": 300000,
             "output": 32768
           }
         }
       }
+    }
+  },
+  "compaction": {
+    "auto": true,
+    "background": true,
+    "keep": {
+      "tokens": 28000
+    },
+    "buffer": "20%"
+  },
+  "agents": {
+    "title": {
+      "model": "element-win-strata/qwen4-512k"
     }
   },
   "plugins": [

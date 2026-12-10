@@ -60,6 +60,20 @@ OPENCODE_SECRET_NAME=oc_basic_auth
 # (from any ocjoin_). LAN URL; peers dial it directly.
 OPENCODE_HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link
 OPENCODE_HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA
+# CORS origins the OpenCode app is served from: the Traefik domain, the fleet's
+# LAN servers, and loopback. Every host allows all of them (exact origins only —
+# the server does not expand wildcards) so the app can connect to any server as
+# a "server" (Settings > Servers) whichever host it was loaded from.
+OPENCODE_CORS_ORIGINS=(
+    "https://oc.margeyshah.com"
+    "http://192.168.0.2:4096"
+    "http://192.168.0.166:4096"
+    "http://192.168.0.222:4096"
+    "http://192.168.0.222:4097"
+    "http://192.168.0.141:4096"
+    "http://localhost:4096"
+    "http://127.0.0.1:4096"
+)
 
 # Windows PowerShell for WSL interop. Normally on PATH in a WSL terminal, but an
 # ssh session (sshd's minimal env) does not inherit the Windows PATH — so never
@@ -1411,10 +1425,11 @@ wsl_outbound_opencode() {
     # The Windows node's own managed server config (`serve --service`): bind
     # 0.0.0.0 on OPENCODE_WIN_PORT so it can be added as a server in the app;
     # keep its existing password (never rotate) or generate one on first write.
-    local wspw=""
+    local wspw="" cors_json="" o
     [ -f "$cfg/service.json" ] && wspw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg/service.json" | head -1)"
     [ -n "$wspw" ] || wspw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
-    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s"}\n' "$OPENCODE_WIN_PORT" "$wspw" > "$cfg/service.json"
+    for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_WIN_PORT" "$wspw" "$cors_json" > "$cfg/service.json"
     rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
         "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
     "$WIN_PS" -NoProfile -NonInteractive -Command '
@@ -2046,7 +2061,9 @@ ensure_opencode_service_json() {
         pw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
     fi
     [ -n "$pw" ] || return 0
-    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s"}\n' "$OPENCODE_PORT" "$pw" > "$tmp"
+    local cors_json="" o
+    for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_PORT" "$pw" "$cors_json" > "$tmp"
     chmod 600 "$tmp"
     mkdir -p "$(dirname "$f")"
     if [ ! -f "$f" ] || ! cmp -s "$tmp" "$f"; then

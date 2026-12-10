@@ -55,6 +55,14 @@ Add each peer by its LAN address; the server password is the same credential as
 list lives in the app/browser, not on the home server — you add each entry once
 per device.
 
+Cross-origin: the app talks to each server from a different origin, so every
+host sends CORS headers for the fleet origins (`OPENCODE_CORS_ORIGINS` in
+`setup/lib.sh`; exact origins only, the server does not expand wildcards). Two
+browser caveats: an https page cannot reach an http server (**mixed content**),
+so load the app over http (`http://192.168.0.2:4096`) to add the LAN peers; and
+the peer must answer the CORS preflight for the app's origin (it does, once the
+origin is in the list).
+
 | Host | URL the app dials | notes |
 |---|---|---|
 | Pistachio | `https://oc.margeyshah.com` | Traefik + Authentik |

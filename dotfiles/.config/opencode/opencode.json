@@ -1,0 +1,47 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "Element-Win-TextGen": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Element-Win-TextGen",
+      "options": {
+        "baseURL": "http://192.168.0.222:61331/v1"
+      },
+      "models": {
+        "local": {
+          "name": "Qwen3.5-27B-heretic.Q6_K.gguf"
+        }
+      }
+    },
+    "element-win-strata": {
+      "name": "Basalt (Element-Windows)",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://192.168.0.222:16394/v1"
+      },
+      "models": {
+        "qwen3.8-256k": {
+          "name": "Qwen3.8 27B QUASAR (256K)",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          }
+        },
+        "qwen3.8-512k": {
+          "name": "Qwen3.8 27B QUASAR (512K)",
+          "limit": {
+            "context": 524288,
+            "output": 32768
+          }
+        }
+      }
+    }
+  },
+  "plugins": [
+    "opencode-mobile-notifications"
+  ],
+  "lsp": true,
+  "experimental": {
+    "machines": true
+  }
+}

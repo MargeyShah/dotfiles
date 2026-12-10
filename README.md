@@ -69,6 +69,46 @@ The zsh snippets are loaded in order by `.zshrc`:
 as `box`, `q`) → `server.zsh` (`is_server`-gated docker-compose helpers) →
 `wsl.zsh` (WSL-only).
 
+### OpenCode background service + machines mesh
+
+Every fleet (`is_known_host`) Linux/WSL/macOS host (not just the server) runs
+opencode as a kept-alive background service that joins the machines mesh, so
+sessions are shared and resumable by the directory they started in:
+
+- **Linux/WSL** — `setup/systemd/user/opencode-serve.service` installed by
+  `app_opencode_service()` to `~/.config/systemd/user/` and enabled, with
+  `enable-linger` so it survives logout.
+- **macOS** — `setup/launchd/com.margeyshah.opencode-serve.plist` (a launchd
+  agent with `KeepAlive`) wrapping the server in `caffeinate -s`, plus
+  `pmset -c displaysleep 1 disablesleep 1` so the lid can stay closed on AC.
+- **Distrobox** — no user systemd, so only the config is written; a paired box
+  auto-connects when opencode runs there (a Distrobox shares `$HOME`).
+- **Windows (Element)** — provisioned from the WSL distro
+  (`wsl_outbound_opencode`): the shared config is copied to
+  `%USERPROFILE%\.config\opencode`, the CLI is kept current via npm, and a logon
+  Task Scheduler task keeps `opencode serve` alive.
+
+The service reads `~/.config/opencode/serve.env` (installer-managed: the
+`machines` flag, plus the server's `OPENCODE_SERVER_PASSWORD` when the docker
+repo secret `~/docker/secrets/oc_basic_auth` exists). That secret is the
+**authority** — base64 of `opencode:<password>` — so the password never rotates
+and always matches Traefik's prefilled Basic header; there is no separate sync.
+The secret must exist **first** (it ships with the docker repo, `~/docker`); if it
+is missing, the service still runs, but opencode generates a random password and
+Traefik's prefilled header will not match.
+
+The shared (non-secret) `opencode.json` — `dotfiles/.config/opencode/opencode.json`
+— is symlinked on every fleet host (`is_known_host`) except the server; a device
+that is not ours is never touched. The server is authoritative and keeps
+its own caveman-rich config. On an existing fleet box the install
+**force-takes-over** a local `opencode.json` (backup in `~/install/backup`, then
+replace — no prompt) and clears a stale local `commands/`/`skills/`/`plugins/`
+set (also backed up), so the shared mesh config wins; run the dotfiles profile or
+`dotfilesup`. Per-box state (`service.json`/`cli.json`) is left alone. One-time
+pairing: `opencode machine add <name>` on the server, then redeem the join string
+on each peer. See `docs/opencode-machines.md` for the pairing mechanism, the
+current headless-pairing limitation, and reset steps.
+
 ## Bazzite
 
 Bazzite is image-based (rpm-ostree), so the host is never apt-managed. The same

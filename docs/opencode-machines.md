@@ -1,0 +1,159 @@
+# OpenCode machines (fleet pairing + worker daemon)
+
+**Status: working, one-off, experimental.** All four peers show `online`. The
+wire protocol moves between releases, so treat this as resettable. This file
+records the whole process so it is not reinvented.
+
+## Fleet
+
+| Host | OS | role | worker runtime |
+|---|---|---|---|
+| Pistachio | linux | **home** — the one managed `opencode serve` (`0.0.0.0:4096`, Traefik `oc.margeyshah.com`) | — |
+| cashew | linux | worker (local `opencode serve` is its own, unrelated) | bun (`~/.bun/bin/bun`) |
+| element | WSL | worker | bun |
+| element (Windows) | Windows | worker + its own local `serve` on `127.0.0.1:4097` | node (`node.exe`) |
+| Pine | macOS | worker | bun |
+
+The **home is the only server the mesh cares about**: workers dial it, and
+Traefik fronts it. A peer's own `opencode serve` (if any) exists only for that
+host's local CLI and is irrelevant to the mesh.
+
+element (Windows) uses `:4097` for its local server because it shares the
+mirrored LAN IP with the WSL distro (AGENTS.md "WSL fleet boxes": two nodes
+cannot share a port).
+
+## 0. The home's managed server (one server, no stray `:49374`)
+
+The home runs **one** server, as the CLI's managed background service:
+
+- `~/.config/systemd/user/opencode-serve.service` →
+  `ExecStart=%h/.opencode/bin/opencode serve --service`, with
+  `EnvironmentFile=-%h/.config/opencode/serve.env` (`OPENCODE_FLAGS=machines`).
+- `serve --service` reads `~/.config/opencode/service.json`
+  (`{"hostname":"0.0.0.0","port":4096,"password":"<pw>"}`, mode 600) and writes
+  the registration `~/.local/state/opencode/service.json`, so the CLI/TUI/agents
+  attach to **this** server instead of spawning a second one on the default
+  loopback port (`:49374`). That default only appears when `--service` finds no
+  `service.json`.
+- `service.json` is provisioned by the installer, server-only
+  (`ensure_opencode_service_json` in `setup/lib.sh`), from the docker secret
+  `~/docker/secrets/oc_basic_auth` (base64 `opencode:<pw>`) — never committed,
+  never rotates, matches Traefik's prefilled Authorization.
+
+## 1. Pairing (no CLI exists — use the client)
+
+As of `2.5.1` there is **no** `opencode machine link`/`join` and no route; the
+redemption is a Noise XX dial the desktop app performs. To pair headlessly, use
+the client `pair.mjs` (implements `core/src/machine/link.ts`).
+
+1. Mint a join with a **LAN-reachable** URL (otherwise `reach` is loopback-only):
+   ```sh
+   PW=$(grep -oP '(?<=^OPENCODE_SERVER_PASSWORD=).*' ~/.config/opencode/serve.env)
+   OPENCODE_SERVER_PASSWORD=$PW ~/.opencode/bin/opencode --server http://127.0.0.1:4096 \
+       machine add <name> --replace --url http://192.168.0.2:4096      # -> ocjoin_…
+   ```
+2. On behalf of the peer, dial with that peer's Ed25519 identity and the secret:
+   ```sh
+   # peer key: 32-byte seed at ~/.local/state/opencode/machine/home-key (mode 600); create if absent
+   bun pair.mjs "$OCJOIN" <peer-home-key>     # prints WELCOME <name>
+   ```
+   (macOS `base64` reads stdin: `base64 < file`.)
+
+Wire (link.ts): msg1 `e`32; msg2 `e,s,{home||sig(HOME||homeStatic||h1)}`192;
+msg3 `s,{workerKey||sig(MACHINE||workerStatic||h2)||flag||secret}`193.
+After msg3 the **home sends one transport message that is not a frame** (the
+welcome / machine name); consume it before reading framed messages.
+Reconnect sends `flag=0` + 32 zero bytes instead of a secret.
+Ed25519 seed↔DER `302e…04220420`/`302a…032100`; X25519 `302e…656e04220420`/`302a…656e032100`.
+
+## 2. Worker daemon (makes a paired peer `online`)
+
+A paired machine is `offline` until a worker dials the home, sends its `Hello`
+(wire.ts protocol 3), and services `ToWorker` frames. opencode ships **no**
+headless worker (no CLI/npm/repo/desktop binary), so
+`setup/opencode/machine-worker.mjs` implements the needed subset:
+
+- reconnect (no secret), `Hello` (advertises capability `output-file`);
+- process lifecycle: `start`/`stdin`/`attach`/`kill`/`release`, and `output`
+  frames when the home does not ask for an output file;
+- `output-file` mode: create the output file (and its parent) before `started`
+  so the home can read it immediately, append child output to it, and serve the
+  home's `fs` calls (`read`/`stat`/`list`/`write`/`append`/`mkdir`/`remove`/
+  `move`) — this is how the home reads command output back over the link.
+
+Requires a runtime with a global `WebSocket`: **bun** (linux/mac) or **node ≥ 22**
+(Windows has v26).
+
+It reads `~/.config/opencode/machines.json` = `{ "url": <ws link>, "home": <home ed25519 pub, base64url> }`
+and the peer key at `~/.local/state/opencode/machine/home-key`. The home key is
+the home's Ed25519 public (derive from Pistachio's home-key, or take `home` from
+any `ocjoin_`). For this fleet: `url=ws://192.168.0.2:4096/api/experimental/machine/link`,
+`home=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA`.
+
+Service per OS (all start hidden and restart on failure):
+- Linux/WSL: `~/.config/systemd/user/opencode-machine-worker.service`
+  → `ExecStart=%h/.bun/bin/bun %h/.config/opencode/machine-worker.mjs`.
+- macOS: `~/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist`
+  (`KeepAlive`, bun).
+- Windows: a hidden `.vbs` loop runs `node machine-worker.mjs`, launched from a
+  Start Menu Startup **`.lnk`** (see below).
+
+Verify: `OPENCODE_SERVER_PASSWORD=$PW opencode --server http://127.0.0.1:4096 machine list`
+→ `online  <os>/<arch>  websocket`.
+
+### Windows needs a POSIX `sh`
+
+The home renders shell commands as `sh -c "<cmd>"` **regardless of the target's
+OS**, so the Windows worker prepends Git for Windows' userland
+(`C:\Program Files\Git\usr\bin`) to `PATH` before spawning. Without it, every
+Windows command fails with `spawn sh ENOENT` and the home drops the link
+(`Lost connection to <machine>`).
+
+## 3. Windows Start Menu entries — `.lnk` whose target is the `.vbs`
+
+Windows on this box cannot run a bare `.vbs` from the Startup folder (no `.vbs`
+association -> a logon error). The existing `start_basalt.vbs - Shortcut.lnk`
+is the pattern: a **`.lnk`** in Startup whose **target is the `.vbs`**. Task
+Manager > Startup apps then shows the `.vbs` name ("OpenCode Server",
+"OpenCode Worker"); a `.lnk` that instead targets `wscript.exe` shows as
+"wscript.exe".
+
+Both loop scripts live in `%USERPROFILE%\.config\opencode`:
+- `OpenCodeServer.vbs` loops `sh.Run <cli.exe> serve --hostname 127.0.0.1 --port 4097, 0, True`
+  (the desktop app no longer runs a background server, so the node runs its own
+  local one; hidden, restart).
+- `OpenCodeWorker.vbs` loops `sh.Run <node.exe> machine-worker.mjs, 0, True`
+  (hidden, restart).
+- Startup `OpenCode Server.lnk` / `OpenCode Worker.lnk`: `TargetPath` = the
+  matching `.vbs`, no arguments, `WindowStyle = 7`.
+- Do **not** drop the `.vbs` itself into Startup.
+
+## Reset
+
+- Unpair: home `opencode machine remove <name>`.
+- Worker fresh: delete `~/.local/state/opencode/machine/`; restart the worker.
+- Whole fleet: stop the `opencode-*` services, clear machine state home + peers,
+  re-run an install pass, re-pair, restart workers.
+
+## Pitfalls learned
+
+- No `machine link` CLI; the join is redeemed by a Noise client (this repo's `pair.mjs`).
+- Attach the join to the LAN serve: `--server http://127.0.0.1:4096` + `--url http://192.168.0.2:4096`,
+  or `reach` is loopback-only and no peer can dial it.
+- Consume the home's welcome message (first transport message after msg3) before
+  the frame loop, or `JSON.parse` chokes on the machine name.
+- `serve --service` with no `service.json` binds the default `127.0.0.1:49374`;
+  with one it binds what the file says. The home MUST have a `service.json`
+  (`0.0.0.0:4096` + password) — provision it from the docker secret.
+- The home's `start` frame names an `outputFile` it reads back via `fs`; create
+  that file (and its parent) before replying `started`, and implement `fs.read`.
+- Never give a worker a `recv` timeout while waiting for home messages — it
+  churns the link and the machine flaps offline. End on the socket closing.
+- Run **one** worker per peer key: two instances (e.g. a manual run + the
+  service) with the same key but different `instance` make the home replace the
+  link and the machine flaps. A leftover process holding the same window as a
+  fresh one must be killed (`taskkill /PID <pid> /T /F` on Windows).
+- Windows can't run bare `.vbs` from Startup (association) — use a `.lnk` whose
+  target is the `.vbs` (not `wscript.exe`, which just shows as "wscript.exe").
+- Windows has no `sh` on `PATH`; prepend Git for Windows `usr\bin` (above).
+- element (Windows) and element (WSL) must use different ports (mirrored IP).

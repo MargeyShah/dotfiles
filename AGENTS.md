@@ -26,6 +26,11 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
   - `zsh/env.zsh` — hostname roster (`HOSTS_*` lists); single source of truth
     for "is this one of our machines" (`is_known_host` gates key distribution,
     fleet access, and install extras)
+  - `.config/opencode/opencode.json` — shared **non-secret** opencode config,
+    symlinked on every host except the server (which is authoritative and keeps
+    its own; see "OpenCode service + shared config"). Force-takeover: an existing
+    box's real file is backed up and replaced, and a stale local
+    `commands/`/`skills/`/`plugins/` set is backed up and cleared.
 - `setup/` — `fresh_install.sh` (entrypoint, profiles: server|desktop|disney|
   dotfiles) + `lib.sh` (all steps, helpers, app objects)
   - `fresh_install.sh --update` (a.k.a. the `dotfilesup` command) is the
@@ -37,6 +42,26 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
   - WSL helpers find Windows PowerShell via `WIN_PS` (PATH, else the
     System32 location) because an ssh session does not inherit the Windows
     PATH — do not call `powershell.exe` bare.
+  - `setup/systemd/user/opencode-serve.service` + `setup/launchd/*.plist` — the
+    opencode background-service assets installed by `app_opencode_service()`.
+
+## OpenCode service + shared config
+
+`app_opencode_service()` (`setup/lib.sh`) installs the fleet's opencode
+background service — **fleet hosts only** (`is_known_host`) — systemd `--user`
+on Linux/WSL, a launchd agent on macOS, and (from the WSL distro) hidden `.vbs`
+Startup launchers on the Windows host — plus the machines worker daemon that
+makes a paired peer `online`. The managed server runs `opencode serve --service`
+and reads `~/.config/opencode/service.json` (server-only, written from the
+secret); the shared non-secret config
+`dotfiles/.config/opencode/opencode.json` is symlinked on every fleet host
+except the server (the server is authoritative and keeps its own config; a
+non-fleet device is never touched).
+The server's Basic password is derived from the docker secret
+`~/docker/secrets/oc_basic_auth` (base64 of `opencode:<password>`); it is never
+committed and never rotates. Host lists live in `dotfiles/zsh/env.zsh`.
+Machine pairing (join strings, the Noise link, reset) is documented in
+`docs/opencode-machines.md`.
 
 ## The SSH roster — q() / fzf
 
@@ -74,7 +99,10 @@ inbound + Windows sshd) and `wsl_outbound_ssh()` (Windows `.ssh` + git), both
 called from `app_ssh()` on the distro's install (`--profile dotfiles` is
 enough). A box that never ran the distro's install — or whose `app_ssh()` was
 skipped — leaves Windows unprovisioned; re-run the distro install (or
-`dotfilesup`).
+`dotfilesup`). `wsl_outbound_opencode()` (from `app_opencode_service()`) also
+provisions the Windows host as its own opencode node — config + npm CLI + a
+local `opencode serve` and the machines worker, each launched by a hidden `.vbs`
+loop via a Startup `.lnk` — see "OpenCode service + shared config".
 
 The WSL box's networking mode decides the inbound shape (`networkingMode` in
 `.wslconfig` on the Windows host; the install detects it by comparing the

@@ -232,3 +232,13 @@ done
 
 # ---------- opencode ----------
 export PATH="$HOME/.opencode/bin:$PATH"
+
+# bun (runtime for oh-my-opencode-slim and the machines worker on linux/mac).
+# Guarded so hosts without bun are unaffected: the test fails, nothing is
+# sourced, and the PATH entries just point at a missing dir.
+# bun completions
+[ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
+
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"

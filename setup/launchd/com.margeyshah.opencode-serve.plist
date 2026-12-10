@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.margeyshah.opencode-serve</string>
+
+    <!-- caffeinate -s keeps the system awake while on AC power only for the
+         lifetime of this process; launchd restarts it (KeepAlive) after a
+         network drop or wake. __HOME__ is substituted by install_launch_agent. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-s</string>
+        <string>__HOME__/.opencode/bin/opencode</string>
+        <string>serve</string>
+        <string>--service</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>__HOME__</string>
+        <key>PATH</key>
+        <string>__HOME__/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:__HOME__/.local/bin</string>
+        <key>OPENCODE_FLAGS</key>
+        <string>machines</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/.local/share/opencode/log/serve.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.local/share/opencode/log/serve.err.log</string>
+</dict>
+</plist>

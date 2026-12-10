@@ -46,6 +46,21 @@ PISTACHIO_USER="margey"
 WSL_SSH_MIRRORED_PORT=2222
 WSL_SSH_PROXY_PORT=2225
 
+# OpenCode background service + machines mesh (app_opencode_service). The
+# server's Basic password is derived from the docker repo secret
+# ~/docker/secrets/oc_basic_auth (= base64("opencode:<password>")) so it never
+# rotates and always matches Traefik's prefilled Authorization header.
+OPENCODE_PORT=4096
+# The Windows node and the WSL distro share the mirrored LAN IP (AGENTS.md "WSL
+# fleet boxes"), so they cannot share a port; the Windows node uses this one.
+OPENCODE_WIN_PORT=4097
+OPENCODE_MACHINES_FLAG=machines
+OPENCODE_SECRET_NAME=oc_basic_auth
+# Machines home: the link URL a peer worker dials + the home's Ed25519 public key
+# (from any ocjoin_). LAN URL; peers dial it directly.
+OPENCODE_HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link
+OPENCODE_HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA
+
 # Windows PowerShell for WSL interop. Normally on PATH in a WSL terminal, but an
 # ssh session (sshd's minimal env) does not inherit the Windows PATH — so never
 # depend on it being on PATH. Fall back to the well-known location; if neither
@@ -797,6 +812,14 @@ app_opencode() {
     curl -fsSL https://opencode.ai/install | bash
 }
 
+# Bun runtime. The machines worker runs on bun on linux/mac (Windows uses the
+# system node >= 22).
+app_bun() {
+    step "bun"
+    pkg_exists bun && return
+    curl -fsSL https://bun.sh/install | bash
+}
+
 app_aws() {
     step "awscli"
     pkg_exists aws && return
@@ -851,6 +874,12 @@ app_system_host_config() {
     step "system: units/apparmor/mounts"
     sync_system_units
     sudo mount -a 2>/dev/null || true
+}
+
+# Fleet opencode background service + machines mesh (see sync_opencode_service).
+app_opencode_service() {
+    step "opencode service"
+    sync_opencode_service
 }
 
 # Write ~/.ssh/allowed_signers and point git at it so SSH signatures verify
@@ -1322,6 +1351,85 @@ wsl_outbound_ssh() {
     return 0
 }
 
+# Provision the Windows host as its own opencode node: copy the shared config
+# (the CLI and the desktop client both read %USERPROFILE%\.config\opencode), keep
+# the CLI current via npm (the existing install), and drop a restart-loop
+# launcher in the per-user Startup folder so it starts at logon — no admin
+# needed, and it shows in Task Manager > Startup apps. WSL-only, local-only,
+# idempotent.
+wsl_outbound_opencode() {
+    [[ "$OS" == "wsl" ]] || return 0
+    [ -n "$WIN_PS" ] || return 0
+
+    local win_dir cfg_src startup
+    win_dir="$(wsl_win_dir)"
+    [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
+    cfg_src="$PROJECT_DIR/dotfiles/.config/opencode/opencode.json"
+    [ -f "$cfg_src" ] || return 0
+
+    # Shared config (both the CLI and the desktop client read it).
+    mkdir -p "$win_dir/.config/opencode"
+    cp -f "$cfg_src" "$win_dir/.config/opencode/opencode.json"
+
+    # Keep the CLI current via npm (how the Windows host already installs it).
+    "$WIN_PS" -NoProfile -NonInteractive -Command \
+        'if (Get-Command npm -ErrorAction SilentlyContinue) { & npm install -g "@opencode/cli@latest" 2>$null | Out-Null }' \
+        2>/dev/null || true
+
+    # Hidden start-at-logon launchers. Windows cannot run a bare .vbs from the
+    # Startup folder, so the loop scripts live in %USERPROFILE%\.config\opencode
+    # and Startup holds a .lnk per script whose TARGET is the .vbs (as
+    # start_basalt.vbs does): Task Manager > Startup apps then shows the .vbs
+    # name, not wscript.exe. The desktop app no longer runs a background server,
+    # so the node runs its own `opencode serve` (on OPENCODE_WIN_PORT; it shares
+    # the mirrored LAN IP with the WSL distro, so they cannot share a port).
+    cfg="$win_dir/.config/opencode"
+    startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+    mkdir -p "$cfg" "$startup"
+    {
+        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
+        printf 'exe = sh.ExpandEnvironmentStrings("%%APPDATA%%") & "\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\r\n'
+        printf 'q = Chr(34)\r\n'
+        printf 'Do\r\n'
+        printf '  sh.Run q & exe & q & " serve --hostname 127.0.0.1 --port %s", 0, True\r\n' "${OPENCODE_WIN_PORT}"
+        printf '  WScript.Sleep 5000\r\n'
+        printf 'Loop\r\n'
+    } > "$cfg/OpenCodeServer.vbs"
+    {
+        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
+        printf 'exe = sh.ExpandEnvironmentStrings("%%ProgramFiles%%") & "\\nodejs\\node.exe"\r\n'
+        printf 'd = sh.ExpandEnvironmentStrings("%%USERPROFILE%%") & "\\.config\\opencode\\machine-worker.mjs"\r\n'
+        printf 'q = Chr(34)\r\n'
+        printf 'Do\r\n'
+        printf '  sh.Run q & exe & q & " " & q & d & q, 0, True\r\n'
+        printf '  WScript.Sleep 5000\r\n'
+        printf 'Loop\r\n'
+    } > "$cfg/OpenCodeWorker.vbs"
+    cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
+    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
+        "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
+    "$WIN_PS" -NoProfile -NonInteractive -Command '
+$sh = New-Object -ComObject WScript.Shell
+$startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+$defs = @{ "OpenCode Server.lnk" = "OpenCodeServer.vbs"; "OpenCode Worker.lnk" = "OpenCodeWorker.vbs" }
+foreach ($name in $defs.Keys) {
+  $lnk = $sh.CreateShortcut((Join-Path $startup $name))
+  $lnk.TargetPath = Join-Path $env:USERPROFILE (".config\opencode\" + $defs[$name])
+  $lnk.WindowStyle = 7
+  $lnk.Save()
+}
+' 2>/dev/null || echo "WARN: could not create Windows Startup shortcuts"
+
+    # Stay up while on AC.
+    "$WIN_PS" -NoProfile -NonInteractive -Command 'powercfg /change standby-timeout-ac 0 2>$null' 2>/dev/null || true
+
+    # Clean up the earlier admin-only scheduled task if present.
+    "$WIN_PS" -NoProfile -NonInteractive -Command \
+        'Get-ScheduledTask -TaskName "opencode-serve","OpenCode Serve" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue' \
+        2>/dev/null || true
+}
+
 # SSH identity + git commit signing. Key generation and git signing run
 # everywhere; the key push to pistachio + GitHub runs only on our own listed
 # hosts (see dotfiles/zsh/env.zsh), and gh is never auto-authenticated.
@@ -1512,6 +1620,8 @@ install_deps() {
         kubectl \
         just \
         opencode \
+        opencode_service \
+        bun \
         android_tools \
         ssh \
         duf zoxide fd ripgrep xh dog procs dust gping lsd tree_sitter
@@ -1551,6 +1661,14 @@ managed_dotfile_links() {
         printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/zellij" "$HOME/.config/zellij"
     fi
     printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
+    # Shared opencode config (no secrets), FLEET hosts only (is_known_host) so a
+    # non-fleet device's config is never touched. The server is authoritative and
+    # keeps its own caveman-rich config, so it is excluded. Force-takeover (3rd
+    # field "1"): adopting the machines setup means this config must overwrite an
+    # existing fleet box's opencode.json (backup + replace), not defer to it.
+    if is_known_host && ! is_server; then
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json" 1
+    fi
     for f in "$PROJECT_DIR"/dotfiles/zsh/*; do
         printf '%s\t%s\n' "$f" "$HOME/.local/share/zinit/snippets/${f##*/}"
     done
@@ -1582,14 +1700,19 @@ clear_zinit_snippet_cache() {
 # A pass with nothing to do prints a single confirmation line.
 ensure_dotfile_links() {
     step "dotfiles: converge links"
-    local src dst ans added=0 re=0 kept=0
+    local src dst ans force added=0 re=0 kept=0
     mkdir -p "$HOME/.config" "$HOME/.local/share/zinit/snippets" "$HOME/.ssh"
 
-    while IFS=$'\t' read -r src dst; do
+    # A third tab field of "1" marks a link the repo must take over even when a
+    # real file (or a foreign link) already exists — backup + replace, no prompt.
+    while IFS=$'\t' read -r src dst force; do
         [ -e "$src" ] || continue    # no longer in the repo; the sweep below
         if [ -L "$dst" ]; then
             if [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
                 continue
+            elif [ "${force:-0}" = "1" ]; then
+                backup_path "$dst"; rm -rf "$dst"; link "$src" "$dst"; kept=$((kept+1))
+                echo "Took over $dst with the managed link (backup in ${BACKUP_DIR})."
             elif [ ! -e "$dst" ]; then
                 link "$src" "$dst"; re=$((re+1))
                 echo "Re-linked $dst (its target moved or was removed from the repo)."
@@ -1600,6 +1723,11 @@ ensure_dotfile_links() {
         elif [ ! -e "$dst" ]; then
             link "$src" "$dst"; added=$((added+1))
             echo "Linked $dst."
+        elif [ "${force:-0}" = "1" ]; then
+            backup_path "$dst"
+            rm -rf "$dst"
+            link "$src" "$dst"; kept=$((kept+1))
+            echo "Took over $dst with the managed version (backup in ${BACKUP_DIR})."
         elif [ -t 0 ]; then
             read -r -p "Overwrite local $dst with the managed version? [y/N]: " ans
             if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
@@ -1617,11 +1745,14 @@ ensure_dotfile_links() {
         fi
     done < <(managed_dotfile_links)
 
+    clear_opencode_local_config
+
     # Dangling links for files the repo no longer has (their old names are not
     # in the pair list above). A link is managed only when its target is inside
     # the repo — a dangling user link is left alone.
     local l
     for l in "$HOME/.config/kitty" "$HOME/.config/zellij" "$HOME/.config/starship.toml" \
+             "$HOME/.config/opencode/opencode.json" \
              "$HOME/.zshrc" "$HOME/.ssh/config" \
              "$HOME"/.local/share/zinit/snippets/*; do
         [ -L "$l" ] || continue
@@ -1838,6 +1969,156 @@ sync_system_units() {
     sudo systemctl daemon-reload
 }
 
+# ---------- OpenCode background service (systemd --user / launchd) ----------
+# Runs the fleet's opencode as a kept-alive background service that joins the
+# machines mesh. Linux/WSL use a systemd --user unit; macOS a launchd agent
+# wrapped in `caffeinate -s`; a Distrobox shares $HOME but has no user systemd,
+# so it is config-only (a paired box auto-connects when opencode runs there).
+
+install_user_unit() {
+    local src=$1 dst=$2
+    [ -f "$src" ] || return 0
+    install -D -m 0644 "$src" "$dst"
+}
+
+# Render __HOME__ in a launchd plist template and install it 0644.
+install_launch_agent() {
+    local src=$1 dst=$2
+    [ -f "$src" ] || return 0
+    mkdir -p "$(dirname "$dst")"
+    sed "s|__HOME__|${HOME}|g" "$src" > "$TEMP_DIR/opencode-launch-agent.plist"
+    install -m 0644 "$TEMP_DIR/opencode-launch-agent.plist" "$dst"
+}
+
+# The server's Basic password, from the docker repo secret
+# ~/docker/secrets/<OPENCODE_SECRET_NAME> = base64("opencode:<password>").
+# Empty when the secret is absent (clients need no password).
+opencode_password_from_secret() {
+    local path="$HOME/docker/secrets/${OPENCODE_SECRET_NAME}"
+    sudo test -f "$path" 2>/dev/null || return 0
+    sudo cat "$path" 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null | sed 's/^opencode://'
+}
+
+# Write ~/.config/opencode/serve.env: the machines flag always, the server
+# password when derivable. Managed (rewritten only when it differs), so it never
+# rotates and stays in sync with the Traefik secret.
+ensure_opencode_serve_env() {
+    local envf="$HOME/.config/opencode/serve.env" tmp pw
+    pw="$(opencode_password_from_secret)"
+    tmp="$TEMP_DIR/opencode-serve.env"
+    {
+        echo "# Managed by fresh_install.sh -- do not edit."
+        echo "OPENCODE_FLAGS=${OPENCODE_MACHINES_FLAG}"
+        [ -n "$pw" ] && echo "OPENCODE_SERVER_PASSWORD=${pw}"
+    } > "$tmp"
+    chmod 600 "$tmp"
+    mkdir -p "$(dirname "$envf")"
+    if [ ! -f "$envf" ] || ! cmp -s "$tmp" "$envf"; then
+        install -m 600 "$tmp" "$envf"
+    fi
+}
+
+# Write the SERVER's ~/.config/opencode/service.json: `serve --service` reads it
+# (hostname/port/password) and registers itself as the CLI's managed background
+# server, so the CLI/TUI/agents attach to this one instead of spawning a second
+# server on the default loopback port (:49374). Server-only and managed
+# (rewritten only when it differs): peers keep whatever the CLI maintains.
+# chmod 600 like serve.env — the password is the Traefik Basic credential.
+ensure_opencode_service_json() {
+    is_server || return 0
+    local pw f tmp
+    pw="$(opencode_password_from_secret)"
+    [ -n "$pw" ] || return 0
+    f="$HOME/.config/opencode/service.json"
+    tmp="$TEMP_DIR/opencode-service.json"
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s"}\n' "$OPENCODE_PORT" "$pw" > "$tmp"
+    chmod 600 "$tmp"
+    mkdir -p "$(dirname "$f")"
+    if [ ! -f "$f" ] || ! cmp -s "$tmp" "$f"; then
+        install -m 600 "$tmp" "$f"
+    fi
+}
+
+# Adopting the shared opencode config means a box must not keep a stale local
+# commands/skills/plugins set (e.g. a copy of the server's caveman setup). Back
+# them up and remove them; per-box state (service.json/cli.json) is left alone.
+# The server is authoritative (and a Distrobox shares the host's $HOME), so both
+# are excluded via is_server.
+clear_opencode_local_config() {
+    is_known_host || return 0
+    is_server && return 0
+    local oc="$HOME/.config/opencode" d
+    for d in commands skills plugins; do
+        [ -e "$oc/$d" ] || continue
+        backup_path "$oc/$d"
+        rm -rf "$oc/$d"
+        echo "Cleared local $oc/$d (backup in ${BACKUP_DIR})."
+    done
+}
+
+# Host-config half (no step). Skipped inside a Distrobox and on hosts without a
+# user systemd, so it degrades cleanly where it does not apply.
+# Install the machines worker daemon (makes a paired peer `online`) + its
+# service. Linux/WSL: systemd --user; macOS: launchd. Windows is installed by
+# wsl_outbound_opencode. The daemon needs bun (installed as a dep).
+configure_opencode_worker() {
+    local cfg="$HOME/.config/opencode" src="$PROJECT_DIR/setup/opencode/machine-worker.mjs"
+    [ -f "$src" ] || return 0
+    mkdir -p "$cfg"
+    install -m 0644 "$src" "$cfg/machine-worker.mjs"
+    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    chmod 0644 "$cfg/machines.json"
+    if [[ "$FAMILY" == "mac" ]]; then
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" \
+            "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
+        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-machine-worker" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist" 2>/dev/null || true
+        return 0
+    fi
+    systemctl --user show-environment >/dev/null 2>&1 || return 0
+    install_user_unit "$PROJECT_DIR/setup/systemd/user/opencode-machine-worker.service" \
+        "$HOME/.config/systemd/user/opencode-machine-worker.service"
+    systemctl --user daemon-reload
+    systemctl --user enable opencode-machine-worker.service
+    systemctl --user restart opencode-machine-worker.service
+}
+
+sync_opencode_service() {
+    # Fleet-only: never install a background mesh service on a non-fleet device.
+    is_known_host || return 0
+    if is_distrobox; then
+        echo "skip opencode service (inside a Distrobox; config-only, auto-connects when used)"
+        return 0
+    fi
+    # Fleet WSL boxes: the Windows host is its own opencode node too.
+    wsl_outbound_opencode
+    # Worker daemon (makes a paired peer online) on linux/wsl/mac.
+    configure_opencode_worker
+    if [[ "$FAMILY" == "mac" ]]; then
+        local plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$plist"
+        ensure_opencode_service_json
+        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
+        # Stay up on AC: block clamshell sleep, blank the screen immediately.
+        sudo pmset -c displaysleep 1 disablesleep 1 2>/dev/null || true
+        return 0
+    fi
+    # A lingering user manager is what makes `systemctl --user` usable over ssh.
+    sudo loginctl enable-linger "$USER" 2>/dev/null || true
+    if ! systemctl --user show-environment >/dev/null 2>&1; then
+        echo "WARN: user systemd unavailable; skipping opencode service"
+        return 0
+    fi
+    install_user_unit "$PROJECT_DIR/setup/systemd/user/opencode-serve.service" \
+        "$HOME/.config/systemd/user/opencode-serve.service"
+    ensure_opencode_serve_env
+    ensure_opencode_service_json
+    systemctl --user daemon-reload
+    systemctl --user enable opencode-serve.service
+    systemctl --user restart opencode-serve.service
+}
+
 # Config-only half of dotfile_setup(): back up, remove and symlink the dotfiles.
 # No package installs happen here, so it is also safe to call on its own.
 # (System config — fstab/crontab — belongs to the install side: see app_cron,
@@ -1872,6 +2153,9 @@ dotfile_config() {
     backup_path "$HOME/.config/kitty"
     [ "$want_zellij" = "yes" ] && backup_path "$HOME/.config/zellij"
     backup_path "$HOME/.config/starship.toml"
+    if is_known_host && ! is_server; then
+        backup_path "$HOME/.config/opencode/opencode.json"
+    fi
     backup_path "$HOME/.local/share/zinit/snippets"
     backup_path "$HOME/.ssh/config"
 
@@ -1901,6 +2185,11 @@ dotfile_config() {
         echo "Skipping zellij config (linux desktop only; not on ${_host:-this host})."
     fi
     link "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
+    if is_known_host && ! is_server; then
+        mkdir -p "$HOME/.config/opencode"
+        link "$PROJECT_DIR/dotfiles/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json"
+    fi
+    clear_opencode_local_config
     for _f in "$PROJECT_DIR"/dotfiles/zsh/*; do
         link "$_f" "$HOME/.local/share/zinit/snippets/"
     done

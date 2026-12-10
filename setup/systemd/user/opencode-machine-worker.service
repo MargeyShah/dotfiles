@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenCode machine worker (machines mesh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dials the home (machines.json) and keeps the machine online. Needs a runtime
+# with a global WebSocket: bun here; node>=22 on Windows uses the .vbs launcher.
+ExecStart=%h/.bun/bin/bun %h/.config/opencode/machine-worker.mjs
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

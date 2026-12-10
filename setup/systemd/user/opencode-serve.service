@@ -1,0 +1,25 @@
+[Unit]
+Description=OpenCode server (LAN API + web) on port 4096
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=USER=%u
+Environment=PATH=%h/.opencode/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:%h/.local/share/zinit/polaris/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:%h/.local/bin
+# Supplies OPENCODE_FLAGS=machines (and, on the server, OPENCODE_SERVER_PASSWORD
+# for Traefik's prefill). Hostname/port/password for service mode come from
+# ~/.config/opencode/service.json.
+EnvironmentFile=-%h/.config/opencode/serve.env
+# Runs as the CLI's MANAGED background service: `serve --service` reads
+# ~/.config/opencode/service.json (hostname/port/password) and registers itself,
+# so the CLI, TUI and agents use this one server instead of spawning a separate
+# one on a random loopback port.
+ExecStart=%h/.opencode/bin/opencode serve --service
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1981,6 +1981,14 @@ sync_system_config() {
         line_present "$line" <<<"$user_file" || user_file+=$'\n'"$line"
     done < "$PROJECT_DIR/setup/cron/margey"
     printf '%s\n' "$user_file" | sudo crontab -u "$cur_user" -
+
+    step "system: sysctl.d"
+    local f
+    for f in "$PROJECT_DIR"/setup/etc/sysctl.d/*.conf; do
+        [ -e "$f" ] || continue
+        install_system_file "$f" "/etc/sysctl.d/$(basename "$f")"
+    done
+    sudo sysctl --system >/dev/null
 }
 
 # install_system_file <src> <dst> — idempotent copy of a repo-managed system file.

@@ -56,6 +56,45 @@ Add each peer by its LAN address with its **own** password (the Add-server
 dialog's password field; the Basic user is `opencode`). This list lives in the
 app/browser, not on the home server — you add each entry once per device.
 
+### The server list is browser-local (and per origin)
+
+The web UI (v2.5.1) persists Settings > Servers in the **browser's
+localStorage**, never on the server: key `opencode.global.dat:server` (a legacy
+`server.v3` key is also read on migration). The store's `sync` flag is a
+BroadcastChannel — cross-tab, same browser — not server-side sync; there is no
+API that stores the list (upstream issue #66437 proposes server-side preferences
+but keeps credentials local regardless). The desktop app persists it in its own
+store instead (`drafts.sqlite`, `opencode.global.dat` → `server`), which has its
+own known add-does-not-persist bug (#61437).
+
+Consequences:
+
+- The list is scoped to **(origin, browser profile)**. Open the app on another
+  origin — `http://192.168.0.2:4096` vs `https://oc.margeyshah.com` vs
+  `http://localhost:4096` — and it looks "gone"; clearing site data (or storage
+  eviction) wipes it too. A server restart never does.
+- **Canonical origin for managing LAN peers: `http://192.168.0.2:4096`.** An
+  https page cannot fetch http peers at all (mixed content), so the peer list
+  can only be built and used from an http origin. `https://oc.margeyshah.com`
+  is for external access, not for adding LAN peers.
+- Recovery: re-add via the dialog, or seed the store from DevTools on the
+  origin you want (passwords are in each host's `~/.config/opencode/service.json`):
+
+  ```js
+  localStorage.setItem("opencode.global.dat:server", JSON.stringify({
+    list: [
+      { type: "http", http: { url: "http://192.168.0.166:4096", password: "<cashew pw>" } },
+      { type: "http", http: { url: "http://192.168.0.222:4096", password: "<element pw>" } },
+      { type: "http", http: { url: "http://192.168.0.222:4097", password: "<element-win pw>" } },
+      { type: "http", http: { url: "http://192.168.0.141:4096", password: "<pine pw>" } },
+    ],
+    hidden: {}, lastProjectID: {}, usedProjectIDs: {}, closedProjectIDs: {},
+    hostnames: {}, projects: {},
+  }))
+  ```
+
+  Then reload the page.
+
 Cross-origin: the app talks to each server from a different origin, so every
 host sends CORS headers for the fleet origins (`OPENCODE_CORS_ORIGINS` in
 `setup/lib.sh`; exact origins only, the server does not expand wildcards). Two

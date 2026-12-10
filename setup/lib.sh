@@ -138,7 +138,8 @@ load_host_lists() {
     __HOST_LISTS_LOADED=yes
 }
 
-# in_host_list <host> <entry...> — case-insensitive membership test.
+# in_host_list <host> <entry...> — case-insensitive membership test. The caller
+# passes an already-normalized host (see host_id in dotfiles/zsh/env.zsh).
 in_host_list() {
     local h="$1"; shift
     local entry
@@ -153,7 +154,7 @@ in_host_list() {
 # True if this host appears in any OS-class list (i.e. one of our machines).
 is_known_host() {
     load_host_lists || return 1
-    in_host_list "${HOST:-$(hostname)}" \
+    in_host_list "$(host_id)" \
         "${HOSTS_WSL[@]}" "${HOSTS_LINUX[@]}" "${HOSTS_MAC[@]}"
 }
 

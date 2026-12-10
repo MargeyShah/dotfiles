@@ -73,8 +73,7 @@ function q(){
   local -a aliases targets
   local alias a self selfseg
   local -A seen
-  self="${(L)${HOST:-$(hostname)}}"
-  self="${self%%.*}"                  # "Pine.localdomain" -> "pine"
+  self="${(L)$(host_id)}"             # "Pine.localdomain" -> "pine"
   selfseg="${self%%[-.]*}"            # "element-windows" -> "element"
   aliases=(${(f)"$(awk '/^Host /{for(i=2;i<=NF;i++) print $i}' ~/.ssh/config ~/.ssh/config.local 2>/dev/null)"})
   for alias in "${aliases[@]}"; do

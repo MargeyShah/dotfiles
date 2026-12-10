@@ -15,11 +15,20 @@ export HOSTS_WORK_MAC=( "FR95FPVKK6" )
 # tuning applied at install time.
 export HOSTS_PISTACHIO=( "Pistachio" )
 
+# host_id -> the current host's short name, no search domain, so a mac's
+# "Pine.localdomain" matches the "Pine" list entry. This is the ONE place host
+# names are normalized; every comparison against the HOSTS_* lists goes through
+# it (and setup/lib.sh's in_host_list takes an already-normalized host).
+host_id() {
+    local h="${HOST:-$(hostname)}"
+    echo "${h%%.*}"
+}
+
 # current_env -> "wsl" | "linux" | "mac"
 # Explicit hostname lists win (role overrides); unlisted hosts fall back to
 # physical OS detection so this stays aligned with setup/fresh_install.sh.
 current_env() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     if [[ " ${HOSTS_WSL[@]} " == *" $h "* ]]; then
         echo "wsl"
     elif [[ " ${HOSTS_LINUX[@]} " == *" $h "* ]]; then
@@ -49,7 +58,7 @@ is_linuxlike() {
 # servers). (is_env linux has an "any Linux" fallback for unlisted hosts, so it
 # is not strict enough for per-host gating; this tests the explicit list only.)
 is_linux_desktop() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_LINUX[@]} " == *" $h "* ]] \
         && [[ " ${HOSTS_SERVER[@]} " != *" $h "* ]]
 }
@@ -60,19 +69,19 @@ is_linux_desktop() {
 # box and needs no binary, so this is safe on hosts without distrobox installed.
 is_server() {
     [ -n "${CONTAINER_ID:-}" ] && return 0
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_SERVER[@]} " == *" $h "* ]]
 }
 
 # is_work_mac — true if the current host is the work Mac
 is_work_mac() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_WORK_MAC[@]} " == *" $h "* ]]
 }
 
 # is_pistachio — true only on the pistachio hardware (pair with is_server).
 # Used for HW-specific installs/tweaks that must not leak to other servers.
 is_pistachio() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_PISTACHIO[@]} " == *" $h "* ]]
 }

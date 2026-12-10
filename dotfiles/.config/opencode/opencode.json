@@ -20,6 +20,13 @@
         "baseURL": "http://192.168.0.222:16394/v1"
       },
       "models": {
+        "qwen4-512k": {
+          "name": "Qwen4 35B A3B NVFP4 (512K)",
+          "limit": {
+            "context": 524288,
+            "output": 32768
+          }
+        },
         "qwen3.8-256k": {
           "name": "Qwen3.8 27B QUASAR (256K)",
           "limit": {

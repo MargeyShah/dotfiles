@@ -1,5 +1,5 @@
 192.168.0.3:/volume1/myPlex     /mnt/strm        nfs nofail,_netdev,noatime,nolock,tcp,nconnect=4,actimeo=60 0 0
-192.168.0.3:/volume1/cloud     /mnt/cloud       nfs nofail,_netdev,noatime,nolock,tcp,actimeo=1800 0 0
+192.168.0.3:/volume1/cloud     /mnt/cloud       nfs nofail,_netdev,noatime,nolock,tcp,nconnect=4,actimeo=60 0 0
 192.168.0.3:/volume1/oldbackup /mnt/win-backups nfs nofail,_netdev,noatime,nolock,tcp,actimeo=1800 0 0
 192.168.0.3:/volume1/startup   /mnt/startups    nfs nofail,_netdev,noatime,nolock,tcp,actimeo=1800 0 0
 192.168.0.3:/volume1/NetBackup /mnt/net-backup  nfs nofail,_netdev,noatime,nolock,tcp,actimeo=1800 0 0

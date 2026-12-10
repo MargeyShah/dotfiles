@@ -1381,8 +1381,9 @@ wsl_outbound_opencode() {
     # and Startup holds a .lnk per script whose TARGET is the .vbs (as
     # start_basalt.vbs does): Task Manager > Startup apps then shows the .vbs
     # name, not wscript.exe. The desktop app no longer runs a background server,
-    # so the node runs its own `opencode serve` (on OPENCODE_WIN_PORT; it shares
-    # the mirrored LAN IP with the WSL distro, so they cannot share a port).
+    # so the node runs its own `opencode serve --service` (reading service.json;
+    # it binds 0.0.0.0 on OPENCODE_WIN_PORT and shares the mirrored LAN IP with
+    # the WSL distro, so they cannot share a port).
     cfg="$win_dir/.config/opencode"
     startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
     mkdir -p "$cfg" "$startup"
@@ -1391,7 +1392,7 @@ wsl_outbound_opencode() {
         printf 'exe = sh.ExpandEnvironmentStrings("%%APPDATA%%") & "\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\r\n'
         printf 'q = Chr(34)\r\n'
         printf 'Do\r\n'
-        printf '  sh.Run q & exe & q & " serve --hostname 127.0.0.1 --port %s", 0, True\r\n' "${OPENCODE_WIN_PORT}"
+        printf '  sh.Run q & exe & q & " serve --service", 0, True\r\n'
         printf '  WScript.Sleep 5000\r\n'
         printf 'Loop\r\n'
     } > "$cfg/OpenCodeServer.vbs"
@@ -1407,6 +1408,13 @@ wsl_outbound_opencode() {
     } > "$cfg/OpenCodeWorker.vbs"
     cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    # The Windows node's own managed server config (`serve --service`): bind
+    # 0.0.0.0 on OPENCODE_WIN_PORT so it can be added as a server in the app;
+    # keep its existing password (never rotate) or generate one on first write.
+    local wspw=""
+    [ -f "$cfg/service.json" ] && wspw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg/service.json" | head -1)"
+    [ -n "$wspw" ] || wspw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s"}\n' "$OPENCODE_WIN_PORT" "$wspw" > "$cfg/service.json"
     rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
         "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
     "$WIN_PS" -NoProfile -NonInteractive -Command '
@@ -2018,19 +2026,26 @@ ensure_opencode_serve_env() {
     fi
 }
 
-# Write the SERVER's ~/.config/opencode/service.json: `serve --service` reads it
-# (hostname/port/password) and registers itself as the CLI's managed background
-# server, so the CLI/TUI/agents attach to this one instead of spawning a second
-# server on the default loopback port (:49374). Server-only and managed
-# (rewritten only when it differs): peers keep whatever the CLI maintains.
-# chmod 600 like serve.env — the password is the Traefik Basic credential.
+# Write ~/.config/opencode/service.json, which `serve --service` reads
+# (hostname/port/password). Managed (rewritten only when it differs), chmod 600.
+# Every fleet host binds 0.0.0.0 so it can be reached as a server: the server on
+# OPENCODE_PORT for Traefik + the peers, and each peer on OPENCODE_PORT too so it
+# can be added in the OpenCode app (Settings > Servers). Password: the server
+# derives it from the docker secret; a peer keeps its existing one (never
+# rotates) or gets one generated on first write.
 ensure_opencode_service_json() {
-    is_server || return 0
+    is_known_host || return 0
     local pw f tmp
-    pw="$(opencode_password_from_secret)"
-    [ -n "$pw" ] || return 0
     f="$HOME/.config/opencode/service.json"
     tmp="$TEMP_DIR/opencode-service.json"
+    pw="$(opencode_password_from_secret)"
+    if [ -z "$pw" ] && [ -f "$f" ]; then
+        pw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -1)"
+    fi
+    if [ -z "$pw" ]; then
+        pw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    fi
+    [ -n "$pw" ] || return 0
     printf '{"hostname":"0.0.0.0","port":%s,"password":"%s"}\n' "$OPENCODE_PORT" "$pw" > "$tmp"
     chmod 600 "$tmp"
     mkdir -p "$(dirname "$f")"

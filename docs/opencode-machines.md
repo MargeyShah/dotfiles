@@ -40,7 +40,30 @@ The home runs **one** server, as the CLI's managed background service:
   `~/docker/secrets/oc_basic_auth` (base64 `opencode:<pw>`) — never committed,
   never rotates, matches Traefik's prefilled Authorization.
 
-## 1. Pairing (no CLI exists — use the client)
+## 1. Each host as an app server (Settings > Servers)
+
+Beyond the mesh, each fleet host runs its own managed server that the OpenCode
+app/browser can connect to directly: **Settings > Servers > Add server** takes a
+URL + optional password. `ensure_opencode_service_json` binds every fleet host to
+`0.0.0.0` on `OPENCODE_PORT` (`4096`; the Windows node uses `OPENCODE_WIN_PORT`
+`4097`, since it shares the mirrored LAN IP with the WSL distro) with its own
+password (the server's from the docker secret; a peer keeps its existing one or
+gets one generated on first write, mode 600).
+
+Add each peer by its LAN address; the server password is the same credential as
+`oc.margeyshah.com` (Traefik prefills it there, so the browser never asks). This
+list lives in the app/browser, not on the home server — you add each entry once
+per device.
+
+| Host | URL the app dials | notes |
+|---|---|---|
+| Pistachio | `https://oc.margeyshah.com` | Traefik + Authentik |
+| cashew | `http://192.168.0.166:4096` | LAN, Basic auth |
+| element (WSL) | `http://192.168.0.222:4096` | mirrored IP, distinct port |
+| element (Windows) | `http://192.168.0.222:4097` | same IP, its own port |
+| Pine | `http://192.168.0.141:4096` | LAN, Basic auth |
+
+## 2. Pairing (no CLI exists — use the client)
 
 As of `2.5.1` there is **no** `opencode machine link`/`join` and no route; the
 redemption is a Noise XX dial the desktop app performs. To pair headlessly, use
@@ -66,7 +89,7 @@ welcome / machine name); consume it before reading framed messages.
 Reconnect sends `flag=0` + 32 zero bytes instead of a secret.
 Ed25519 seed↔DER `302e…04220420`/`302a…032100`; X25519 `302e…656e04220420`/`302a…656e032100`.
 
-## 2. Worker daemon (makes a paired peer `online`)
+## 3. Worker daemon (makes a paired peer `online`)
 
 A paired machine is `offline` until a worker dials the home, sends its `Hello`
 (wire.ts protocol 3), and services `ToWorker` frames. opencode ships **no**
@@ -109,7 +132,7 @@ OS**, so the Windows worker prepends Git for Windows' userland
 Windows command fails with `spawn sh ENOENT` and the home drops the link
 (`Lost connection to <machine>`).
 
-## 3. Windows Start Menu entries — `.lnk` whose target is the `.vbs`
+## 4. Windows Start Menu entries — `.lnk` whose target is the `.vbs`
 
 Windows on this box cannot run a bare `.vbs` from the Startup folder (no `.vbs`
 association -> a logon error). The existing `start_basalt.vbs - Shortcut.lnk`

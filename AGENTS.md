@@ -51,9 +51,11 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 background service — **fleet hosts only** (`is_known_host`) — systemd `--user`
 on Linux/WSL, a launchd agent on macOS, and (from the WSL distro) hidden `.vbs`
 Startup launchers on the Windows host — plus the machines worker daemon that
-makes a paired peer `online`. The managed server runs `opencode serve --service`
-and reads `~/.config/opencode/service.json` (server-only, written from the
-secret); the shared non-secret config
+makes a paired peer `online`. Every fleet host runs its own managed server:
+`opencode serve --service` reads `~/.config/opencode/service.json` (hostname
+`0.0.0.0`, `OPENCODE_PORT`; the Windows node `OPENCODE_WIN_PORT`) so the host can
+be added under Settings > Servers — the server's password from the docker
+secret, a peer's kept/generated. The shared non-secret config
 `dotfiles/.config/opencode/opencode.json` is symlinked on every fleet host
 except the server (the server is authoritative and keeps its own config; a
 non-fleet device is never touched).

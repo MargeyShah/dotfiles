@@ -2128,9 +2128,16 @@ ensure_opencode_service_json() {
 clear_opencode_local_config() {
     is_known_host || return 0
     is_server && return 0
-    local oc="$HOME/.config/opencode" d
+    local oc="$HOME/.config/opencode" d target
     for d in commands skills plugins; do
         [ -e "$oc/$d" ] || continue
+        # A managed symlink (target inside the repo) IS the desired state —
+        # ensure_dotfile_links just (re)created it. Only clear a stale REAL
+        # copy or a foreign link; never the managed link itself.
+        if [ -L "$oc/$d" ]; then
+            target="$(readlink "$oc/$d")"
+            [[ "$target" == "$PROJECT_DIR"/* ]] && continue
+        fi
         backup_path "$oc/$d"
         rm -rf "$oc/$d"
         echo "Cleared local $oc/$d (backup in ${BACKUP_DIR})."
@@ -2222,7 +2229,7 @@ dotfile_config() {
     # every pane inside the Distrobox. That only makes sense on Linux desktops:
     # servers never auto-start zellij, and box-shell is meaningless without
     # distrobox. Gate on the hostname lists (servers are excluded).
-    local want_zellij="no" _host="${HOST:-$(hostname)}"
+    local want_zellij="no"
     if is_linux_desktop_host; then
         want_zellij="yes"
     fi
@@ -2259,31 +2266,24 @@ dotfile_config() {
 
     step "dotfiles: symlink config"
     nvim_handroll
-    link "$PROJECT_DIR/dotfiles/.config/kitty" "$HOME/.config/kitty"
-    if [ "$want_zellij" = "yes" ]; then
-        link "$PROJECT_DIR/dotfiles/.config/zellij" "$HOME/.config/zellij"
-    else
-        echo "Skipping zellij config (linux desktop only; not on ${_host:-this host})."
-    fi
-    link "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
-    if is_known_host && ! is_server; then
-        mkdir -p "$HOME/.config/opencode"
-        link "$PROJECT_DIR/dotfiles/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json"
-    fi
+    # Single source of truth: managed_dotfile_links — the SAME list the
+    # --update converge (ensure_dotfile_links) uses, so the fresh-install and
+    # converge paths can never drift apart again (they did: the four opencode
+    # agent assets were missing here). Menu 4 is the take-over path, so every
+    # pair with an existing target is backed up + replaced, no prompt.
     clear_opencode_local_config
-    for _f in "$PROJECT_DIR"/dotfiles/zsh/*; do
-        link "$_f" "$HOME/.local/share/zinit/snippets/"
-    done
-    # zinit copies + compiles local snippets into sibling cache dirs (named
-    # after the absolute source path, e.g. home--margey--...--snippets/config.zsh)
-    # and keeps loading those instead of re-reading edits through the symlink.
-    # Clear them so updated snippets take effect on the next shell. (-mindepth 1
-    # keeps the snippets dir itself, so the symlinks above survive; the cache
-    # dirs are real dirs, the symlinks are not -type d.)
-    find "$HOME/.local/share/zinit/snippets" -mindepth 1 -maxdepth 1 -type d \
-        -exec rm -rf {} + 2>/dev/null || true
-    link "$PROJECT_DIR/dotfiles/.zshrc" "$HOME/.zshrc"
-    link "$PROJECT_DIR/dotfiles/ssh/config" "$HOME/.ssh/config"
+    local _src _dst _force
+    while IFS=$'\t' read -r _src _dst _force; do
+        [ -e "$_src" ] || continue
+        mkdir -p "$(dirname "$_dst")" 2>/dev/null || true
+        if [ -L "$_dst" ] && [ "$(readlink -f "$_dst")" = "$(readlink -f "$_src")" ]; then
+            continue
+        fi
+        [ -e "$_dst" ] && backup_path "$_dst"
+        rm -rf "$_dst"
+        link "$_src" "$_dst"
+    done < <(managed_dotfile_links)
+    clear_zinit_snippet_cache
 }
 
 # Full dotfiles setup for a normal host: install the shared dependency set,

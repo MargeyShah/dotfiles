@@ -177,6 +177,19 @@ Service per OS (all start hidden and restart on failure):
 - Windows: a hidden `.vbs` loop runs `node machine-worker.mjs`, launched from a
   Start Menu Startup **`.lnk`** (see below).
 
+Every machine runs the pair — worker (above, link to home) + serve (the
+machine's own backend: `opencode serve --service` on :4096, shaped by
+`~/.config/opencode/service.json`). Serve per OS, all hidden with
+restart-on-failure:
+- Linux/WSL: `~/.config/systemd/user/opencode-serve.service` (the unit in
+  §0; `EnvironmentFile=-%h/.config/opencode/serve.env`, e.g.
+  `OPENCODE_FLAGS=machines`).
+- Windows: the `OpenCodeServer.vbs` loop in §4.
+- macOS: a `KeepAlive` LaunchAgent alongside the worker plist.
+
+A host with only the worker shows `online` but serves no sessions; a host
+with only serve is reachable directly but never dials home.
+
 Verify: `OPENCODE_SERVER_PASSWORD=$PW opencode --server http://127.0.0.1:4096 machine list`
 → `online  <os>/<arch>  websocket`.
 
@@ -207,28 +220,55 @@ Both loop scripts live in `%USERPROFILE%\.config\opencode`:
   matching `.vbs`, no arguments, `WindowStyle = 7`.
 - Do **not** drop the `.vbs` itself into Startup.
 
-## Basalt provider auth — per-host key store
+## Basalt provider auth — per-host credential store
 
 Basalt (the fleet model server on Element-Windows, `:16394`) can run with
 `--api-key-file <file>`; when that flag is active, every client must send
 `Authorization: Bearer <key>` — unkeyed calls fail with
-`AI.Error: missing or wrong API key` (observed 2026-12-11 after a Basalt
+`AI.Error: missing or wrong API key` (401; observed 2026-12-11 after a Basalt
 restart with the flag: hosts without the key broke mid-session).
 
-The key lives in each host's **per-host auth store** —
-`~/.local/share/opencode/auth.json` (Windows: `%USERPROFILE%\.local\share\
-opencode\auth.json`) — entry `element-win-strata: {"type": "api", "key":
-"<64-hex>"}`. It is a secret: **never** in the shared dotfiles config (that
-is non-secret by design — `wsl_outbound_opencode` copies config but never
-auth). A new host that will call Basalt models needs the entry before its
-first session; seed it out-of-band from a host that has it.
+opencode v2.5.1 does **not** read `auth.json` at runtime: credentials live in
+its SQLite credential table (`opencode.db` in the data dir). The legacy file
+`~/.local/share/opencode/auth.json` — entry
+`element-win-strata: {"type": "api", "key": "<64-hex>"}` — is imported **once**
+by migration `import_legacy_credentials`, on the host's first run. Seeding or
+editing that file afterwards does nothing.
 
-Fleet state 2026-12-11: Pistachio + cashew have carried the key since
-Dec 2; the Windows node was seeded after the outage; element (WSL) + pine
-seeded in the same pass (all five verified 200 against `/v1/models`).
-Candidate follow-up (design decision, not done): `wsl_outbound_opencode`
-could seed auth.json during provisioning — the `OPENCODE_HOME_KEY`
-constant precedent shows fleet secrets can ride the install pass.
+> Incident 2026-12-11 (Windows node): migration ran at the 07:31 boot, the key
+> was seeded into `auth.json` at 11:40, and every Windows CLI/serve call still
+> 401'd (`auth list` → "No authenticated integrations") while
+> `curl -H "Authorization: Bearer <key>" /v1/models` returned 200 — curl
+> validates the key, not the opencode integration. Never verify this fix by
+> curl alone.
+
+Seed an already-migrated host with the supported export/import (the export
+file contains the secret: transfer out-of-band, delete after import):
+
+```sh
+# on a host that has it (e.g. element/WSL):
+opencode auth export element-win-strata > basalt-auth-export.json
+# on the target host:
+opencode auth import basalt-auth-export.json   # → "Imported 1 credential"
+opencode auth list   # → Basalt (Element-Windows)  stored
+opencode run --model element-win-strata/qwen4-512k "Reply with OK."
+```
+
+Fresh-host shortcut: seed the legacy `auth.json` *before* the host's first-ever
+opencode run and the one-time migration imports it (verify with `auth list`
+anyway). The running serve picks an imported credential up with no restart.
+
+The key is a secret: **never** in the shared dotfiles config (that is
+non-secret by design — `wsl_outbound_opencode` copies config but never auth).
+
+Fleet state 2026-12-11: Pistachio + cashew have carried the key since Dec 2;
+element (WSL) verified stored + CLI OK; the Windows node was fixed the same
+day via `auth import` (`auth list` + CLI verified); pine was seeded in the
+same pass (curl-verified — re-verify with `auth list`, re-import if it 401s).
+Candidate follow-up (design decision, not done): provisioning
+(`wsl_outbound_opencode` / setup) could run `auth import` from an
+out-of-band export during install — the `OPENCODE_HOME_KEY` constant
+precedent shows fleet secrets can ride the install pass.
 
 ## Reset
 

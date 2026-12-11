@@ -1,0 +1,134 @@
+# Bazzite
+
+Reference for the Bazzite flow in `fresh_install.sh` (summary in the repo
+`README.md`).
+
+Bazzite is image-based (rpm-ostree), so the host is never apt-managed. The same
+`fresh_install.sh` handles it: on Bazzite it does the per-user host work, creates
+an Ubuntu Distrobox, and runs itself **inside** that container with the chosen
+profile. Steps:
+
+1. **Custom image** — `github.com/MargeyShah/bazzite` builds flatpak-first
+   Bazzite images (gnome / gnome-nvidia / gnome-nvidia-open / deck-gnome /
+   deck-nvidia-gnome / **deck-nvidia — KDE Plasma**). Rebase once (see that
+   repo's README), keeping upstream Bazzite updates.
+2. **Bootstrap** — on the host, run:
+
+   ```
+   ~/.scripts/setup/fresh_install.sh
+   ```
+
+   The menu shows two Bazzite options:
+
+   - **Unix PC (desktop)** — host extras (AppImages, gaming/Decky, system extras)
+     plus the container provisioned with `--profile desktop`.
+   - **dotfiles only** — host core work plus the container provisioned with
+     `--profile dotfiles`.
+
+   Either way the host work is: verify `podman-docker`, install **zsh** via
+   Homebrew and set it as the login shell (`usermod -s`; there is no `chsh`), and
+   grant **Flameshot** the screenshot portal permission (per-user, so it cannot
+   be baked into the image).
+
+   The **GUI apps are baked into the image** (`default-flatpaks` in the
+   MargeyShah/bazzite recipes: Element, VS Code, Signal, Plexamp, Hidamari,
+   osu!, Ludusavi, Heroic, Gear Lever, Flameshot, OBS Studio, GPU Screen
+   Recorder, Proton Plus, Sunshine, Prism Launcher, Cemu, RPCS3, Dolphin,
+   XIVLauncher), so the bootstrap does not re-install them. The Unix PC tier
+   additionally:
+
+   - installs **Helium**, **Sidra**, **Ghostty** and **Vesktop** as AppImages in
+     `~/AppImages` via Gear Lever (none has a suitable Flathub package; Gear
+     Lever is the recommended way to manage AppImages). Download and integration
+     are checked independently, so a re-run only does the missing step,
+   - creates the **Ubuntu Distrobox** and provisions it by re-running
+     `setup/fresh_install.sh --profile desktop` inside it — the same script and
+     app list as any other host, no Bazzite-specific copy. Inside the box the
+     host-only GUI apps (`element`, `vscode`; see `GUI_APPS` in `lib.sh`) are
+     skipped, so the container gets the apt **CLI toolchain** (`rsync`,
+     `neofetch`, adb, kubectl, ...) without duplicating the image's Flatpaks. As
+     a Distrobox shares `$HOME`, that also symlinks the dotfiles for the host.
+
+   The dotfiles-only tier provisions the same container with `--profile
+   dotfiles` instead (toolchain + dotfiles, no host extras).
+
+   `podman-docker` (baked into the image) provides the `docker` CLI against
+   Podman; there is no Docker daemon.
+
+   **Terminals are not modified by the bootstrap.** No Ptyxis profile is written
+   and no shell rc file is touched. Enter the toolchain on demand with
+   `distrobox enter bazzite-ubuntu`, or run `box` (an fzf picker of every
+   Distrobox; it enters straight away when only one exists).
+
+   **Terminal flow:** a new window opens a **host zsh** — the default login
+   shell (**Homebrew zsh**, set by `install_host_zsh`; Ptyxis is not touched,
+   no profile is written). That host shell auto-starts **zellij**, and zellij's
+   `default_shell` is `dotfiles/.config/zellij/box-shell`, so **every pane runs
+   inside `bazzite-ubuntu`**. `distrobox enter` runs as a child of that wrapper
+   (no `exec`), so `exit` in the box falls back to a **host zsh in the same
+   pane**; `exit` again closes the pane. `box` is still there for ad-hoc use.
+
+   zellij never runs inside the container: `is_server()` in `env.zsh` returns
+   true when `$CONTAINER_ID` is set (which needs no distrobox binary, so it is
+   safe on hosts without it). The zellij config is only symlinked on **Linux
+   desktop** hosts (not servers, not mac) by `dotfile_config`.
+
+   **GNOME Shell extensions** are installed *and* default-enabled by the image
+   (the `gnome-extensions` + `gschema-overrides` modules), so the bootstrap does
+   not touch them. The **Element keyring override** and the **window-manager
+   defaults** are baked in the same way (`files` + `gschema-overrides`).
+
+   The script is intentionally a thin harness: everything declarative lives in
+   the image; it only does per-user/post-install work and the container.
+
+## Gaming extras
+
+Gaming extras are installed automatically (every target host is a gaming
+host; skip with `--no-gaming`): **EmuDeck** (`ujust get-emudeck install`),
+**Decky Loader** (`ujust setup-decky install`), **Bazzite Buddy**
+(`ujust get-decky-bazzite-buddy install`), and these **Decky plugins** from
+the Decky store: CSS Loader, SteamGridDB, ProtonDB Badges, HLTB for Deck,
+TabMaster, PlayCount, IsThereAnyDeal for Deck, Decky LSFG-VK, AutoFlatpaks,
+Decky Terminal, Audio Loader, Game Theme Music, Quick Launch, Volume Mixer,
+EmuDecky, and MusicControl.
+
+Cross-device EmuDeck saves are handled separately — see
+`setup/emudeck/README.md`.
+
+## System extras
+
+System extras are also installed automatically (skip with `--no-extras`):
+Wake-on-LAN (`ujust wol enable`), Boot-to-Windows from Steam, Virtualization
+(`ujust setup-virtualization virt-on`), input group
+(`ujust add-user-to-input-group add`), and LM Studio + VSCodium (Homebrew
+casks from `ublue-os/tap`). Proton Plus, Sunshine and CoolerControl are baked
+into the image instead — CoolerControl is an rpm-ostree layer, so **reboot
+once after rebasing** to activate it. Android Platform Tools (adb/fastboot)
+are part of the regular dotfiles dependency set and so are installed inside
+the Distrobox.
+
+## KDE/Plasma theme & panel as code
+
+The `bazzite-deck-nvidia` image is the KDE/Plasma variant. To turn a Plasma
+look that only exists on a live device into repeatable code, run
+`setup/bazzite/kde-config-export.sh` on it — it copies the panel layout, color
+scheme, window decorations and look-and-feel into `dotfiles/kde/` for
+committing (see `dotfiles/kde/README.md`).
+
+## Hanabi (manual)
+
+**Hanabi** (the GNOME Shell live-wallpaper extension used with Hidamari) is
+not on Flathub or extensions.gnome.org, so it is not installed automatically.
+To add it manually, clone [jeffshee/gnome-ext-hanabi](https://github.com/jeffshee/gnome-ext-hanabi)
+(use the `javascript` branch for GNOME 45–50, `main` for GNOME 50+), then run
+`make install` and enable it in the Extensions app.
+
+## lib.sh structure & idempotency
+
+`setup/lib.sh` holds everything shared: constants, OS/identity detection, the
+idempotency checks, the app framework, profiles, the dotfiles routines, the
+Bazzite host steps, and the menu. `fresh_install.sh` is just arguments, guards,
+and the `FAMILY` dispatch. The idempotency checks (`appimage_downloaded`,
+`appimage_integrated`, `ujust_installed`, `decky_plugin_installed`) let a re-run
+skip work that is already done — `appimage_integrated` asks Gear Lever itself
+(`--list-installed --json`) rather than guessing from filenames.

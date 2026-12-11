@@ -299,3 +299,30 @@ precedent shows fleet secrets can ride the install pass.
   target is the `.vbs` (not `wscript.exe`, which just shows as "wscript.exe").
 - Windows has no `sh` on `PATH`; prepend Git for Windows `usr\bin` (above).
 - element (Windows) and element (WSL) must use different ports (mirrored IP).
+
+## Service shapes per OS
+
+How each OS family gets the `serve --service` + machines-worker pair (installed
+by `app_opencode_service()` / `wsl_outbound_opencode()` in `setup/lib.sh`;
+rules in `AGENTS.md`):
+
+- **Linux/WSL** — `setup/systemd/user/opencode-serve.service` +
+  `opencode-machine-worker.service`, installed to `~/.config/systemd/user/`
+  and enabled, with `enable-linger` so they survive logout.
+- **macOS** — the matching `setup/launchd/*.plist` agents (`KeepAlive`, the
+  server wrapped in `caffeinate -s`), plus `pmset -c displaysleep 1
+  disablesleep 1` so the lid can stay closed on AC.
+- **Distrobox** — no user systemd, so only the config is written; a paired box
+  auto-connects when opencode runs there (a Distrobox shares `$HOME`).
+- **Windows** — provisioned from the WSL distro (`wsl_outbound_opencode`): the
+  shared config is copied to `%USERPROFILE%\.config\opencode`, the CLI is kept
+  current via npm, and two hidden `.vbs` loops (its own `serve --service` +
+  the machines worker) are launched at logon by Startup `.lnk`s whose target
+  is the `.vbs` (so Task Manager > Startup apps shows the name, not
+  `wscript.exe` — see §4). `wsl_ensure_host_loopback` also sets
+  `[experimental] hostAddressLoopback=true` in `.wslconfig` so the Windows
+  host can reach the distro's server at the shared LAN IP (mirrored-networking
+  hairpin).
+
+All opencode setup except the generic CLI binary is gated by `is_known_host`;
+a device that is not ours is never touched.

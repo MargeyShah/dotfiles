@@ -26,9 +26,10 @@ profile. Steps:
      `--profile dotfiles`.
 
    Either way the host work is: verify `podman-docker`, install **zsh** via
-   Homebrew and set it as the login shell (`usermod -s`; there is no `chsh`), and
-   grant **Flameshot** the screenshot portal permission (per-user, so it cannot
-   be baked into the image).
+   Homebrew — the host login shell **stays bash** (a homebrew zsh under
+   `$HOME/linuxbrew` as login shell breaks non-interactive ssh exec/sftp; the
+   AGENTS.md design decision) — and grant **Flameshot** the screenshot portal
+   permission (per-user, so it cannot be baked into the image).
 
    The **GUI apps are baked into the image** (`default-flatpaks` in the
    MargeyShah/bazzite recipes: Element, VS Code, Signal, Plexamp, Hidamari,
@@ -60,18 +61,16 @@ profile. Steps:
    `distrobox enter bazzite-ubuntu`, or run `box` (an fzf picker of every
    Distrobox; it enters straight away when only one exists).
 
-   **Terminal flow:** a new window opens a **host zsh** — the default login
-   shell (**Homebrew zsh**, set by `install_host_zsh`; Ptyxis is not touched,
-   no profile is written). That host shell auto-starts **zellij**, and zellij's
-   `default_shell` is `dotfiles/.config/zellij/box-shell`, so **every pane runs
-   inside `bazzite-ubuntu`**. `distrobox enter` runs as a child of that wrapper
-   (no `exec`), so `exit` in the box falls back to a **host zsh in the same
-   pane**; `exit` again closes the pane. `box` is still there for ad-hoc use.
-
-   zellij never runs inside the container: `is_server()` in `env.zsh` returns
-   true when `$CONTAINER_ID` is set (which needs no distrobox binary, so it is
-   safe on hosts without it). The zellij config is only symlinked on **Linux
-   desktop** hosts (not servers, not mac) by `dotfile_config`.
+   **Terminal flow:** a new window opens the host **bash** login shell (the
+   design decision above — homebrew zsh would break non-interactive ssh). The
+   zsh toolchain is one step away: starting **zsh** on the host shell
+   auto-starts **zellij** (init_apps.zsh, suppressed inside the box via
+   `is_server()`), and zellij's `default_shell` is
+   `dotfiles/.config/zellij/box-shell`, so **every pane runs inside
+   `bazzite-ubuntu`** (falls back to a host shell on machines without
+   distrobox). `distrobox enter bazzite-ubuntu` also works directly, and
+   `box` is still there for ad-hoc use. The zellij config is only symlinked
+   on **Linux desktop** hosts (not servers, not mac) by `dotfile_config`.
 
    **GNOME Shell extensions** are installed *and* default-enabled by the image
    (the `gnome-extensions` + `gschema-overrides` modules), so the bootstrap does

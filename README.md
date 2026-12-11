@@ -101,8 +101,9 @@ Ubuntu **Distrobox** provisioned by re-running the script inside it with the
 chosen profile (GUI apps are baked into the custom image; the box gets the apt
 CLI toolchain + dotfiles). Gaming extras (EmuDeck, Decky Loader + ~14 plugins)
 and system extras (WoL, Virtualization, LM Studio, ...) install automatically
-(`--no-gaming` / `--no-extras` to skip). Terminals are not modified: host zsh
-auto-starts zellij whose every pane runs inside `bazzite-ubuntu`. KDE/Plasma
+(`--no-gaming` / `--no-extras` to skip). Terminals are not modified: the host
+login shell stays **bash** (homebrew zsh would break non-interactive ssh);
+zsh → zellij → Distrobox panes is one step away, plus `box`/`distrobox enter`. KDE/Plasma
 looks can be exported as code via `setup/bazzite/kde-config-export.sh`.
 
 Full reference (image variants, bootstrap steps, terminal flow, extras lists,

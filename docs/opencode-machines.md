@@ -265,6 +265,9 @@ Fleet state 2026-12-11: Pistachio + cashew have carried the key since Dec 2;
 element (WSL) verified stored + CLI OK; the Windows node was fixed the same
 day via `auth import` (`auth list` + CLI verified); pine was seeded in the
 same pass (curl-verified — re-verify with `auth list`, re-import if it 401s).
+**Re-verified 2026-12-11 with `auth list` on all five hosts (Pistachio,
+cashew, element, pine, Windows node): Basalt stored everywhere — pine
+included.**
 Candidate follow-up (design decision, not done): provisioning
 (`wsl_outbound_opencode` / setup) could run `auth import` from an
 out-of-band export during install — the `OPENCODE_HOME_KEY` constant

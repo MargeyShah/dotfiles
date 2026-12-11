@@ -12,39 +12,6 @@
           "name": "Qwen3.5-27B-heretic.Q6_K.gguf"
         }
       }
-    },
-    "element-win-strata": {
-      "name": "Basalt (Element-Windows)",
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {
-        "baseURL": "http://192.168.0.222:16394/v1"
-      },
-      "models": {
-        "qwen4-512k": {
-          "name": "Qwen4 35B A3B NVFP4 (512K)",
-          "limit": {
-            "context": 524288,
-            "input": 400000,
-            "output": 32768
-          }
-        },
-        "qwen3.8-256k": {
-          "name": "Qwen3.8 27B QUASAR (256K)",
-          "limit": {
-            "context": 262144,
-            "input": 245760,
-            "output": 32768
-          }
-        },
-        "qwen3.8-512k": {
-          "name": "Qwen3.8 27B QUASAR (512K)",
-          "limit": {
-            "context": 524288,
-            "input": 300000,
-            "output": 32768
-          }
-        }
-      }
     }
   },
   "compaction": {
@@ -67,5 +34,79 @@
   "lsp": true,
   "experimental": {
     "machines": true
+  },
+  "providers": {
+    "element-win-strata": {
+      "name": "Basalt (Element-Windows)",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "http://192.168.0.222:16394/v1"
+      },
+      "models": {
+        "qwen4-512k": {
+          "name": "Qwen4 35B A3B NVFP4 (512K)",
+          "limit": {
+            "context": 524288,
+            "input": 400000,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "qwen3.8-256k": {
+          "name": "Qwen3.8 27B QUASAR (256K)",
+          "limit": {
+            "context": 262144,
+            "input": 245760,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "qwen3.8-512k": {
+          "name": "Qwen3.8 27B QUASAR (512K)",
+          "limit": {
+            "context": 524288,
+            "input": 300000,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      }
+    }
   }
 }

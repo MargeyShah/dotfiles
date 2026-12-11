@@ -1,6 +1,26 @@
 {
   "$schema": "https://unpkg.com/oh-my-opencode-slim@latest/oh-my-opencode-slim.schema.json",
   "agents": {
+    "orchestrator": {
+      "model": "element-win-strata/qwen4-512k",
+      "variant": "high"
+    },
+    "explorer": {
+      "model": "element-win-strata/qwen4-512k",
+      "variant": "high"
+    },
+    "oracle": {
+      "model": "element-win-strata/qwen4-512k",
+      "variant": "high"
+    },
+    "designer": {
+      "model": "element-win-strata/qwen4-512k",
+      "variant": "high"
+    },
+    "fixer": {
+      "model": "element-win-strata/qwen4-512k",
+      "variant": "high"
+    },
     "design-expert": {
       "model": "element-win-strata/qwen4-512k",
       "variant": "high",

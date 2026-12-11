@@ -2053,11 +2053,13 @@ install_user_unit() {
 
 # Render __HOME__ in a launchd plist template and install it 0644.
 install_launch_agent() {
-    local src=$1 dst=$2
+    local src=$1 dst=$2 tmp
     [ -f "$src" ] || return 0
     mkdir -p "$(dirname "$dst")"
-    sed "s|__HOME__|${HOME}|g" "$src" > "$TEMP_DIR/opencode-launch-agent.plist"
-    install -m 0644 "$TEMP_DIR/opencode-launch-agent.plist" "$dst"
+    tmp="$(mktemp)"
+    sed "s|__HOME__|${HOME}|g" "$src" > "$tmp"
+    install -m 0644 "$tmp" "$dst"
+    rm -f "$tmp"
 }
 
 # The server's Basic password, from the docker repo secret
@@ -2075,17 +2077,17 @@ opencode_password_from_secret() {
 ensure_opencode_serve_env() {
     local envf="$HOME/.config/opencode/serve.env" tmp pw
     pw="$(opencode_password_from_secret)"
-    tmp="$TEMP_DIR/opencode-serve.env"
+    tmp="$(mktemp)"
     {
         echo "# Managed by fresh_install.sh -- do not edit."
         echo "OPENCODE_FLAGS=${OPENCODE_MACHINES_FLAG}"
         [ -n "$pw" ] && echo "OPENCODE_SERVER_PASSWORD=${pw}"
     } > "$tmp"
-    chmod 600 "$tmp"
     mkdir -p "$(dirname "$envf")"
     if [ ! -f "$envf" ] || ! cmp -s "$tmp" "$envf"; then
         install -m 600 "$tmp" "$envf"
     fi
+    rm -f "$tmp"
 }
 
 # Write ~/.config/opencode/service.json, which `serve --service` reads
@@ -2099,7 +2101,7 @@ ensure_opencode_service_json() {
     is_known_host || return 0
     local pw f tmp
     f="$HOME/.config/opencode/service.json"
-    tmp="$TEMP_DIR/opencode-service.json"
+    tmp="$(mktemp)"
     pw="$(opencode_password_from_secret)"
     if [ -z "$pw" ] && [ -f "$f" ]; then
         pw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -1)"
@@ -2111,11 +2113,11 @@ ensure_opencode_service_json() {
     local cors_json="" o
     for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
     printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_PORT" "$pw" "$cors_json" > "$tmp"
-    chmod 600 "$tmp"
     mkdir -p "$(dirname "$f")"
     if [ ! -f "$f" ] || ! cmp -s "$tmp" "$f"; then
         install -m 600 "$tmp" "$f"
     fi
+    rm -f "$tmp"
 }
 
 # Adopting the shared opencode config means a box must not keep a stale local

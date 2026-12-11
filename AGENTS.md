@@ -31,6 +31,15 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
     its own; see "OpenCode service + shared config"). Force-takeover: an existing
     box's real file is backed up and replaced, and a stale local
     `commands/`/`skills/`/`plugins/` set is backed up and cleared.
+  - `.config/opencode/{commands,skills}/` + `.config/opencode/oh-my-opencode-slim/`
+    — the top-level agent-pattern assets (owner decision 2026-12-11: the
+    pattern lives top level, dir-level `.opencode` configs are cleaned up):
+    global command shims (impeccable + the caveman family), user skills
+    (impeccable — engine binaries bootstrap per-host via the `~/.impeccable`
+    cache —, gha-ci, the caveman family), and the slim designer append
+    (impeccable lane usage, any app). Same fleet gate + force-takeover as
+    opencode.json — the repo copies are the consolidated superset; backups
+    land in BACKUP_DIR.
 - `setup/` — `fresh_install.sh` (entrypoint, profiles: server|desktop|disney|
   dotfiles) + `lib.sh` (all steps, helpers, app objects)
   - `fresh_install.sh --update` (a.k.a. the `dotfilesup` command) is the

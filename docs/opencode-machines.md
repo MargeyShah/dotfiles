@@ -207,6 +207,29 @@ Both loop scripts live in `%USERPROFILE%\.config\opencode`:
   matching `.vbs`, no arguments, `WindowStyle = 7`.
 - Do **not** drop the `.vbs` itself into Startup.
 
+## Basalt provider auth — per-host key store
+
+Basalt (the fleet model server on Element-Windows, `:16394`) can run with
+`--api-key-file <file>`; when that flag is active, every client must send
+`Authorization: Bearer <key>` — unkeyed calls fail with
+`AI.Error: missing or wrong API key` (observed 2026-12-11 after a Basalt
+restart with the flag: hosts without the key broke mid-session).
+
+The key lives in each host's **per-host auth store** —
+`~/.local/share/opencode/auth.json` (Windows: `%USERPROFILE%\.local\share\
+opencode\auth.json`) — entry `element-win-strata: {"type": "api", "key":
+"<64-hex>"}`. It is a secret: **never** in the shared dotfiles config (that
+is non-secret by design — `wsl_outbound_opencode` copies config but never
+auth). A new host that will call Basalt models needs the entry before its
+first session; seed it out-of-band from a host that has it.
+
+Fleet state 2026-12-11: Pistachio + cashew have carried the key since
+Dec 2; the Windows node was seeded after the outage; element (WSL) + pine
+seeded in the same pass (all five verified 200 against `/v1/models`).
+Candidate follow-up (design decision, not done): `wsl_outbound_opencode`
+could seed auth.json during provisioning — the `OPENCODE_HOME_KEY`
+constant precedent shows fleet secrets can ride the install pass.
+
 ## Reset
 
 - Unpair: home `opencode machine remove <name>`.

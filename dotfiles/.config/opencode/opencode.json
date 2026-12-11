@@ -61,7 +61,8 @@
     }
   },
   "plugins": [
-    "opencode-mobile-notifications"
+    "opencode-mobile-notifications",
+    "oh-my-opencode-slim"
   ],
   "lsp": true,
   "experimental": {

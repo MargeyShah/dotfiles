@@ -1713,6 +1713,23 @@ managed_dotfile_links() {
     if is_known_host && ! is_server; then
         printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json" 1
     fi
+    # Generalized agent pattern (design authority + security reviewer) —
+    # user-level oh-my-opencode-slim config. ALL known hosts INCLUDING the
+    # server (the exclusion above is opencode.json's own-caveman-config
+    # concern; this is a separate additive file — the server's plugin loads
+    # via the projects-scope loader, fleet hosts via the npm plugin in the
+    # shared opencode.json).
+    if is_known_host; then
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim.json" "$HOME/.config/opencode/oh-my-opencode-slim.json"
+        # Top-level agent-pattern assets (owner decision 2026-12-11): global
+        # commands + user skills + the slim designer-append folder. Force
+        # takeover on commands/ and skills/ where fleet boxes carry local
+        # copies of the caveman family — the repo copies are the consolidated
+        # superset; backups land in BACKUP_DIR.
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/commands" "$HOME/.config/opencode/commands" 1
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/skills" "$HOME/.config/opencode/skills" 1
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim" "$HOME/.config/opencode/oh-my-opencode-slim"
+    fi
     for f in "$PROJECT_DIR"/dotfiles/zsh/*; do
         printf '%s\t%s\n' "$f" "$HOME/.local/share/zinit/snippets/${f##*/}"
     done
@@ -1751,6 +1768,7 @@ ensure_dotfile_links() {
     # real file (or a foreign link) already exists — backup + replace, no prompt.
     while IFS=$'\t' read -r src dst force; do
         [ -e "$src" ] || continue    # no longer in the repo; the sweep below
+        mkdir -p "$(dirname "$dst")" 2>/dev/null || true   # parent-safe for file-level links
         if [ -L "$dst" ]; then
             if [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
                 continue

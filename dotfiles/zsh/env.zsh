@@ -2,7 +2,11 @@
 # Define the hostname lists for each environment class.
 # These drive which snippets/config load on a given machine.
 
-# OS-class lists (exactly one matches per host).
+# OS-class lists (exactly one matches per host). Entries are HOSTNAMES, not
+# ssh aliases: the WSL distro's hostname is Element-Windows — the same as the
+# Windows node's — so this single entry covers the distro. The roster's
+# `element` alias dials the distro (mirrored: :2222), `Element-Windows` /
+# `element-windows` dials the Windows node (:22).
 export HOSTS_WSL=( "Element-Windows" )
 export HOSTS_LINUX=( "Pistachio" "octopi" "Macadamia" "Element-Bazzite" "cashew" )
 export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
@@ -10,6 +14,8 @@ export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
 # Role lists — subsets of the OS-class lists above (a host in a role list
 # must also be in its OS-class list, e.g. server ⊂ linux, work_mac ⊂ mac).
 export HOSTS_SERVER=( "Pistachio" )
+# FR95FPVKK6 intentionally has NO block in dotfiles/ssh/config: the work
+# laptop dials in, it is never a dial target. Do not "fix" the missing entry.
 export HOSTS_WORK_MAC=( "FR95FPVKK6" )
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.

@@ -202,10 +202,20 @@ step() {
 backup_path() {
     local p="$1"
     if [ -e "$p" ]; then
-        mkdir -p "$BACKUP_DIR"
+        # A failed backup is LOUD and non-zero (install audit F3): the original
+        # is still on disk, so callers that remove it right after must refuse
+        # the rm when the copy failed. Bare calls (dotfile_config) trip the ERR
+        # trap instead — the install aborts before the remove step runs.
+        mkdir -p "$BACKUP_DIR" || {
+            echo "WARN: backup_path: cannot create $BACKUP_DIR" >&2
+            return 1
+        }
         # Plain `cp` (built-in on every OS) so backups work before coreutils is
         # installed on a fresh mac.
-        cp -R "$p" "$BACKUP_DIR/" 2>/dev/null || true
+        cp -R "$p" "$BACKUP_DIR/" || {
+            echo "WARN: backup_path: copying $p into $BACKUP_DIR failed" >&2
+            return 1
+        }
     fi
 }
 
@@ -678,7 +688,9 @@ app_element() {
             sudo apt update
             sudo apt install element-desktop -y
             ;;
-        mac) : ;; # TODO: brew install --cask element
+        # Honest no-op (install audit F8b): the brew cask name is unverified
+        # here, so say so instead of silently installing nothing.
+        mac) echo "skip element-desktop on mac (Linux-only install path for now)" ;;
     esac
 }
 
@@ -700,7 +712,9 @@ EOF
             sudo apt update
             sudo apt install -y code
             ;;
-        mac) : ;; # TODO: brew install --cask visual-studio-code
+        # Honest no-op (install audit F8b): the brew cask name is unverified
+        # here, so say so instead of silently installing nothing.
+        mac) echo "skip vscode on mac (Linux-only install path for now)" ;;
     esac
 }
 
@@ -850,8 +864,15 @@ app_aws() {
 app_speedtest() {
     step "speedtest"
     pkg_exists speedtest && return
-    curl -s https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz | tar xz
-    sudo mv speedtest /usr/local/bin/
+    case "$FAMILY" in
+        # The tarball below is linux-x86_64 only; on mac use the brew formula
+        # (same binary name: speedtest). Install audit F8a.
+        mac) brew install speedtest-cli ;;
+        *)
+            curl -s https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz | tar xz
+            sudo mv speedtest /usr/local/bin/
+            ;;
+    esac
 }
 
 app_sdkman() {
@@ -1443,6 +1464,9 @@ wsl_outbound_opencode() {
     } > "$cfg/OpenCodeWorker.vbs"
     cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    # machines.json holds the home link key — secret; match the Linux 600
+    # convention (install audit F5).
+    chmod 600 "$cfg/machines.json"
     # The Windows node's own managed server config (`serve --service`): bind
     # 0.0.0.0 on OPENCODE_WIN_PORT so it can be added as a server in the app;
     # keep its existing password (never rotate) or generate one on first write.
@@ -1451,6 +1475,9 @@ wsl_outbound_opencode() {
     [ -n "$wspw" ] || wspw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
     for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
     printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_WIN_PORT" "$wspw" "$cors_json" > "$cfg/service.json"
+    # service.json holds the server password — secret; 600 like the Linux twin
+    # (ensure_opencode_service_json), install audit F5.
+    chmod 600 "$cfg/service.json"
     rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
         "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
     "$WIN_PS" -NoProfile -NonInteractive -Command '
@@ -1773,8 +1800,13 @@ ensure_dotfile_links() {
             if [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
                 continue
             elif [ "${force:-0}" = "1" ]; then
-                backup_path "$dst"; rm -rf "$dst"; link "$src" "$dst"; kept=$((kept+1))
-                echo "Took over $dst with the managed link (backup in ${BACKUP_DIR})."
+                if backup_path "$dst"; then
+                    rm -rf "$dst"; link "$src" "$dst"; kept=$((kept+1))
+                    echo "Took over $dst with the managed link (backup in ${BACKUP_DIR})."
+                else
+                    kept=$((kept+1))
+                    echo "WARN: backup failed — kept $dst as-is (no takeover)."
+                fi
             elif [ ! -e "$dst" ]; then
                 link "$src" "$dst"; re=$((re+1))
                 echo "Re-linked $dst (its target moved or was removed from the repo)."
@@ -1786,17 +1818,25 @@ ensure_dotfile_links() {
             link "$src" "$dst"; added=$((added+1))
             echo "Linked $dst."
         elif [ "${force:-0}" = "1" ]; then
-            backup_path "$dst"
-            rm -rf "$dst"
-            link "$src" "$dst"; kept=$((kept+1))
-            echo "Took over $dst with the managed version (backup in ${BACKUP_DIR})."
+            if backup_path "$dst"; then
+                rm -rf "$dst"
+                link "$src" "$dst"; kept=$((kept+1))
+                echo "Took over $dst with the managed version (backup in ${BACKUP_DIR})."
+            else
+                kept=$((kept+1))
+                echo "WARN: backup failed — kept $dst as-is (no takeover)."
+            fi
         elif [ -t 0 ]; then
             read -r -p "Overwrite local $dst with the managed version? [y/N]: " ans
             if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
-                backup_path "$dst"
-                rm -rf "$dst"
-                link "$src" "$dst"; kept=$((kept+1))
-                echo "Converted $dst to the managed symlink (backup in ${BACKUP_DIR})."
+                if backup_path "$dst"; then
+                    rm -rf "$dst"
+                    link "$src" "$dst"; kept=$((kept+1))
+                    echo "Converted $dst to the managed symlink (backup in ${BACKUP_DIR})."
+                else
+                    kept=$((kept+1))
+                    echo "WARN: backup failed — kept $dst as-is (not converted)."
+                fi
             else
                 kept=$((kept+1))
                 echo "Kept local $dst — run the dotfiles profile (menu 4) to take it over."
@@ -2138,9 +2178,12 @@ clear_opencode_local_config() {
             target="$(readlink "$oc/$d")"
             [[ "$target" == "$PROJECT_DIR"/* ]] && continue
         fi
-        backup_path "$oc/$d"
-        rm -rf "$oc/$d"
-        echo "Cleared local $oc/$d (backup in ${BACKUP_DIR})."
+        if backup_path "$oc/$d"; then
+            rm -rf "$oc/$d"
+            echo "Cleared local $oc/$d (backup in ${BACKUP_DIR})."
+        else
+            echo "WARN: backup failed — kept local $oc/$d (not cleared)."
+        fi
     done
 }
 
@@ -2155,7 +2198,9 @@ configure_opencode_worker() {
     mkdir -p "$cfg"
     install -m 0644 "$src" "$cfg/machine-worker.mjs"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
-    chmod 0644 "$cfg/machines.json"
+    # machines.json holds the home link key — secret; 600 like service.json
+    # (install audit F5), not the old world-readable 644.
+    chmod 600 "$cfg/machines.json"
     if [[ "$FAMILY" == "mac" ]]; then
         install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" \
             "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
@@ -2279,7 +2324,10 @@ dotfile_config() {
         if [ -L "$_dst" ] && [ "$(readlink -f "$_dst")" = "$(readlink -f "$_src")" ]; then
             continue
         fi
-        [ -e "$_dst" ] && backup_path "$_dst"
+        if [ -e "$_dst" ] && ! backup_path "$_dst"; then
+            echo "WARN: backup failed — kept $_dst as-is (not replaced by the managed link)."
+            continue
+        fi
         rm -rf "$_dst"
         link "$_src" "$_dst"
     done < <(managed_dotfile_links)

@@ -51,25 +51,43 @@ nvimup() {
   bash "$HOME/.scripts/setup/fresh_install.sh" --nvim
 }
 
+# Converge this box to the repo: pull, re-link the managed dotfiles, install
+# only new deps, refresh the nvim mirror, and clear zinit's snippet cache.
+dotfilesup() {
+  bash "$HOME/.scripts/setup/fresh_install.sh" --update
+}
+
 # ---------- SSH hosts ----------
 # Quick connect to other fleet hosts (used by q()). The target list is
 # derived at runtime from the ssh config (~/.ssh/config plus the machine-local
 # ~/.ssh/config.local that it Includes), so the ssh config is the single
-# roster: add a Host block there and it shows up in the picker. Hostnames are
+# roster: add a Host block there and it shows up in the picker. Only blocks
+# that pin a HostName are fleet hosts — service endpoints that live in the
+# same file (github.com and friends: DNS-resolved, no HostName) stay out of
+# the picker. Hostnames are
 # emitted exactly as spelled in the config (ssh matches the first pass
-# case-sensitively); the config lists each capitalised host in both cases, so
-# the picker de-dupes case-insensitively. The current machine is filtered out
-# case-insensitively, comparing both directions plus the hostname's first
-# segment (so an "element-tunnel" alias is still hidden on the "Element-Windows"
-# host).
+# case-sensitively) and in the config's order (no sort), so the first Host
+# block — Pistachio — is first in the picker. The config lists each capitalised
+# host in both cases, so the picker de-dupes case-insensitively (first spelling
+# wins). The current machine is filtered out case-insensitively, comparing both
+# directions plus the hostname's first segment (so an "element-tunnel" alias is
+# still hidden on the "Element-Windows" host).
 function q(){
   local -a aliases targets
   local alias a self selfseg
   local -A seen
-  self="${(L)${HOST:-$(hostname)}}"
-  self="${self%%.*}"                  # "Pine.localdomain" -> "pine"
+  self="${(L)$(host_id)}"             # "Pine.localdomain" -> "pine"
   selfseg="${self%%[-.]*}"            # "element-windows" -> "element"
-  aliases=(${(f)"$(awk '/^Host /{for(i=2;i<=NF;i++) print $i}' ~/.ssh/config ~/.ssh/config.local 2>/dev/null | sort -u)"})
+  aliases=(${(f)"$(awk '
+      /^Host / {
+          if (blk != "" && pinned) print aliases
+          blk=1; pinned=0; aliases=""
+          for (i=2; i<=NF; i++) aliases = aliases (aliases ? " " : "") $i
+          next
+      }
+      /^[ \t]+HostName[ \t]/ { pinned=1 }
+      END { if (blk != "" && pinned) print aliases }
+  ' ~/.ssh/config ~/.ssh/config.local 2>/dev/null)"})
   for alias in "${aliases[@]}"; do
     [[ "$alias" == *"*"* ]] && continue  # wildcards aren't dialable
     # Skip entries ssh can't resolve (broken HostName etc.)

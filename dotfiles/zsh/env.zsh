@@ -2,7 +2,11 @@
 # Define the hostname lists for each environment class.
 # These drive which snippets/config load on a given machine.
 
-# OS-class lists (exactly one matches per host).
+# OS-class lists (exactly one matches per host). Entries are HOSTNAMES, not
+# ssh aliases: the WSL distro's hostname is Element-Windows — the same as the
+# Windows node's — so this single entry covers the distro. The roster's
+# `element` alias dials the distro (mirrored: :2222), `Element-Windows` /
+# `element-windows` dials the Windows node (:22).
 export HOSTS_WSL=( "Element-Windows" )
 export HOSTS_LINUX=( "Pistachio" "octopi" "Macadamia" "Element-Bazzite" "cashew" )
 export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
@@ -10,16 +14,27 @@ export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
 # Role lists — subsets of the OS-class lists above (a host in a role list
 # must also be in its OS-class list, e.g. server ⊂ linux, work_mac ⊂ mac).
 export HOSTS_SERVER=( "Pistachio" )
+# FR95FPVKK6 intentionally has NO block in dotfiles/ssh/config: the work
+# laptop dials in, it is never a dial target. Do not "fix" the missing entry.
 export HOSTS_WORK_MAC=( "FR95FPVKK6" )
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.
 export HOSTS_PISTACHIO=( "Pistachio" )
 
+# host_id -> the current host's short name, no search domain, so a mac's
+# "Pine.localdomain" matches the "Pine" list entry. This is the ONE place host
+# names are normalized; every comparison against the HOSTS_* lists goes through
+# it (and setup/lib.sh's in_host_list takes an already-normalized host).
+host_id() {
+    local h="${HOST:-$(hostname)}"
+    echo "${h%%.*}"
+}
+
 # current_env -> "wsl" | "linux" | "mac"
 # Explicit hostname lists win (role overrides); unlisted hosts fall back to
 # physical OS detection so this stays aligned with setup/fresh_install.sh.
 current_env() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     if [[ " ${HOSTS_WSL[@]} " == *" $h "* ]]; then
         echo "wsl"
     elif [[ " ${HOSTS_LINUX[@]} " == *" $h "* ]]; then
@@ -49,7 +64,7 @@ is_linuxlike() {
 # servers). (is_env linux has an "any Linux" fallback for unlisted hosts, so it
 # is not strict enough for per-host gating; this tests the explicit list only.)
 is_linux_desktop() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_LINUX[@]} " == *" $h "* ]] \
         && [[ " ${HOSTS_SERVER[@]} " != *" $h "* ]]
 }
@@ -60,19 +75,19 @@ is_linux_desktop() {
 # box and needs no binary, so this is safe on hosts without distrobox installed.
 is_server() {
     [ -n "${CONTAINER_ID:-}" ] && return 0
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_SERVER[@]} " == *" $h "* ]]
 }
 
 # is_work_mac — true if the current host is the work Mac
 is_work_mac() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_WORK_MAC[@]} " == *" $h "* ]]
 }
 
 # is_pistachio — true only on the pistachio hardware (pair with is_server).
 # Used for HW-specific installs/tweaks that must not leak to other servers.
 is_pistachio() {
-    local h="${HOST:-$(hostname)}"
+    local h; h="$(host_id)"
     [[ " ${HOSTS_PISTACHIO[@]} " == *" $h "* ]]
 }

@@ -1,2 +1,4 @@
 .DS_Store
 tokens.zsh
+vendor/
+.slim/

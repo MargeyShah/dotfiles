@@ -9,32 +9,37 @@
 
 Include ~/.ssh/config.local
 
-# Uniform layout: every box uses its own ~/.ssh/id_ed25519 (one key per box,
-# see dotfiles/ssh/authorized_keys for the mesh of pubkeys). q() derives its
+# Uniform layout: every box's fleet-mesh identity is ~/.ssh/id_ed25519_mesh
+# (one key per box, same filename everywhere, content differs; see
+# dotfiles/ssh/authorized_keys for the mesh of pubkeys). q() derives its
 # picker list from this file, so the roster lives here and nowhere else.
+# The git identity is a separate key per site+account
+# (id_ed25519_<site>_<account> — see the github.com block below); mesh keys
+# are never registered with GitHub. (ssh-key-migration 2026-12: the legacy
+# id_ed25519 name is gone — app_ssh renames it in place on each box.)
 
 Host Pistachio pistachio
     HostName 192.168.0.2
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
 
 Host Macadamia macadamia
     HostName 192.168.0.3
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
 
 Host cashew
     HostName 192.168.0.166
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
 
 Host Pine pine
     HostName 192.168.0.141
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
 
 # element is WSL2 in mirrored networking mode (.wslconfig networkingMode=mirrored),
@@ -48,7 +53,7 @@ Host element
     HostName 192.168.0.222
     Port 2222
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
     HostKeyAlias element
 
@@ -58,7 +63,7 @@ Host element
 Host Element-Windows element-windows
     HostName 192.168.0.222
     User margey
-    IdentityFile ~/.ssh/id_ed25519
+    IdentityFile ~/.ssh/id_ed25519_mesh
     IdentitiesOnly yes
     HostKeyAlias element-windows
 
@@ -72,6 +77,14 @@ Host Element-Windows element-windows
 # Host Element-Bazzite element-bazzite
 #     HostName 192.168.0.222
 #     User margey
-#     IdentityFile ~/.ssh/id_ed25519
+#     IdentityFile ~/.ssh/id_ed25519_mesh
 #     IdentitiesOnly yes
 #     HostKeyAlias Element-Bazzite
+
+# Git hosting — the git identity is its own key, named id_ed25519_<site>_<account>
+# (convention: fleet-crypto skill; one per box). Separate from the fleet mesh key:
+# mesh keys are never registered with GitHub. More accounts: add
+# `Host github-<account>` blocks pointing at that account's key and rewrite
+# URLs per org (`git config --global url."git@github-<account>:".insteadOf`).
+Host github.com
+    IdentityFile ~/.ssh/id_ed25519_github_margeyshah

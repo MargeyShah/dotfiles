@@ -1,0 +1,39 @@
+[Unit]
+Description=OpenCode server (LAN API + web) on port 4096
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=USER=%u
+Environment=PATH=%h/.opencode/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:%h/.local/share/zinit/polaris/bin:%h/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:%h/.local/bin
+# Supplies OPENCODE_FLAGS=machines (and, on the server, OPENCODE_SERVER_PASSWORD
+# for Traefik's prefill). Hostname/port/password for service mode come from
+# ~/.config/opencode/service.json.
+EnvironmentFile=-%h/.config/opencode/serve.env
+# Runs as the CLI's MANAGED background service: `serve --service` reads
+# ~/.config/opencode/service.json (hostname/port/password) and registers itself,
+# so the CLI, TUI and agents use this one server instead of spawning a separate
+# one on a random loopback port.
+ExecStart=%h/.opencode/bin/opencode serve --service
+Restart=on-failure
+RestartSec=3
+# Contain runaway children (agent shells, terminals). The server itself is
+# modest (~1-2G anon); the danger is a spawned process ballooning and eating
+# the host's RAM+swap until the GLOBAL oom killer fires. That happened
+# 2026-12-10: an agent test dd'd 7G of files into tmpfs /tmp (RAM-backed) and
+# curl --data-binary then buffered a 5.5G upload in its own memory (10.9G
+# anon) — host swap hit 0, the kernel killed the curl, and systemd restarted
+# the whole unit. These caps keep that blast radius inside this cgroup: soft
+# pressure at 12G (page cache is reclaimed first), a hard in-unit OOM at 16G
+# (kills the largest child — opencode raises oom_score_adj=200 on its tree, so
+# children are targeted before the server), and a 4G swap ceiling so a leak
+# cannot drain host swap (peak was ~1.1G).
+MemoryHigh=12G
+MemoryMax=16G
+MemorySwapMax=4G
+
+[Install]
+WantedBy=default.target

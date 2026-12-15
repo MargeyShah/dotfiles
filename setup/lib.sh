@@ -36,6 +36,14 @@ PISTACHIO_HOST="pistachio"
 PISTACHIO_IP="192.168.0.2"
 PISTACHIO_USER="margey"
 
+# Git identity of OUR fleet boxes. Used ONLY when is_known_host — an unknown
+# machine never gets these assumed (ssh_git_identity prompts for the commit
+# email there instead). The GitHub NO-REPLY address (id+login form): the real
+# address must not leak into public commit history, and GitHub still
+# attributes + verifies noreply to the account (with the signing key
+# registered), so commits show Verified either way.
+FLEET_GIT_EMAIL="101950039+MargeyShah@users.noreply.github.com"
+
 # Fleet convention for a fleet WSL box's inbound SSH, per networking mode — see
 # wsl_inbound_ssh() and the "Port" entries in dotfiles/ssh/config:
 #   * mirrored: the distro's sshd listens on WSL_SSH_MIRRORED_PORT, and the
@@ -45,6 +53,45 @@ PISTACHIO_USER="margey"
 #     IP:22); the Windows host's sshd also keeps :22.
 WSL_SSH_MIRRORED_PORT=2222
 WSL_SSH_PROXY_PORT=2225
+
+# OpenCode background service + machines mesh (app_opencode_service). The
+# server's Basic password is derived from the docker repo secret
+# ~/docker/secrets/oc_basic_auth (= base64("opencode:<password>")) so it never
+# rotates and always matches Traefik's prefilled Authorization header.
+OPENCODE_PORT=4096
+# The Windows node and the WSL distro share the mirrored LAN IP (AGENTS.md "WSL
+# fleet boxes"), so they cannot share a port; the Windows node uses this one.
+OPENCODE_WIN_PORT=4097
+OPENCODE_MACHINES_FLAG=machines
+OPENCODE_SECRET_NAME=oc_basic_auth
+# Machines home: the link URL a peer worker dials + the home's Ed25519 public key
+# (from any ocjoin_). LAN URL; peers dial it directly.
+OPENCODE_HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link
+OPENCODE_HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA
+# CORS origins the OpenCode app is served from: the Traefik domain, the fleet's
+# LAN servers, and loopback. Every host allows all of them (exact origins only —
+# the server does not expand wildcards) so the app can connect to any server as
+# a "server" (Settings > Servers) whichever host it was loaded from.
+OPENCODE_CORS_ORIGINS=(
+    "https://oc.margeyshah.com"
+    "http://192.168.0.2:4096"
+    "http://192.168.0.166:4096"
+    "http://192.168.0.222:4096"
+    "http://192.168.0.222:4097"
+    "http://192.168.0.141:4096"
+    "http://localhost:4096"
+    "http://127.0.0.1:4096"
+)
+
+# Windows PowerShell for WSL interop. Normally on PATH in a WSL terminal, but an
+# ssh session (sshd's minimal env) does not inherit the Windows PATH — so never
+# depend on it being on PATH. Fall back to the well-known location; if neither
+# resolves, WIN_PS stays empty and the WSL helpers no-op via the guard.
+WIN_PS="$(command -v powershell.exe 2>/dev/null || true)"
+if [ -z "$WIN_PS" ] \
+        && [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ]; then
+    WIN_PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+fi
 
 # Bazzite: the Ubuntu Distrobox that holds the apt CLI toolchain.
 CONTAINER_NAME="bazzite-ubuntu"
@@ -128,7 +175,8 @@ load_host_lists() {
     __HOST_LISTS_LOADED=yes
 }
 
-# in_host_list <host> <entry...> — case-insensitive membership test.
+# in_host_list <host> <entry...> — case-insensitive membership test. The caller
+# passes an already-normalized host (see host_id in dotfiles/zsh/env.zsh).
 in_host_list() {
     local h="$1"; shift
     local entry
@@ -143,7 +191,7 @@ in_host_list() {
 # True if this host appears in any OS-class list (i.e. one of our machines).
 is_known_host() {
     load_host_lists || return 1
-    in_host_list "${HOST:-$(hostname)}" \
+    in_host_list "$(host_id)" \
         "${HOSTS_WSL[@]}" "${HOSTS_LINUX[@]}" "${HOSTS_MAC[@]}"
 }
 
@@ -162,10 +210,20 @@ step() {
 backup_path() {
     local p="$1"
     if [ -e "$p" ]; then
-        mkdir -p "$BACKUP_DIR"
+        # A failed backup is LOUD and non-zero (install audit F3): the original
+        # is still on disk, so callers that remove it right after must refuse
+        # the rm when the copy failed. Bare calls (dotfile_config) trip the ERR
+        # trap instead — the install aborts before the remove step runs.
+        mkdir -p "$BACKUP_DIR" || {
+            echo "WARN: backup_path: cannot create $BACKUP_DIR" >&2
+            return 1
+        }
         # Plain `cp` (built-in on every OS) so backups work before coreutils is
         # installed on a fresh mac.
-        cp -R "$p" "$BACKUP_DIR/" 2>/dev/null || true
+        cp -R "$p" "$BACKUP_DIR/" || {
+            echo "WARN: backup_path: copying $p into $BACKUP_DIR failed" >&2
+            return 1
+        }
     fi
 }
 
@@ -638,7 +696,9 @@ app_element() {
             sudo apt update
             sudo apt install element-desktop -y
             ;;
-        mac) : ;; # TODO: brew install --cask element
+        # Honest no-op (install audit F8b): the brew cask name is unverified
+        # here, so say so instead of silently installing nothing.
+        mac) echo "skip element-desktop on mac (Linux-only install path for now)" ;;
     esac
 }
 
@@ -660,7 +720,9 @@ EOF
             sudo apt update
             sudo apt install -y code
             ;;
-        mac) : ;; # TODO: brew install --cask visual-studio-code
+        # Honest no-op (install audit F8b): the brew cask name is unverified
+        # here, so say so instead of silently installing nothing.
+        mac) echo "skip vscode on mac (Linux-only install path for now)" ;;
     esac
 }
 
@@ -786,6 +848,14 @@ app_opencode() {
     curl -fsSL https://opencode.ai/install | bash
 }
 
+# Bun runtime. The machines worker runs on bun on linux/mac (Windows uses the
+# system node >= 22).
+app_bun() {
+    step "bun"
+    pkg_exists bun && return
+    curl -fsSL https://bun.sh/install | bash
+}
+
 app_aws() {
     step "awscli"
     pkg_exists aws && return
@@ -802,8 +872,15 @@ app_aws() {
 app_speedtest() {
     step "speedtest"
     pkg_exists speedtest && return
-    curl -s https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz | tar xz
-    sudo mv speedtest /usr/local/bin/
+    case "$FAMILY" in
+        # The tarball below is linux-x86_64 only; on mac use the brew formula
+        # (same binary name: speedtest). Install audit F8a.
+        mac) brew install speedtest-cli ;;
+        *)
+            curl -s https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz | tar xz
+            sudo mv speedtest /usr/local/bin/
+            ;;
+    esac
 }
 
 app_sdkman() {
@@ -842,17 +919,99 @@ app_system_host_config() {
     sudo mount -a 2>/dev/null || true
 }
 
+# Fleet opencode background service + machines mesh (see sync_opencode_service).
+app_opencode_service() {
+    step "opencode service"
+    sync_opencode_service
+}
+
+# Register a pubkey with GitHub — auth + signing, idempotent (skips whatever
+# GitHub already has). Match on key type + blob only: `gh ssh-key list` shows
+# no comment (the comment is the key's title), so the full .pub line never
+# hits. Needs gh + scopes (admin:public_key / admin:ssh_signing_key); gh is
+# never auto-authenticated. Args: <pubkey-file> <title>
+gh_register_key() {
+    local pub="$1" title="$2" gh_list gh_matches
+    # Guard: a missing pubkey would make the match below grep for the EMPTY
+    # string — which matches every line of the key list and would silently
+    # skip registration while reporting success.
+    if [ ! -f "$pub" ]; then
+        echo "WARN: no pubkey at $pub — cannot register '$title'."
+        return 0
+    fi
+    gh_list="$(gh ssh-key list 2>/dev/null || true)"
+    gh_matches="$(grep -F "$(awk '{print $1, $2}' "$pub")" <<< "$gh_list" || true)"
+    if ! grep -q authentication <<< "$gh_matches"; then
+        ( cd "$HOME" && gh ssh-key add "$pub" --title "$title" ) 2>/dev/null \
+            && echo "GitHub: '$title' registered (auth)." \
+            || echo "NOTE: auth registration failed for '$title' — 'gh auth refresh -h github.com -s admin:public_key' and re-run, or add it in GitHub settings."
+    fi
+    if ! grep -q signing <<< "$gh_matches"; then
+        ( cd "$HOME" && gh ssh-key add "$pub" --type signing --title "$title (signing)" ) 2>/dev/null \
+            && echo "GitHub: '$title' registered (signing)." \
+            || echo "NOTE: signing registration failed for '$title' — 'gh auth refresh -h github.com -s admin:ssh_signing_key' and re-run, or add it as a signing key in GitHub settings."
+    fi
+}
+
+# Fleet mesh identity naming: id_ed25519_mesh everywhere (one key per box,
+# content differs). The legacy generic id_ed25519 is renamed IN PLACE — key
+# material is preserved, so the mesh pubkey (and every box's trust in it)
+# never changes. Returns 0 when a rename happened, 1 otherwise — callers
+# capture it with `&&` or `|| true` (a bare call would trip set -e).
+# Args: <ssh-dir>
+ssh_migrate_mesh_key() {
+    local dir="$1"
+    if [ ! -f "$dir/id_ed25519_mesh" ] && [ -f "$dir/id_ed25519" ]; then
+        mv "$dir/id_ed25519" "$dir/id_ed25519_mesh"
+        mv "$dir/id_ed25519.pub" "$dir/id_ed25519_mesh.pub" 2>/dev/null || true
+        echo "Renamed $dir/id_ed25519 -> id_ed25519_mesh (fleet mesh standard; key material unchanged)."
+        return 0
+    fi
+    return 1
+}
+
+# Point global commit signing at <pubkey>: gpg.format ssh, the commit email
+# (arg 2 — OPTIONAL: only our fleet boxes have a known one, FLEET_GIT_EMAIL;
+# empty leaves the existing user.email untouched, so an unknown machine's
+# identity is never assumed), the key, gpgsign — plus local signature
+# verification via ssh_allowed_signers. The Windows host's config is edited
+# separately (wsl_outbound_ssh: --file against the Windows gitconfig + its
+# own allowed_signers path — a different target, same convention).
+ssh_configure_signing() {
+    local pub="$1" email="${2:-}"
+    local gc=(git -C "$HOME")
+    "${gc[@]}" config --global gpg.format ssh
+    [ -z "$email" ] || "${gc[@]}" config --global user.email "$email"
+    "${gc[@]}" config --global user.signingkey "$pub"
+    "${gc[@]}" config --global commit.gpgsign true
+    ssh_allowed_signers "$pub"
+}
+
 # Write ~/.ssh/allowed_signers and point git at it so SSH signatures verify
 # locally. Without it, `git log --show-signature`/`git verify-commit` fail with
-# "gpg.ssh.allowedSignersFile needs to be configured". Idempotent.
+# "gpg.ssh.allowedSignersFile needs to be configured". Idempotent. Arg 2
+# (optional): the commit email the entry must match — defaults to the global
+# user.email; extra accounts pass their own (a GitHub no-reply address, never
+# a real one) because the global identity is a different account.
 ssh_allowed_signers() {
-    local pubkey="$1" af="$HOME/.ssh/allowed_signers" em kt kb
+    local pubkey="$1" email="${2:-}" af="$HOME/.ssh/allowed_signers" em kt kb
     [ -f "$pubkey" ] || return 0
-    em="$(git -C "$HOME" config --global --get user.email 2>/dev/null || true)"
+    if [ -n "$email" ]; then
+        em="$email"
+    else
+        em="$(git -C "$HOME" config --global --get user.email 2>/dev/null || true)"
+    fi
     [ -n "$em" ] || return 0
     read -r kt kb _ < "$pubkey"
-    grep -qF "$kb" "$af" 2>/dev/null \
-        || printf '%s %s %s %s\n' "$em" "$kt" "$kb" "$(basename "$pubkey")" >> "$af"
+    if grep -qF "$kb" "$af" 2>/dev/null; then
+        # Blob already listed — but its email may have drifted (the real ->
+        # no-reply switch); repoint the line so local verification keeps
+        # matching the new committer email instead of appending a duplicate.
+        awk -v blob="$kb" -v em="$em" 'BEGIN{OFS=" "} {if ($3==blob) $1=em; print}' \
+            "$af" > "$af.tmp" && mv "$af.tmp" "$af"
+    else
+        printf '%s %s %s %s\n' "$em" "$kt" "$kb" "$(basename "$pubkey")" >> "$af"
+    fi
     chmod 644 "$af" 2>/dev/null || true
     git -C "$HOME" config --global gpg.ssh.allowedSignersFile "$af"
 }
@@ -901,7 +1060,7 @@ sync_authorized_keys() {
 # nothing is changed and no prompt is raised.
 wsl_inbound_ssh() {
     [[ "$OS" == "wsl" ]] || return 0
-    command -v powershell.exe >/dev/null 2>&1 || return 0
+    [ -n "$WIN_PS" ] || return 0
     if ! is_known_host; then
         echo "Skipping WSL inbound SSH (host ${HOST:-$(hostname)} is not in env.zsh host lists)"
         return 0
@@ -921,7 +1080,7 @@ wsl_inbound_ssh() {
     win_alias="$(printf '%s' "${HOST:-$(hostname)}" | tr '[:upper:]' '[:lower:]' | cut -d. -f1)"
     win_pat="$(printf '%s' "${HOST:-$(hostname)}" | cut -d. -f1)"
     if [ "$win_pat" != "$win_alias" ]; then win_pat="$win_pat $win_alias"; fi
-    lan_ip="$(powershell.exe -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
+    lan_ip="$("$WIN_PS" -NoProfile -Command 'Get-NetIPAddress -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress' 2>/dev/null | grep -E '^192\.168\.' | head -1 | tr -d '\r\n')"
 
     # Mirrored mode: the distro's primary IP is the Windows host's own LAN IP, so it
     # is directly on the LAN. (In NAT mode the distro's IP is a private WSL-NAT
@@ -942,15 +1101,15 @@ wsl_inbound_ssh() {
     fi
 
     # Current Windows-side state (all readable without elevation).
-    pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
-    fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
-    sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+    pp_target="$("$WIN_PS" -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
+    fw="$("$WIN_PS" -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
+    sshd_ok="$("$WIN_PS" -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
     # The stock Windows sshd_config redirects key lookup for local administrators
     # to C:\ProgramData\ssh\administrators_authorized_keys, which silently swallows
     # every publickey login by an admin user (password prompt instead). We remove
     # that Match block so the user's ~/.ssh/authorized_keys (the fleet-mesh sync
     # target) is consulted like on every other box.
-    matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
+    matchblk="$("$WIN_PS" -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
 
     local need_change="no"
     if [ "$mode" = "mirrored" ] && { [ -n "$pp_target" ] || [ "$fw" = "True" ] || [ "$sshd_ok" != "True" ] || [ "$matchblk" = "True" ]; }; then
@@ -960,7 +1119,7 @@ wsl_inbound_ssh() {
     fi
 
     if [ "$need_change" = "yes" ]; then
-        win_home="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+        win_home="$("$WIN_PS" -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
         win_dir="$(printf '%s' "$win_home" | sed 's|\\|/|g; s|^C:/|/mnt/c/|')"
         if [ -z "$win_dir" ] || [ ! -d "$win_dir" ]; then
             echo "WARN: could not resolve the Windows user profile; skipping WSL inbound SSH rules"
@@ -998,7 +1157,7 @@ wsl_inbound_ssh() {
         } > "$ps1"
         rm -f "$result" 2>/dev/null || true
         echo "A UAC prompt will appear on the Windows host (WSL inbound SSH: $mode)..."
-        powershell.exe -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${win_home//\\//}/wsl-inbound-ssh.ps1'" 2>/dev/null || true
+        "$WIN_PS" -NoProfile -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${win_home//\\//}/wsl-inbound-ssh.ps1'" 2>/dev/null || true
         for i in $(seq 1 30); do
             [ -s "$result" ] && break
             sleep 3
@@ -1006,10 +1165,10 @@ wsl_inbound_ssh() {
         rm -f "$ps1" 2>/dev/null || true
 
         # Re-check the resulting state and report (or print the manual fallback).
-        pp_target="$(powershell.exe -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
-        fw="$(powershell.exe -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
-        sshd_ok="$(powershell.exe -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
-        matchblk="$(powershell.exe -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
+        pp_target="$("$WIN_PS" -NoProfile -Command 'netsh interface portproxy show all' 2>/dev/null | tr -d '\r' | awk -v p="$port" '$2==p {print $3 ":" $4}' || true)"
+        fw="$("$WIN_PS" -NoProfile -Command "(Get-NetFirewallRule -DisplayName 'WSL ssh inbound $alias' -ErrorAction SilentlyContinue).Enabled" 2>/dev/null | tr -d '\r\n' || true)"
+        sshd_ok="$("$WIN_PS" -NoProfile -Command "\$svc = Get-Service sshd -ErrorAction SilentlyContinue; if (\$svc -and \$svc.Status -eq 'Running' -and \$svc.StartType -eq 'Automatic') { 'True' } else { 'False' }" 2>/dev/null | tr -d '\r\n' || true)"
+        matchblk="$("$WIN_PS" -NoProfile -Command "(Select-String -Path \$env:ProgramData\ssh\sshd_config -Pattern 'Match Group administrators' -SimpleMatch -Quiet)" 2>/dev/null | tr -d '\r\n' || true)"
         if [ "$mode" = "mirrored" ] && [ -z "$pp_target" ] && [ "$fw" != "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
             echo "WSL inbound SSH: mirrored mode; $alias is dialable at $nat_ip:$mport, the Windows host ($win_alias) at $lan_ip:22 (stale Windows rules removed)."
         elif [ "$mode" = "nat" ] && [ "$pp_target" = "$nat_ip:22" ] && [ "$fw" = "True" ] && [ "$sshd_ok" = "True" ] && [ "$matchblk" != "True" ]; then
@@ -1135,7 +1294,7 @@ _ensure_ssh_host_entry() {
             print "    HostName " hostname
             if (port != "") print "    Port " port
             print "    User " user
-            print "    IdentityFile ~/.ssh/id_ed25519"
+            print "    IdentityFile ~/.ssh/id_ed25519_mesh"
             print "    IdentitiesOnly yes"
             print "    HostKeyAlias " alias
         }
@@ -1182,7 +1341,7 @@ _ensure_ssh_host_entry() {
 # /mnt/c/Users/<name>); empty if it cannot be resolved.
 wsl_win_dir() {
     local h
-    h="$(powershell.exe -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
+    h="$("$WIN_PS" -NoProfile -Command '$HOME' 2>/dev/null | tr -d '\r\n')"
     [ -n "$h" ] || return 0
     printf '%s\n' "$h" | sed 's|\\|/|g; s|^C:/|/mnt/c/|'
 }
@@ -1199,48 +1358,47 @@ wsl_win_dir() {
 # changes and prints nothing.
 wsl_outbound_ssh() {
     [[ "$OS" == "wsl" ]] || return 0
-    command -v powershell.exe >/dev/null 2>&1 || return 0
+    [ -n "$WIN_PS" ] || return 0
 
-    local win_dir win_ssh key mesh cfg cfg_local gh_src gh_dst added changed
+    local win_dir win_ssh mesh_key git_key mesh cfg cfg_local gh_src gh_dst added changed
     win_dir="$(wsl_win_dir)"
     [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
     win_ssh="$win_dir/.ssh"
     mkdir -p "$win_ssh"
 
-    # Own identity for the Windows host (generated here; ssh-keygen is the only
-    # tooling the install guarantees on a WSL box).
-    key="$win_ssh/id_ed25519"
-    if [ ! -f "$key" ]; then
-        ssh-keygen -t ed25519 -N "" -C "margey@$(hostname)" -f "$key" >/dev/null
-        echo "Created an ssh identity for the Windows host: $key"
+    # Own identity for the Windows host: fleet mesh standard name (generated
+    # here; ssh-keygen is the only tooling the install guarantees on a WSL
+    # box). The legacy generic id_ed25519 is renamed IN PLACE — key material
+    # is preserved, so the mesh entry never changes.
+    ssh_migrate_mesh_key "$win_ssh" || true
+    mesh_key="$win_ssh/id_ed25519_mesh"
+    if [ ! -f "$mesh_key" ]; then
+        ssh-keygen -t ed25519 -N "" -C "$USER@$(hostname)" -f "$mesh_key" >/dev/null
+        echo "Created an ssh identity for the Windows host: $mesh_key"
     fi
 
     # Register its pubkey in the fleet mesh (staged, like a roster entry).
     mesh="$PROJECT_DIR/dotfiles/ssh/authorized_keys"
-    if [ -f "$mesh" ] && ! line_present "$(<"$key.pub")" < "$mesh"; then
-        printf '%s\n' "$(<"$key.pub")" >> "$mesh"
+    if [ -f "$mesh" ] && ! line_present "$(<"$mesh_key.pub")" < "$mesh"; then
+        printf '%s\n' "$(<"$mesh_key.pub")" >> "$mesh"
         echo "Staged the Windows host key in dotfiles/ssh/authorized_keys — commit + push so the fleet accepts it."
     fi
 
-    # Register the key with GitHub (auth + signing) like every other fleet box
-    # — the Windows host is a node in its own right. Our machines only;
-    # idempotent (skips whatever GitHub already has).
-    if is_known_host && pkg_exists gh; then
-        local gh_title gh_list gh_matches
-        gh_title="margey@$(hostname) (windows host)"
-        # Match on key type + blob only: `gh ssh-key list` shows no comment
-        # (the comment is the key's title), so the full .pub line never hits.
-        gh_list="$(gh ssh-key list 2>/dev/null || true)"
-        gh_matches="$(grep -F "$(awk '{print $1, $2}' "$key.pub")" <<< "$gh_list" || true)"
-        if ! grep -q authentication <<< "$gh_matches"; then
-            gh ssh-key add "$key.pub" --title "$gh_title" 2>/dev/null \
-                && echo "GitHub: Windows host ssh key registered." \
-                || echo "NOTE: could not register the Windows host key with GitHub — check 'gh auth status' and re-run."
+    # GitHub holds GIT keys only (mesh keys are never registered). The Windows
+    # host's git identity: id_ed25519_github_margeyshah — generated here like
+    # everything else Windows-side. The Windows host is a node in its own
+    # right; register auth + signing like every other fleet box. OUR machines
+    # only — on an unknown host the account and email are not ours to assume
+    # (ssh_git_identity, via --profile sshkeys, asks there); idempotent
+    # (skips whatever GitHub already has).
+    if is_known_host; then
+        git_key="$win_ssh/id_ed25519_github_margeyshah"
+        if [ ! -f "$git_key" ]; then
+            ssh-keygen -t ed25519 -N "" -C "github:margeyshah@$(hostname)" -f "$git_key" >/dev/null
+            echo "Created the Windows host git identity: $git_key"
         fi
-        if ! grep -q signing <<< "$gh_matches"; then
-            gh ssh-key add "$key.pub" --type signing --title "$gh_title (signing)" 2>/dev/null \
-                && echo "GitHub: Windows host signing key registered." \
-                || echo "NOTE: could not register the Windows host signing key — 'gh auth refresh -h github.com -s admin:ssh_signing_key' and re-run."
+        if pkg_exists gh; then
+            gh_register_key "$git_key.pub" "$USER@$(hostname) (windows host, git github_margeyshah)"
         fi
     fi
 
@@ -1281,8 +1439,153 @@ wsl_outbound_ssh() {
             changed=1
         fi
     fi
-    [ -z "$changed" ] || echo "Synced the roster config + known_hosts + fleet mesh to $win_ssh."
+
+    # Windows git identity + SSH commit signing — same convention app_ssh()
+    # applies on the distro: the GIT identity signs (id_ed25519_github_*), so
+    # commits made from PowerShell are signed by the Windows host's own git
+    # key (registered with GitHub for signing too). Written with the distro's
+    # git via --file, so the Windows global config is edited directly and the
+    # distro's own config is never touched. user.name is never set (app_ssh()
+    # leaves it alone; neither may this). OUR fleet boxes only: an unknown
+    # host has no git key to point at (gpgsign against a missing key would
+    # break every commit) and no known commit email.
+    if is_known_host; then
+        local win_user win_gitconfig win_sign kt kb
+        win_user="$(basename "$win_dir")"
+        win_gitconfig="$win_dir/.gitconfig"
+        win_sign="C:/Users/$win_user/.ssh/id_ed25519_github_margeyshah.pub"
+        [ "$(git config --file "$win_gitconfig" --get user.signingkey 2>/dev/null)" = "$win_sign" ] || changed=1
+        git config --file "$win_gitconfig" user.email "$FLEET_GIT_EMAIL"
+        git config --file "$win_gitconfig" gpg.format ssh
+        git config --file "$win_gitconfig" user.signingkey "$win_sign"
+        git config --file "$win_gitconfig" commit.gpgsign true
+        git config --file "$win_gitconfig" gpg.ssh.allowedSignersFile \
+            "C:/Users/$win_user/.ssh/allowed_signers"
+        if [ -f "$git_key.pub" ]; then
+            read -r kt kb _ < "$git_key.pub"
+            grep -qF "$kb" "$win_ssh/allowed_signers" 2>/dev/null \
+                || printf '%s %s %s %s\n' "$FLEET_GIT_EMAIL" "$kt" "$kb" "$(basename "$git_key.pub")" \
+                    >> "$win_ssh/allowed_signers"
+        fi
+    fi
+
+    [ -z "$changed" ] || echo "Synced the roster config + known_hosts + fleet mesh + git signing to $win_ssh."
     return 0
+}
+
+# Ensure `[experimental] hostAddressLoopback=true` in the Windows host's
+# .wslconfig (mirrored networking): without it the Windows host cannot reach the
+# distro's listeners (its `opencode serve`, sshd) at the shared LAN IP — the
+# "hairpin". Written idempotently; applying it needs a `wsl --shutdown`, which
+# the installer does NOT do mid-run, so it only prints a reminder.
+wsl_ensure_host_loopback() {
+    local win_dir="$1" wslcfg
+    wslcfg="$win_dir/.wslconfig"
+    if [ -f "$wslcfg" ] && grep -qiE '^[[:space:]]*hostAddressLoopback[[:space:]]*=' "$wslcfg"; then
+        return 0
+    fi
+    if [ -f "$wslcfg" ] && grep -qiE '^\[experimental\]' "$wslcfg"; then
+        awk 'BEGIN{done=0} {print} tolower($0) ~ /^\[experimental\]/ && !done {print "hostAddressLoopback=true"; done=1}' \
+            "$wslcfg" > "$wslcfg.tmp" && mv "$wslcfg.tmp" "$wslcfg"
+    else
+        printf '\n[experimental]\nhostAddressLoopback=true\n' >> "$wslcfg"
+    fi
+    echo "Set hostAddressLoopback=true in .wslconfig — run 'wsl --shutdown' (then reopen the distro) so the Windows host can reach the distro's opencode server."
+}
+
+# Provision the Windows host as its own opencode node: copy the shared config
+# (the CLI and the desktop client both read %USERPROFILE%\.config\opencode), keep
+# the CLI current via npm (the existing install), and drop a restart-loop
+# launcher in the per-user Startup folder so it starts at logon — no admin
+# needed, and it shows in Task Manager > Startup apps. WSL-only, local-only,
+# idempotent.
+wsl_outbound_opencode() {
+    [[ "$OS" == "wsl" ]] || return 0
+    [ -n "$WIN_PS" ] || return 0
+
+    local win_dir cfg_src startup
+    win_dir="$(wsl_win_dir)"
+    [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
+    wsl_ensure_host_loopback "$win_dir"
+    cfg_src="$PROJECT_DIR/dotfiles/.config/opencode/opencode.json"
+    [ -f "$cfg_src" ] || return 0
+
+    # Shared config (both the CLI and the desktop client read it).
+    mkdir -p "$win_dir/.config/opencode"
+    cp -f "$cfg_src" "$win_dir/.config/opencode/opencode.json"
+
+    # Keep the CLI current via npm (how the Windows host already installs it).
+    "$WIN_PS" -NoProfile -NonInteractive -Command \
+        'if (Get-Command npm -ErrorAction SilentlyContinue) { & npm install -g "@opencode/cli@latest" 2>$null | Out-Null }' \
+        2>/dev/null || true
+
+    # Hidden start-at-logon launchers. Windows cannot run a bare .vbs from the
+    # Startup folder, so the loop scripts live in %USERPROFILE%\.config\opencode
+    # and Startup holds a .lnk per script whose TARGET is the .vbs (as
+    # start_basalt.vbs does): Task Manager > Startup apps then shows the .vbs
+    # name, not wscript.exe. The desktop app no longer runs a background server,
+    # so the node runs its own `opencode serve --service` (reading service.json;
+    # it binds 0.0.0.0 on OPENCODE_WIN_PORT and shares the mirrored LAN IP with
+    # the WSL distro, so they cannot share a port).
+    cfg="$win_dir/.config/opencode"
+    startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+    mkdir -p "$cfg" "$startup"
+    {
+        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
+        printf 'exe = sh.ExpandEnvironmentStrings("%%APPDATA%%") & "\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\r\n'
+        printf 'q = Chr(34)\r\n'
+        printf 'Do\r\n'
+        printf '  sh.Run q & exe & q & " serve --service", 0, True\r\n'
+        printf '  WScript.Sleep 5000\r\n'
+        printf 'Loop\r\n'
+    } > "$cfg/OpenCodeServer.vbs"
+    {
+        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
+        printf 'exe = sh.ExpandEnvironmentStrings("%%ProgramFiles%%") & "\\nodejs\\node.exe"\r\n'
+        printf 'd = sh.ExpandEnvironmentStrings("%%USERPROFILE%%") & "\\.config\\opencode\\machine-worker.mjs"\r\n'
+        printf 'q = Chr(34)\r\n'
+        printf 'Do\r\n'
+        printf '  sh.Run q & exe & q & " " & q & d & q, 0, True\r\n'
+        printf '  WScript.Sleep 5000\r\n'
+        printf 'Loop\r\n'
+    } > "$cfg/OpenCodeWorker.vbs"
+    cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
+    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    # machines.json holds the home link key — secret; match the Linux 600
+    # convention (install audit F5).
+    chmod 600 "$cfg/machines.json"
+    # The Windows node's own managed server config (`serve --service`): bind
+    # 0.0.0.0 on OPENCODE_WIN_PORT so it can be added as a server in the app;
+    # keep its existing password (never rotate) or generate one on first write.
+    local wspw="" cors_json="" o
+    [ -f "$cfg/service.json" ] && wspw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg/service.json" | head -1)"
+    [ -n "$wspw" ] || wspw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_WIN_PORT" "$wspw" "$cors_json" > "$cfg/service.json"
+    # service.json holds the server password — secret; 600 like the Linux twin
+    # (ensure_opencode_service_json), install audit F5.
+    chmod 600 "$cfg/service.json"
+    rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
+        "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
+    "$WIN_PS" -NoProfile -NonInteractive -Command '
+$sh = New-Object -ComObject WScript.Shell
+$startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+$defs = @{ "OpenCode Server.lnk" = "OpenCodeServer.vbs"; "OpenCode Worker.lnk" = "OpenCodeWorker.vbs" }
+foreach ($name in $defs.Keys) {
+  $lnk = $sh.CreateShortcut((Join-Path $startup $name))
+  $lnk.TargetPath = Join-Path $env:USERPROFILE (".config\opencode\" + $defs[$name])
+  $lnk.WindowStyle = 7
+  $lnk.Save()
+}
+' 2>/dev/null || echo "WARN: could not create Windows Startup shortcuts"
+
+    # Stay up while on AC.
+    "$WIN_PS" -NoProfile -NonInteractive -Command 'powercfg /change standby-timeout-ac 0 2>$null' 2>/dev/null || true
+
+    # Clean up the earlier admin-only scheduled task if present.
+    "$WIN_PS" -NoProfile -NonInteractive -Command \
+        'Get-ScheduledTask -TaskName "opencode-serve","OpenCode Serve" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue' \
+        2>/dev/null || true
 }
 
 # SSH identity + git commit signing. Key generation and git signing run
@@ -1310,103 +1613,44 @@ app_ssh() {
     fmt="$("${gc[@]}" config --global --get gpg.format 2>/dev/null || true)"
     sign_key="$("${gc[@]}" config --global --get user.signingkey 2>/dev/null || true)"
 
-    # Reuse ANY existing SSH identity — never silently generate a second key.
-    # Prefer the conventional names, then any other key with a .pub alongside it.
-    local key="" k generated="no"
-    for k in id_ed25519 id_rsa id_ecdsa; do
-        [ -f "$HOME/.ssh/$k" ] && { key="$HOME/.ssh/$k"; break; }
-    done
-    if [ -z "$key" ]; then
-        for k in "$HOME"/.ssh/id_*; do
-            case "$k" in *.pub) continue ;; esac
-            [ -f "$k" ] && { key="$k"; break; }
-        done
-    fi
-    if [ -z "$key" ]; then
-        for k in "$HOME"/.ssh/*.pub; do
-            [ -f "${k%.pub}" ] && { key="${k%.pub}"; break; }
-        done
-    fi
-
-    # Respect an existing GPG setup — never replace GPG with SSH signing.
-    if [ "$fmt" = "openpgp" ]; then
-        echo "GPG commit signing already configured; leaving it alone."
-        return 0
-    fi
-
-    # SSH signing: if one is already configured, keep using that key (not the
-    # heuristic below, which would otherwise pick a different key and silently
-    # change the signing identity). We still re-verify the GitHub registration
-    # below so commits are never silently left unverified.
-    if [ -n "$sign_key" ] && [ -f "${sign_key%.pub}" ]; then
-        key="${sign_key%.pub}"
-    fi
-
     mkdir -p "$HOME/.ssh"
     chmod 700 "$HOME/.ssh"
 
-    # Generate an ed25519 identity only when no SSH key exists at all.
-    if [ -z "$key" ]; then
-        if ! pkg_exists ssh-keygen; then
-            case "$FAMILY" in
-                ubuntu|bazzite) sudo apt install -y openssh-client ;;
+    # --- Fleet mesh identity: ~/.ssh/id_ed25519_mesh ------------------------
+    # Uniform filename on every box (one key per box, content differs). The
+    # legacy rename is handled by ssh_migrate_mesh_key (key material
+    # preserved). Mesh keys are never registered with GitHub.
+    local mesh_renamed="no"
+    ssh_migrate_mesh_key "$HOME/.ssh" && mesh_renamed="yes"
+    local mesh_key="$HOME/.ssh/id_ed25519_mesh" k legacy="" generated="no"
+    if [ ! -f "$mesh_key" ]; then
+        # Reuse any other existing identity rather than silently generating
+        # a second key. Site/account git keys (id_ed25519_<site>_<account>)
+        # are NOT mesh identities and are skipped.
+        for k in "$HOME"/.ssh/id_*; do
+            case "$k" in
+                *.pub) continue ;;
+                *id_ed25519_*) continue ;;
             esac
-        fi
-        key="$HOME/.ssh/id_ed25519"
-        ssh-keygen -t ed25519 -N "" -C "margey@$(hostname)" -f "$key"
-        generated="yes"
-    fi
-    chmod 600 "$key" 2>/dev/null || true
-    chmod 644 "$key.pub" 2>/dev/null || true
-
-    # Push a NEWLY generated key to pistachio (and its auth key to GitHub), but
-    # only on our own (listed) machines — a random host must never push its key
-    # anywhere. The hostname lists live in dotfiles/zsh/env.zsh; gh never
-    # auto-authenticates. This is one-time (a key is generated only once).
-    if [ "$generated" = "yes" ]; then
-        if is_known_host; then
-            trap - ERR
-            grep -qF "$PISTACHIO_IP" "$HOME/.ssh/known_hosts" 2>/dev/null \
-                || ssh-keyscan -H "$PISTACHIO_IP" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
-            if ! ssh -o BatchMode=yes -o ConnectTimeout=5 \
-                    "${PISTACHIO_USER}@${PISTACHIO_IP}" true >/dev/null 2>&1; then
-                echo "Copying SSH key to ${PISTACHIO_HOST} (${PISTACHIO_USER}@${PISTACHIO_IP}); may prompt for a password..."
-                ssh-copy-id -i "$key.pub" "${PISTACHIO_USER}@${PISTACHIO_IP}" \
-                    || echo "WARN: could not copy key to ${PISTACHIO_HOST}"
-            fi
-            if pkg_exists gh; then
-                local title="margey@$(hostname) ($(basename "$key"))"
-                # Authentication key (clone/push over SSH).
-                ( cd "$HOME" && gh ssh-key add "$key.pub" --title "$title" ) 2>/dev/null \
-                    || echo "NOTE: SSH key already on GitHub, or run 'gh auth login' then re-run to add it."
-            fi
-            trap 'on_fail' ERR
+            # A usable identity needs its .pub alongside (mesh staging reads
+            # it); a private key without one is not reusable.
+            [ -f "$k" ] && [ -f "$k.pub" ] && { legacy="$k"; break; }
+        done
+        if [ -n "$legacy" ]; then
+            echo "NOTE: using $legacy as the mesh identity — the roster config expects ~/.ssh/id_ed25519_mesh; rename it or add an IdentityFile override in ~/.ssh/config.local."
+            mesh_key="$legacy"
         else
-            echo "Skipping pistachio key copy + GitHub key push (host ${HOST:-$(hostname)} is not in env.zsh host lists)"
+            if ! pkg_exists ssh-keygen; then
+                case "$FAMILY" in
+                    ubuntu|bazzite) sudo apt install -y openssh-client ;;
+                esac
+            fi
+            ssh-keygen -t ed25519 -N "" -C "$USER@$(hostname)" -f "$mesh_key"
+            generated="yes"
         fi
     fi
-
-    # Register the key as a GitHub *signing* key so commits show Verified — this
-    # runs on EVERY pass on our machines (not just when a key was just
-    # generated), because an auth-only key silently leaves commits unverified.
-    # Needs the extra scope if missing: gh auth refresh -h github.com -s admin:ssh_signing_key
-    if is_known_host && pkg_exists gh; then
-        local title="margey@$(hostname) ($(basename "$key"))"
-        ( cd "$HOME" && gh ssh-key add "$key.pub" --type signing --title "$title (signing)" ) 2>/dev/null \
-            && echo "GitHub SSH signing key registered." \
-            || echo "NOTE: for Verified commits ensure the key is an SSH signing key (scope needed): gh auth refresh -h github.com -s admin:ssh_signing_key && gh ssh-key add \"$key.pub\" --type signing"
-    fi
-
-    # Configure commit signing with the chosen identity so commits show Verified.
-    # user.email MUST be one GitHub maps to the same account that owns the
-    # signing key (here margeyshah@live.com -> MargeyShah); otherwise git would
-    # keep committing as gmail.com -> ThePotatoMoon and the signature is
-    # "unverified" even though the key is valid.
-    "${gc[@]}" config --global gpg.format ssh
-    "${gc[@]}" config --global user.email margeyshah@live.com
-    "${gc[@]}" config --global user.signingkey "$key.pub"
-    "${gc[@]}" config --global commit.gpgsign true
-    ssh_allowed_signers "$key.pub"
+    chmod 600 "$mesh_key" 2>/dev/null || true
+    chmod 644 "$mesh_key.pub" 2>/dev/null || true
 
     # Keep the fleet mesh complete: a known box whose key is missing from it
     # (fresh box, or a returning box with a regenerated key) gets it staged —
@@ -1415,14 +1659,248 @@ app_ssh() {
     # function, so the staged line lands in ~/.ssh on the next pass.)
     local mesh="$PROJECT_DIR/dotfiles/ssh/authorized_keys"
     if [ -f "$mesh" ] && is_known_host \
-            && ! line_present "$(<"$key.pub")" < "$mesh"; then
-        printf '%s\n' "$(<"$key.pub")" >> "$mesh"
+            && ! line_present "$(<"$mesh_key.pub")" < "$mesh"; then
+        printf '%s\n' "$(<"$mesh_key.pub")" >> "$mesh"
         echo "Staged this box's key in dotfiles/ssh/authorized_keys — commit + push so the fleet accepts it."
+    fi
+
+    # A newly generated mesh key reaches Pistachio directly (fresh-box
+    # convenience) — only on our own (listed) machines; a random host must
+    # never push its key anywhere. The hostname lists live in
+    # dotfiles/zsh/env.zsh; gh is never auto-authenticated.
+    if [ "$generated" = "yes" ] && is_known_host; then
+        trap - ERR
+        grep -qF "$PISTACHIO_IP" "$HOME/.ssh/known_hosts" 2>/dev/null \
+            || ssh-keyscan -H "$PISTACHIO_IP" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+        if ! ssh -o BatchMode=yes -o ConnectTimeout=5 \
+                "${PISTACHIO_USER}@${PISTACHIO_IP}" true >/dev/null 2>&1; then
+            echo "Copying SSH key to ${PISTACHIO_HOST} (${PISTACHIO_USER}@${PISTACHIO_IP}); may prompt for a password..."
+            ssh-copy-id -i "$mesh_key.pub" "${PISTACHIO_USER}@${PISTACHIO_IP}" \
+                || echo "WARN: could not copy key to ${PISTACHIO_HOST}"
+        fi
+        trap 'on_fail' ERR
     fi
 
     # Fleet WSL boxes: make the Windows host a fleet ssh client in its own
     # right (own key + mesh entry + roster config; no-op elsewhere).
     wsl_outbound_ssh
+
+    # --- Git identity: id_ed25519_<site>_<account> (auth + commit signing) --
+    # Respect an existing GPG setup — never replace GPG with SSH signing.
+    if [ "$fmt" = "openpgp" ]; then
+        echo "GPG commit signing already configured; leaving it alone."
+        return 0
+    fi
+
+    local git_key="" repointed="no"
+    if [ -n "$sign_key" ] && [ -f "${sign_key%.pub}" ]; then
+        # Keep the configured signing identity (never switch silently).
+        git_key="${sign_key%.pub}"
+    elif [ -n "$sign_key" ] && [ "$mesh_renamed" = "yes" ] \
+            && [ "$(basename "$sign_key")" = "id_ed25519.pub" ]; then
+        # The legacy generic key was JUST renamed to the mesh name, so any
+        # signing config still pointing at it would dangle — gpgsign=true +
+        # missing key breaks EVERY commit. Repoint at the mesh key (same
+        # material, still GitHub-registered from the old pass) so signing
+        # keeps working until --profile sshkeys switches to a dedicated git
+        # key (the old mesh registration then goes to the hygiene sweep).
+        git_key="$HOME/.ssh/id_ed25519_mesh"
+        repointed="yes"
+        echo "Repointed user.signingkey at id_ed25519_mesh (legacy key was renamed; commits stay signed)."
+    fi
+    if [ -z "$git_key" ]; then
+        echo "NOTE: no git signing identity — run 'fresh_install.sh --profile sshkeys' to create one (asks git site + account)."
+        return 0
+    fi
+
+    # Register the git key with GitHub (auth + signing) so clone/push works
+    # and commits show Verified. Our machines only; gh is never
+    # auto-authenticated. Skipped when repointed: a mesh key is never NEW
+    # registered — its old registration is already there, and a dedicated
+    # git key (sshkeys profile) takes over signing afterwards.
+    if [ "$repointed" != "yes" ] && is_known_host && pkg_exists gh; then
+        gh_register_key "$git_key.pub" "$USER@$(hostname) ($(basename "$git_key"))"
+    fi
+
+    # Configure commit signing with the git identity. The commit email is a
+    # fleet fact on OUR boxes only (FLEET_GIT_EMAIL); on an unknown machine
+    # pass nothing — keep whatever user.email it already has, never assume.
+    local fleet_email=""
+    is_known_host && fleet_email="$FLEET_GIT_EMAIL"
+    ssh_configure_signing "$git_key.pub" "$fleet_email"
+}
+
+# List candidate private keys in ~/.ssh and let the user pick one (echoes the
+# chosen path on stdout; the list and prompts go to stderr so the caller can
+# capture just the path). Skips public keys, config/known_hosts/authorized_keys
+# and the fleet mesh identities (id_ed25519_mesh, and the legacy id_ed25519 —
+# git keys and mesh identities are separate things). A candidate must be a
+# valid UNENCRYPTED private key (ssh-keygen -y proves it without a passphrase
+# prompt); anything else is skipped. Returns 1 when there is nothing to pick.
+ssh_pick_existing_key() {
+    local -a keys=()
+    local k i pick
+    for k in "$HOME"/.ssh/*; do
+        [ -f "$k" ] || continue
+        case "$k" in
+            *.pub|*config*|*known_hosts*|*authorized_keys*|*allowed_signers*) continue ;;
+            */id_ed25519_mesh|*/id_ed25519) continue ;;
+        esac
+        # A usable identity needs its .pub alongside (registration + signing
+        # wiring read it).
+        [ -f "${k}.pub" ] || continue
+        ssh-keygen -y -f "$k" -P "" >/dev/null 2>&1 && keys+=("$k")
+    done
+    if [ "${#keys[@]}" -eq 0 ]; then
+        echo "No usable existing keys found in ~/.ssh." >&2
+        return 1
+    fi
+    echo "Existing keys:" >&2
+    for i in "${!keys[@]}"; do
+        printf '  %d) %s\n' "$((i + 1))" "${keys[$i]}" >&2
+    done
+    read -rp "Pick a key [1-${#keys[@]}]: " pick
+    case "$pick" in
+        ''|*[!0-9]*) echo "Invalid choice." >&2; return 1 ;;
+    esac
+    if [ "$pick" -lt 1 ] || [ "$pick" -gt "${#keys[@]}" ]; then
+        echo "Out of range." >&2
+        return 1
+    fi
+    printf '%s' "${keys[$((pick - 1))]}"
+}
+
+# Git SSH identity setup ('fresh_install.sh --profile sshkeys'). Asks the git
+# site + account username; when the convention key id_ed25519_<site>_<account>
+# is missing, an INTERACTIVE run chooses between creating a new key and
+# wiring up an existing one (e.g. keys made by hand); every non-interactive
+# caller (positional args via setup/ssh-account-key.sh, ASSUME_YES, piped
+# stdin, other targets) takes the defaults below and never sees a prompt.
+# The MAIN account (github.com/margeyshah) gets GitHub registration via the
+# local gh + global commit-signing wiring. Any OTHER account gets
+# machine-local wiring instead (~/.ssh/config.local alias +
+# ~/.gitconfig-<account> + includeIf for repos under ~/projects/<Handle>/) —
+# global signing stays on the main identity, and GitHub registration must
+# happen AS that account (web UI or 'gh auth login' as it), never via the
+# main gh token. Commit email: known fleet boxes use FLEET_GIT_EMAIL; unknown
+# machines are asked (never assumed). Never touches the fleet mesh (git keys
+# are not fleet identities and are never added to dotfiles/ssh/authorized_keys).
+ssh_git_identity() {
+    step "ssh: git identity"
+    local site account email account_slug site_slug name key src interactive="no"
+    # Optional positional args make this non-interactive (setup/ssh-account-key.sh
+    # uses them): ssh_git_identity [site] [account] [email]
+    site="${1:-}"; account="${2:-}"; email="${3:-}"
+    # Prompts run ONLY interactively: a tty that isn't ASSUME_YES. Nothing
+    # here can block a non-interactive install (other profiles, ssh-account-key.sh,
+    # piped stdin all fall through to the defaults).
+    { [ "${ASSUME_YES:-no}" != "yes" ] && [ -t 0 ]; } && interactive="yes"
+
+    if [ -z "$site" ] && [ "$interactive" = "yes" ]; then
+        read -rp "Git site (e.g. github.com) [github.com]: " site
+    fi
+    site="${site:-github.com}"
+    if [ -z "$account" ] && [ "$interactive" = "yes" ]; then
+        read -rp "Account username [margeyshah]: " account
+    fi
+    account="${account:-margeyshah}"
+
+    # File-name slugs: github.com -> github; Some-Handle -> some-handle.
+    site_slug="$(printf '%s' "${site%%.*}" | tr -c 'a-zA-Z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')"
+    account_slug="$(printf '%s' "$account" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')"
+    name="id_ed25519_${site_slug}_${account_slug}"
+    key="$HOME/.ssh/$name"
+
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    if [ -f "$key" ]; then
+        echo "Using existing $key."
+    elif [ "$interactive" = "yes" ]; then
+        echo "No $key yet."
+        echo "  1) Create a new key for this account"
+        echo "  2) Use an existing key you already have"
+        read -rp "Choice [1]: " src
+        if [ "${src:-1}" = "2" ]; then
+            key="$(ssh_pick_existing_key)" || return 0
+            echo "Using $key."
+        else
+            ssh-keygen -t ed25519 -N "" -C "${account}@$(hostname)" -f "$key"
+            echo "Created $key."
+        fi
+    else
+        ssh-keygen -t ed25519 -N "" -C "${account}@$(hostname)" -f "$key"
+        echo "Created $key."
+    fi
+    chmod 600 "$key" 2>/dev/null || true
+    chmod 644 "$key.pub" 2>/dev/null || true
+
+    if [ "$site" = "github.com" ] && [ "$account" = "margeyshah" ]; then
+        # --- Main account: GitHub registration + global signing wiring ---
+        if is_known_host && pkg_exists gh; then
+            gh_register_key "$key.pub" "$USER@$(hostname) ($(basename "$key"))"
+        else
+            echo "NOTE: gh not available here — register $key.pub with GitHub manually (auth + signing)."
+        fi
+        # Commit email: a fleet fact on our boxes; ask on unknown machines —
+        # never assume an identity there (empty keeps the existing user.email).
+        if [ -z "$email" ]; then
+            if is_known_host; then
+                email="$FLEET_GIT_EMAIL"
+            elif [ "$interactive" = "yes" ]; then
+                read -rp "Commit email for $account: " email
+            fi
+        fi
+        ssh_configure_signing "$key.pub" "$email"
+        # Git auth over ssh, not http: https URLs for the site become ssh.
+        git -C "$HOME" config --global "url.git@${site}:.insteadOf" "https://${site}/"
+        echo "Commit signing -> $(basename "$key") (global)."
+        echo "Verify: ssh -T git@github.com"
+        return 0
+    fi
+
+    # --- Extra account: machine-local wiring (nothing is ever committed) ---
+    local alias="${site_slug}-${account_slug}"
+    # Commit email: on github.com use the account's NO-REPLY address — the
+    # real one must not leak into public commit history (GitHub still
+    # attributes and verifies noreply to the account). An explicit arg wins;
+    # other sites have no noreply convention, so ask.
+    if [ -z "$email" ] && [ "$site" = "github.com" ]; then
+        local gid api
+        # No-reply needs the numeric account id; the public profile API is
+        # unauthenticated. `|| true` keeps pipefail+errexit from killing the
+        # function when the account 404s or the network is down — the bare
+        # username form is the offline fallback (GitHub still attributes it).
+        api="$(curl -fsS --max-time 10 "https://api.github.com/users/${account}" 2>/dev/null || true)"
+        gid="$(printf '%s' "$api" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | head -1)"
+        if [ -n "$gid" ]; then
+            email="${gid}+${account}@users.noreply.github.com"
+        else
+            email="${account}@users.noreply.github.com"
+        fi
+        echo "Commit email: $email (GitHub no-reply — the real address stays out of commits)."
+    elif [ -z "$email" ] && [ "$interactive" = "yes" ]; then
+        read -rp "Commit email for $account: " email
+    fi
+    email="${email:-$account}"
+    ssh_allowed_signers "$key.pub" "$email"
+    local cl="$HOME/.ssh/config.local"
+    touch "$cl"; chmod 600 "$cl"
+    grep -q "^Host ${alias}\$" "$cl" \
+        || printf 'Host %s\n    HostName %s\n    User git\n    IdentityFile ~/.ssh/%s\n    IdentitiesOnly yes\n' \
+            "$alias" "$site" "$(basename "$key")" >> "$cl"
+    local cf="$HOME/.gitconfig-${account_slug}"
+    printf '[user]\n\tname = %s\n\temail = %s\n\tsigningkey = %s\n[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[tag]\n\tgpgSign = true\n' \
+        "$account" "$email" "$key.pub" > "$cf"
+    chmod 600 "$cf"
+    local gi="$HOME/.gitconfig"
+    touch "$gi"
+    grep -q "gitconfig-${account_slug}" "$gi" \
+        || printf '\n[includeIf "gitdir:~/projects/%s/"]\n\tpath = ~/.gitconfig-%s\n' "$account" "$account_slug" >> "$gi"
+    echo "Wired: Host $alias in ~/.ssh/config.local, $cf, includeIf ~/projects/$account/."
+    # Git auth over ssh, not http: https URLs for this account become the alias.
+    git -C "$HOME" config --global "url.git@${alias}:.insteadOf" "https://${site}/${account}/"
+    echo "Register $key.pub with GitHub AS $account (web UI, or 'gh auth login' as that account, then gh ssh-key add --type signing)."
+    echo "Verify: ssh -T git@${alias} (greets $account)"
 }
 
 # --- Disney (work Mac) apps ---
@@ -1475,6 +1953,8 @@ install_deps() {
         kubectl \
         just \
         opencode \
+        opencode_service \
+        bun \
         android_tools \
         ssh \
         duf zoxide fd ripgrep xh dog procs dust gping lsd tree_sitter
@@ -1501,6 +1981,276 @@ install_disney() {
 }
 
 # ---------- 9. Dotfiles ----------
+
+# The managed (source, destination) dotfile pairs — the single list behind both
+# the fresh install (dotfile_config) and the update converge
+# (ensure_dotfile_links). One "src<TAB>dst" per line; zsh snippets are
+# per-file. zellij is desktop-only (same gate as dotfile_config).
+# ~/.config/nvim is not listed: nvim_handroll() owns that link.
+managed_dotfile_links() {
+    local f
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/kitty" "$HOME/.config/kitty"
+    if is_linux_desktop_host; then
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/zellij" "$HOME/.config/zellij"
+    fi
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
+    # Shared opencode config (no secrets), FLEET hosts only (is_known_host) so a
+    # non-fleet device's config is never touched. The server is authoritative and
+    # keeps its own caveman-rich config, so it is excluded. Force-takeover (3rd
+    # field "1"): adopting the machines setup means this config must overwrite an
+    # existing fleet box's opencode.json (backup + replace), not defer to it.
+    if is_known_host && ! is_server; then
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.json" 1
+    fi
+    # Generalized agent pattern (design authority + security reviewer) —
+    # user-level oh-my-opencode-slim config. ALL known hosts INCLUDING the
+    # server (the exclusion above is opencode.json's own-caveman-config
+    # concern; this is a separate additive file — the server's plugin loads
+    # via the projects-scope loader, fleet hosts via the npm plugin in the
+    # shared opencode.json).
+    if is_known_host; then
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim.json" "$HOME/.config/opencode/oh-my-opencode-slim.json"
+        # Top-level agent-pattern assets (owner decision 2026-12-11): global
+        # commands + user skills + the slim designer-append folder. Force
+        # takeover on commands/ and skills/ where fleet boxes carry local
+        # copies of the caveman family — the repo copies are the consolidated
+        # superset; backups land in BACKUP_DIR.
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/commands" "$HOME/.config/opencode/commands" 1
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/skills" "$HOME/.config/opencode/skills" 1
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim" "$HOME/.config/opencode/oh-my-opencode-slim"
+    fi
+    for f in "$PROJECT_DIR"/dotfiles/zsh/*; do
+        printf '%s\t%s\n' "$f" "$HOME/.local/share/zinit/snippets/${f##*/}"
+    done
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.zshrc" "$HOME/.zshrc"
+    printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/ssh/config" "$HOME/.ssh/config"
+}
+
+# zinit copies + compiles local snippets into sibling cache dirs (named after
+# the absolute source path, e.g. home--margey--...--snippets/config.zsh) and
+# keeps loading those instead of re-reading edits through the symlinks — a bare
+# `git pull` can leave a box running months-old snippet code. Clear them so
+# updated snippets take effect on the next shell. (-mindepth 1 keeps the
+# snippets dir itself, so the symlinks survive; the cache dirs are real dirs,
+# the symlinks are not -type d.)
+clear_zinit_snippet_cache() {
+    find "$HOME/.local/share/zinit/snippets" -mindepth 1 -maxdepth 1 -type d \
+        -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Converge the managed dotfiles symlinks without destroying anything (the
+# --update path). Per managed pair:
+#   - link already correct                  -> silent
+#   - link missing (file added to the repo) -> create, report
+#   - link dangling (file removed/renamed)  -> re-point, report
+#   - link pointing elsewhere (a user's)    -> leave, report
+#   - REAL file/dir where the link belongs  -> ask (y/N: back up + convert);
+#     without a TTY just report. Never destroyed silently — the full profile
+#     (menu 4) stays the take-over path for those.
+# A pass with nothing to do prints a single confirmation line.
+ensure_dotfile_links() {
+    step "dotfiles: converge links"
+    local src dst ans force added=0 re=0 kept=0
+    mkdir -p "$HOME/.config" "$HOME/.local/share/zinit/snippets" "$HOME/.ssh"
+
+    # A third tab field of "1" marks a link the repo must take over even when a
+    # real file (or a foreign link) already exists — backup + replace, no prompt.
+    while IFS=$'\t' read -r src dst force; do
+        [ -e "$src" ] || continue    # no longer in the repo; the sweep below
+        mkdir -p "$(dirname "$dst")" 2>/dev/null || true   # parent-safe for file-level links
+        if [ -L "$dst" ]; then
+            if [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
+                continue
+            elif [ "${force:-0}" = "1" ]; then
+                if backup_path "$dst"; then
+                    rm -rf "$dst"; link "$src" "$dst"; kept=$((kept+1))
+                    echo "Took over $dst with the managed link (backup in ${BACKUP_DIR})."
+                else
+                    kept=$((kept+1))
+                    echo "WARN: backup failed — kept $dst as-is (no takeover)."
+                fi
+            elif [ ! -e "$dst" ]; then
+                link "$src" "$dst"; re=$((re+1))
+                echo "Re-linked $dst (its target moved or was removed from the repo)."
+            else
+                kept=$((kept+1))
+                echo "Kept $dst (a local link pointing elsewhere)."
+            fi
+        elif [ ! -e "$dst" ]; then
+            link "$src" "$dst"; added=$((added+1))
+            echo "Linked $dst."
+        elif [ "${force:-0}" = "1" ]; then
+            if backup_path "$dst"; then
+                rm -rf "$dst"
+                link "$src" "$dst"; kept=$((kept+1))
+                echo "Took over $dst with the managed version (backup in ${BACKUP_DIR})."
+            else
+                kept=$((kept+1))
+                echo "WARN: backup failed — kept $dst as-is (no takeover)."
+            fi
+        elif [ -t 0 ]; then
+            read -r -p "Overwrite local $dst with the managed version? [y/N]: " ans
+            if [ "$ans" = "y" ] || [ "$ans" = "Y" ]; then
+                if backup_path "$dst"; then
+                    rm -rf "$dst"
+                    link "$src" "$dst"; kept=$((kept+1))
+                    echo "Converted $dst to the managed symlink (backup in ${BACKUP_DIR})."
+                else
+                    kept=$((kept+1))
+                    echo "WARN: backup failed — kept $dst as-is (not converted)."
+                fi
+            else
+                kept=$((kept+1))
+                echo "Kept local $dst — run the dotfiles profile (menu 4) to take it over."
+            fi
+        else
+            kept=$((kept+1))
+            echo "Kept local $dst (a real file, not the managed symlink) — run the dotfiles profile (menu 4) in a terminal to take it over."
+        fi
+    done < <(managed_dotfile_links)
+
+    clear_opencode_local_config
+
+    # Dangling links for files the repo no longer has (their old names are not
+    # in the pair list above). A link is managed only when its target is inside
+    # the repo — a dangling user link is left alone.
+    local l
+    for l in "$HOME/.config/kitty" "$HOME/.config/zellij" "$HOME/.config/starship.toml" \
+             "$HOME/.config/opencode/opencode.json" \
+             "$HOME/.zshrc" "$HOME/.ssh/config" \
+             "$HOME"/.local/share/zinit/snippets/*; do
+        [ -L "$l" ] || continue
+        [[ "$(readlink "$l")" == "$PROJECT_DIR"/* ]] || continue
+        if [ ! -e "$l" ]; then
+            rm -f "$l"
+            echo "Pruned dangling link $l (removed from the repo)."
+            re=$((re+1))
+        fi
+    done
+
+    [ $((added + re + kept)) -gt 0 ] || echo "dotfiles: all managed links OK."
+    return 0
+}
+
+# The --update converge path for an EXISTING box (fresh_install.sh --update /
+# dotfilesup): pull the repo, then make the local state match it without the
+# destructive fresh-install dance:
+#   1. pull          — fast-forward only, tracked tree must be clean (same
+#                      gates as the .zshrc lazy check); otherwise named and
+#                      nothing is touched.
+#   2. links         — ensure_dotfile_links (new linked, removed pruned,
+#                      real files asked about).
+#   3. deps          — install_deps is idempotent: only NEW deps install.
+#   4. nvim          — nvim_handroll (fetch + hard-reset the joermo mirror).
+#   5. snippet cache — clear_zinit_snippet_cache (zinit never re-reads through
+#                      the symlinks, so new snippet code needs a clear + restart).
+# Prints a short summary; the caller restarts the shell.
+dotfiles_update() {
+    step "update: pull"
+    local before after dirty
+    before="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+    dirty="$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)"
+    if [ -n "$dirty" ]; then
+        echo "dotfiles update: local modifications present — not pulling:"
+        printf '%s\n' "$dirty" | sed 's/^/    /'
+        echo "  Commit them (or 'git -C $PROJECT_DIR checkout -- <file>'), then run 'dotfilesup' again."
+        return 1
+    fi
+    if git -C "$PROJECT_DIR" fetch origin main --quiet 2>/dev/null; then
+        if git -C "$PROJECT_DIR" merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+            git -C "$PROJECT_DIR" merge --ff-only --quiet origin/main
+        else
+            echo "dotfiles update: local commits diverge from origin — rebase them, then run 'dotfilesup' again."
+            return 1
+        fi
+    else
+        echo "dotfiles update: could not fetch origin (offline?) — converging the local state only."
+    fi
+    after="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+
+    # The box's own sshd must accept the ZELLIJ var (see sshd_acceptenv_zellij)
+    # so an ssh from inside a zellij session never starts a nested one.
+    sshd_acceptenv_zellij
+
+    local nv_before nv_after
+    ensure_dotfile_links
+
+    # The Bazzite HOST is brew-only; the apt toolchain lives in the Distrobox,
+    # which converges through the in-box re-run (provision_update), like the
+    # profile dispatch does.
+    if [[ "$FAMILY" != "bazzite" ]] || is_distrobox; then
+        install_deps
+    fi
+
+    nv_before="$(git -C "$NVIM_HANDROLL_SRC" rev-parse --short HEAD 2>/dev/null || true)"
+    nvim_handroll
+    nv_after="$(git -C "$NVIM_HANDROLL_SRC" rev-parse --short HEAD 2>/dev/null || true)"
+    clear_zinit_snippet_cache
+
+    echo ""
+    echo "dotfiles update:"
+    if [ "$before" != "$after" ]; then
+        echo "  dotfiles: $before -> $after"
+        git -C "$PROJECT_DIR" log --reverse --no-decorate --pretty=format:'    %h %s' "$before..$after"
+        echo
+    else
+        echo "  dotfiles: current at $after"
+    fi
+    if [ -n "$nv_before" ] && [ "$nv_before" != "$nv_after" ]; then
+        echo "  nvim config: $nv_before -> $nv_after (takes effect at the next nvim start)"
+    elif [ -n "$nv_after" ]; then
+        echo "  nvim config: current at $nv_after"
+    fi
+    return 0
+}
+
+# Make this box's sshd accept the ZELLIJ environment variable from fleet ssh
+# clients (the roster's `SendEnv ZELLIJ`, dotfiles/ssh/config): a client inside
+# a zellij session sends it (zellij sets ZELLIJ in pane env), and the remote
+# shell's auto-start (init_apps.zsh) then skips starting a nested zellij.
+# OpenSSH only accepts what its AcceptEnv lists. Drop-in on boxes whose
+# sshd_config includes sshd_config.d, extend-or-append in the main config
+# otherwise (never a bare second AcceptEnv line — OpenSSH keeps the LAST one,
+# so an added line would drop the box's existing accepted vars). Known fleet
+# hosts only; best-effort: a box that cannot take it (no sshd, no sudo, reload
+# unsupported) degrades to today's nesting behaviour, never worse. Idempotent:
+# the service is reloaded only when the config actually changed (SIGHUP reload
+# re-reads the config without dropping active sessions).
+sshd_acceptenv_zellij() {
+    is_known_host || return 0
+    local cfg=/etc/ssh/sshd_config
+    [ -f "$cfg" ] || return 0
+    grep -qE '^[[:space:]]*AcceptEnv[[:space:]].*\bZELLIJ\b' "$cfg" 2>/dev/null && return 0
+
+    local changed="no" dropin=/etc/ssh/sshd_config.d/60-fleet-acceptenv.conf
+    if grep -qE '^[[:space:]]*Include[[:space:]].*sshd_config\.d' "$cfg" 2>/dev/null; then
+        if [ ! -f "$dropin" ] || [ "$(cat "$dropin" 2>/dev/null)" != "AcceptEnv ZELLIJ" ]; then
+            printf 'AcceptEnv ZELLIJ\n' | sudo tee "$dropin" >/dev/null
+            changed="yes"
+        fi
+    else
+        local tmp
+        tmp="$(mktemp)"
+        if grep -qE '^[[:space:]]*AcceptEnv[[:space:]]' "$cfg" 2>/dev/null; then
+            # Extend the existing line (cross-platform: no sed -i).
+            awk '/^AcceptEnv / && !done { print $0 " ZELLIJ"; done=1; next } { print }' \
+                "$cfg" > "$tmp"
+        else
+            cat "$cfg" > "$tmp"
+            printf 'AcceptEnv ZELLIJ\n' >> "$tmp"
+        fi
+        sudo cp "$tmp" "$cfg"
+        rm -f "$tmp"
+        changed="yes"
+    fi
+    if [ "$changed" = "yes" ]; then
+        echo "sshd: AcceptEnv ZELLIJ enabled (no nested zellij over ssh)."
+        # Best-effort: SIGHUP reload re-reads the config, active sessions survive.
+        systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null \
+            || echo "NOTE: could not reload sshd — the setting applies at its next restart."
+    fi
+    return 0
+}
 
 # Pull the nvim-handroll config from joermo/dotfiles and symlink it to ~/.config/nvim.
 nvim_handroll() {
@@ -1551,6 +2301,14 @@ sync_system_config() {
         line_present "$line" <<<"$user_file" || user_file+=$'\n'"$line"
     done < "$PROJECT_DIR/setup/cron/margey"
     printf '%s\n' "$user_file" | sudo crontab -u "$cur_user" -
+
+    step "system: sysctl.d"
+    local f
+    for f in "$PROJECT_DIR"/setup/etc/sysctl.d/*.conf; do
+        [ -e "$f" ] || continue
+        install_system_file "$f" "/etc/sysctl.d/$(basename "$f")"
+    done
+    sudo sysctl --system >/dev/null
 }
 
 # install_system_file <src> <dst> — idempotent copy of a repo-managed system file.
@@ -1583,6 +2341,179 @@ sync_system_units() {
     sudo systemctl daemon-reload
 }
 
+# ---------- OpenCode background service (systemd --user / launchd) ----------
+# Runs the fleet's opencode as a kept-alive background service that joins the
+# machines mesh. Linux/WSL use a systemd --user unit; macOS a launchd agent
+# wrapped in `caffeinate -s`; a Distrobox shares $HOME but has no user systemd,
+# so it is config-only (a paired box auto-connects when opencode runs there).
+
+install_user_unit() {
+    local src=$1 dst=$2
+    [ -f "$src" ] || return 0
+    install -D -m 0644 "$src" "$dst"
+}
+
+# Render __HOME__ in a launchd plist template and install it 0644.
+install_launch_agent() {
+    local src=$1 dst=$2 tmp
+    [ -f "$src" ] || return 0
+    mkdir -p "$(dirname "$dst")"
+    tmp="$(mktemp)"
+    sed "s|__HOME__|${HOME}|g" "$src" > "$tmp"
+    install -m 0644 "$tmp" "$dst"
+    rm -f "$tmp"
+}
+
+# The server's Basic password, from the docker repo secret
+# ~/docker/secrets/<OPENCODE_SECRET_NAME> = base64("opencode:<password>").
+# Empty when the secret is absent (clients need no password).
+opencode_password_from_secret() {
+    local path="$HOME/docker/secrets/${OPENCODE_SECRET_NAME}"
+    sudo test -f "$path" 2>/dev/null || return 0
+    sudo cat "$path" 2>/dev/null | tr -d '\n' | base64 -d 2>/dev/null | sed 's/^opencode://'
+}
+
+# Write ~/.config/opencode/serve.env: the machines flag always, the server
+# password when derivable. Managed (rewritten only when it differs), so it never
+# rotates and stays in sync with the Traefik secret.
+ensure_opencode_serve_env() {
+    local envf="$HOME/.config/opencode/serve.env" tmp pw
+    pw="$(opencode_password_from_secret)"
+    tmp="$(mktemp)"
+    {
+        echo "# Managed by fresh_install.sh -- do not edit."
+        echo "OPENCODE_FLAGS=${OPENCODE_MACHINES_FLAG}"
+        [ -n "$pw" ] && echo "OPENCODE_SERVER_PASSWORD=${pw}"
+    } > "$tmp"
+    mkdir -p "$(dirname "$envf")"
+    if [ ! -f "$envf" ] || ! cmp -s "$tmp" "$envf"; then
+        install -m 600 "$tmp" "$envf"
+    fi
+    rm -f "$tmp"
+}
+
+# Write ~/.config/opencode/service.json, which `serve --service` reads
+# (hostname/port/password). Managed (rewritten only when it differs), chmod 600.
+# Every fleet host binds 0.0.0.0 so it can be reached as a server: the server on
+# OPENCODE_PORT for Traefik + the peers, and each peer on OPENCODE_PORT too so it
+# can be added in the OpenCode app (Settings > Servers). Password: the server
+# derives it from the docker secret; a peer keeps its existing one (never
+# rotates) or gets one generated on first write.
+ensure_opencode_service_json() {
+    is_known_host || return 0
+    local pw f tmp
+    f="$HOME/.config/opencode/service.json"
+    tmp="$(mktemp)"
+    pw="$(opencode_password_from_secret)"
+    if [ -z "$pw" ] && [ -f "$f" ]; then
+        pw="$(sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -1)"
+    fi
+    if [ -z "$pw" ]; then
+        pw="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+    fi
+    [ -n "$pw" ] || return 0
+    local cors_json="" o
+    for o in "${OPENCODE_CORS_ORIGINS[@]}"; do cors_json="${cors_json:+$cors_json,}\"$o\""; done
+    printf '{"hostname":"0.0.0.0","port":%s,"password":"%s","cors":[%s]}\n' "$OPENCODE_PORT" "$pw" "$cors_json" > "$tmp"
+    mkdir -p "$(dirname "$f")"
+    if [ ! -f "$f" ] || ! cmp -s "$tmp" "$f"; then
+        install -m 600 "$tmp" "$f"
+    fi
+    rm -f "$tmp"
+}
+
+# Adopting the shared opencode config means a box must not keep a stale local
+# commands/skills/plugins set (e.g. a copy of the server's caveman setup). Back
+# them up and remove them; per-box state (service.json/cli.json) is left alone.
+# The server is authoritative (and a Distrobox shares the host's $HOME), so both
+# are excluded via is_server.
+clear_opencode_local_config() {
+    is_known_host || return 0
+    is_server && return 0
+    local oc="$HOME/.config/opencode" d target
+    for d in commands skills plugins; do
+        [ -e "$oc/$d" ] || continue
+        # A managed symlink (target inside the repo) IS the desired state —
+        # ensure_dotfile_links just (re)created it. Only clear a stale REAL
+        # copy or a foreign link; never the managed link itself.
+        if [ -L "$oc/$d" ]; then
+            target="$(readlink "$oc/$d")"
+            [[ "$target" == "$PROJECT_DIR"/* ]] && continue
+        fi
+        if backup_path "$oc/$d"; then
+            rm -rf "$oc/$d"
+            echo "Cleared local $oc/$d (backup in ${BACKUP_DIR})."
+        else
+            echo "WARN: backup failed — kept local $oc/$d (not cleared)."
+        fi
+    done
+}
+
+# Host-config half (no step). Skipped inside a Distrobox and on hosts without a
+# user systemd, so it degrades cleanly where it does not apply.
+# Install the machines worker daemon (makes a paired peer `online`) + its
+# service. Linux/WSL: systemd --user; macOS: launchd. Windows is installed by
+# wsl_outbound_opencode. The daemon needs bun (installed as a dep).
+configure_opencode_worker() {
+    local cfg="$HOME/.config/opencode" src="$PROJECT_DIR/setup/opencode/machine-worker.mjs"
+    [ -f "$src" ] || return 0
+    mkdir -p "$cfg"
+    install -m 0644 "$src" "$cfg/machine-worker.mjs"
+    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    # machines.json holds the home link key — secret; 600 like service.json
+    # (install audit F5), not the old world-readable 644.
+    chmod 600 "$cfg/machines.json"
+    if [[ "$FAMILY" == "mac" ]]; then
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" \
+            "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
+        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-machine-worker" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist" 2>/dev/null || true
+        return 0
+    fi
+    systemctl --user show-environment >/dev/null 2>&1 || return 0
+    install_user_unit "$PROJECT_DIR/setup/systemd/user/opencode-machine-worker.service" \
+        "$HOME/.config/systemd/user/opencode-machine-worker.service"
+    systemctl --user daemon-reload
+    systemctl --user enable opencode-machine-worker.service
+    systemctl --user restart opencode-machine-worker.service
+}
+
+sync_opencode_service() {
+    # Fleet-only: never install a background mesh service on a non-fleet device.
+    is_known_host || return 0
+    if is_distrobox; then
+        echo "skip opencode service (inside a Distrobox; config-only, auto-connects when used)"
+        return 0
+    fi
+    # Fleet WSL boxes: the Windows host is its own opencode node too.
+    wsl_outbound_opencode
+    # Worker daemon (makes a paired peer online) on linux/wsl/mac.
+    configure_opencode_worker
+    if [[ "$FAMILY" == "mac" ]]; then
+        local plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$plist"
+        ensure_opencode_service_json
+        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
+        # Stay up on AC: block clamshell sleep, blank the screen immediately.
+        sudo pmset -c displaysleep 1 disablesleep 1 2>/dev/null || true
+        return 0
+    fi
+    # A lingering user manager is what makes `systemctl --user` usable over ssh.
+    sudo loginctl enable-linger "$USER" 2>/dev/null || true
+    if ! systemctl --user show-environment >/dev/null 2>&1; then
+        echo "WARN: user systemd unavailable; skipping opencode service"
+        return 0
+    fi
+    install_user_unit "$PROJECT_DIR/setup/systemd/user/opencode-serve.service" \
+        "$HOME/.config/systemd/user/opencode-serve.service"
+    ensure_opencode_serve_env
+    ensure_opencode_service_json
+    systemctl --user daemon-reload
+    systemctl --user enable opencode-serve.service
+    systemctl --user restart opencode-serve.service
+}
+
 # Config-only half of dotfile_setup(): back up, remove and symlink the dotfiles.
 # No package installs happen here, so it is also safe to call on its own.
 # (System config — fstab/crontab — belongs to the install side: see app_cron,
@@ -1605,7 +2536,7 @@ dotfile_config() {
     # every pane inside the Distrobox. That only makes sense on Linux desktops:
     # servers never auto-start zellij, and box-shell is meaningless without
     # distrobox. Gate on the hostname lists (servers are excluded).
-    local want_zellij="no" _host="${HOST:-$(hostname)}"
+    local want_zellij="no"
     if is_linux_desktop_host; then
         want_zellij="yes"
     fi
@@ -1617,6 +2548,9 @@ dotfile_config() {
     backup_path "$HOME/.config/kitty"
     [ "$want_zellij" = "yes" ] && backup_path "$HOME/.config/zellij"
     backup_path "$HOME/.config/starship.toml"
+    if is_known_host && ! is_server; then
+        backup_path "$HOME/.config/opencode/opencode.json"
+    fi
     backup_path "$HOME/.local/share/zinit/snippets"
     backup_path "$HOME/.ssh/config"
 
@@ -1639,26 +2573,27 @@ dotfile_config() {
 
     step "dotfiles: symlink config"
     nvim_handroll
-    link "$PROJECT_DIR/dotfiles/.config/kitty" "$HOME/.config/kitty"
-    if [ "$want_zellij" = "yes" ]; then
-        link "$PROJECT_DIR/dotfiles/.config/zellij" "$HOME/.config/zellij"
-    else
-        echo "Skipping zellij config (linux desktop only; not on ${_host:-this host})."
-    fi
-    link "$PROJECT_DIR/dotfiles/.config/starship.toml" "$HOME/.config/starship.toml"
-    for _f in "$PROJECT_DIR"/dotfiles/zsh/*; do
-        link "$_f" "$HOME/.local/share/zinit/snippets/"
-    done
-    # zinit copies + compiles local snippets into sibling cache dirs (named
-    # after the absolute source path, e.g. home--margey--...--snippets/config.zsh)
-    # and keeps loading those instead of re-reading edits through the symlink.
-    # Clear them so updated snippets take effect on the next shell. (-mindepth 1
-    # keeps the snippets dir itself, so the symlinks above survive; the cache
-    # dirs are real dirs, the symlinks are not -type d.)
-    find "$HOME/.local/share/zinit/snippets" -mindepth 1 -maxdepth 1 -type d \
-        -exec rm -rf {} + 2>/dev/null || true
-    link "$PROJECT_DIR/dotfiles/.zshrc" "$HOME/.zshrc"
-    link "$PROJECT_DIR/dotfiles/ssh/config" "$HOME/.ssh/config"
+    # Single source of truth: managed_dotfile_links — the SAME list the
+    # --update converge (ensure_dotfile_links) uses, so the fresh-install and
+    # converge paths can never drift apart again (they did: the four opencode
+    # agent assets were missing here). Menu 4 is the take-over path, so every
+    # pair with an existing target is backed up + replaced, no prompt.
+    clear_opencode_local_config
+    local _src _dst _force
+    while IFS=$'\t' read -r _src _dst _force; do
+        [ -e "$_src" ] || continue
+        mkdir -p "$(dirname "$_dst")" 2>/dev/null || true
+        if [ -L "$_dst" ] && [ "$(readlink -f "$_dst")" = "$(readlink -f "$_src")" ]; then
+            continue
+        fi
+        if [ -e "$_dst" ] && ! backup_path "$_dst"; then
+            echo "WARN: backup failed — kept $_dst as-is (not replaced by the managed link)."
+            continue
+        fi
+        rm -rf "$_dst"
+        link "$_src" "$_dst"
+    done < <(managed_dotfile_links)
+    clear_zinit_snippet_cache
 }
 
 # Full dotfiles setup for a normal host: install the shared dependency set,
@@ -2074,10 +3009,12 @@ display_menu() {
     if [[ "$FAMILY" == "bazzite" ]]; then
         echo "1. Unix PC   (Bazzite desktop: host extras + Distrobox toolchain)"
         echo "2. dotfiles only"
+        echo "3. SSH keys  (mesh + git keys + commit signing)"
         read -rp "Enter your choice: " choice
         case "$choice" in
             1) PROFILE="desktop" ;;
             2) PROFILE="dotfiles" ;;
+            3) PROFILE="sshkeys" ;;
             *) echo "Invalid choice"; exit 1 ;;
         esac
         return
@@ -2087,12 +3024,14 @@ display_menu() {
     echo "2. Unix PC   (Linux desktop)"
     echo "3. disney    (Mac work)"
     echo "4. dotfiles only"
+    echo "5. SSH keys  (mesh + git keys + commit signing)"
     read -rp "Enter your choice: " choice
     case "$choice" in
         1) PROFILE="server" ;;
         2) PROFILE="desktop" ;;
         3) PROFILE="disney" ;;
         4) PROFILE="dotfiles" ;;
+        5) PROFILE="sshkeys" ;;
         *) echo "Invalid choice"; exit 1 ;;
     esac
 }

@@ -54,6 +54,9 @@ These are the invariants that make the two sides agree on one file tree:
   following server-side symlinks.
 - **Both OSes write the same files.** EmuDeck Cloud Saves syncs the whole
   `saves\` tree, so whatever the emulator touches on either OS is backed up.
+- **Controller/input config is never synced** — profiles bind device
+  identifiers that differ per OS (XInput vs SDL); re-map per machine (see
+  `emudeck-linux.md` §"Controller input config is machine-local").
 
 ## Agent iteration loop (both OS types)
 

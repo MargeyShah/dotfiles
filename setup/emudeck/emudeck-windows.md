@@ -356,3 +356,9 @@ Cemu) to prove the link-based ones work, not just Eden.
 - **Windows can't see Linux-created files** → check the NAS mount (SMB/NFS) has
   `saves\` readable/writable; the links on Windows just need the target to be
   mounted at the same drive letter every boot.
+- **A Wii title black-screens/hangs at boot on Linux (Brawl et al.) while the
+  same ROM runs on Windows** → dual-identity NAS permissions (NFS squash vs SMB
+  user) or a Wiimote-slot binding eating the pad: see `emudeck-linux.md`
+  §"Shared-tree permissions: dual NAS identities" and §"Controller input config
+  is machine-local". Windows itself is unaffected by mode bits (SMB honors the
+  ACL/group bypass), so this symptom only ever shows up on the Linux side.

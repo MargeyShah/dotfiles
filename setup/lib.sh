@@ -1903,6 +1903,87 @@ ssh_git_identity() {
     echo "Verify: ssh -T git@${alias} (greets $account)"
 }
 
+# Audit repo identity/signing consistency across the project tree. Catch the
+# wrong-signing-key class (2026-12-14 infnidysk incident): commits authored as
+# an extra account but signed with the global main-account key -> GitHub
+# renders "Unverified" (key not associated with the author).
+#
+# READ-ONLY, non-interactive, report-only (always returns 0 — never blocks an
+# install; warnings ARE the output). Checks:
+#   1. Handle dirs (~/projects/<Dir> whose slug has a ~/.gitconfig-<slug>
+#      includeIf file): each repo's EFFECTIVE user.signingkey must equal the
+#      account key that file carries, and HEAD must verify via
+#      git verify-commit (empty repos skipped).
+#   2. Trap scan (ALL repos under ~/projects): a repo-local user.name/email
+#      override WITHOUT a repo-local user.signingkey falls through to the
+#      GLOBAL signing key whenever no includeIf key engages — the exact
+#      pattern that produced the unverified infnidysk commits (repo sat
+#      outside its Handle dir). Warn when the effective key == global key.
+# Slug derivation matches ssh_git_identity (lowercase; non-alnum -> '-').
+ssh_audit_identities() {
+    echo "ssh: identity audit"
+    local proj="$HOME/projects"
+    [ -d "$proj" ] || { echo "  (no ~/projects — nothing to audit)"; return 0; }
+
+    # Handle dirs + the account key each includeIf file carries.
+    local -a handles=() exps=()
+    local dir base slug cf exp
+    for dir in "$proj"/*/; do
+        base="$(basename "$dir")"
+        slug="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')"
+        cf="$HOME/.gitconfig-${slug}"
+        [ -f "$cf" ] || continue
+        exp="$(git config --file "$cf" --get user.signingkey 2>/dev/null || true)"
+        handles+=("$dir")
+        exps+=("$exp")
+    done
+
+    # Every repo under ~/projects (direct children + one nesting level).
+    local -a repos=()
+    while IFS= read -r -d '' g; do repos+=("$(dirname "$g")"); done < \
+        <(find "$proj" -maxdepth 3 -type d -name .git -print0 2>/dev/null)
+
+    local glob_key repo eff lsign lname lemail handle warned=0 i
+    glob_key="$(git config --global --get user.signingkey 2>/dev/null || true)"
+    for repo in "${repos[@]}"; do
+        # Trap scan — applies everywhere.
+        lname="$(git -C "$repo" config --local --get user.name 2>/dev/null || true)"
+        lemail="$(git -C "$repo" config --local --get user.email 2>/dev/null || true)"
+        lsign="$(git -C "$repo" config --local --get user.signingkey 2>/dev/null || true)"
+        eff="$(git -C "$repo" config --get user.signingkey 2>/dev/null || true)"
+        if { [ -n "$lname" ] || [ -n "$lemail" ]; } && [ -z "$lsign" ] \
+           && [ -n "$glob_key" ] && [ "$eff" = "$glob_key" ]; then
+            echo "  WARN trap: $repo — local identity override, no local signingkey; signs with the GLOBAL key"
+            warned=$((warned + 1))
+        fi
+        # Handle-dir repos: strict identity + signature checks.
+        local matched=""
+        for i in "${!handles[@]}"; do
+            case "$repo" in "${handles[$i]}"*) matched="yes"; handle="${exps[$i]}"; break ;; esac
+        done
+        [ -n "$matched" ] || continue
+        if [ -z "$eff" ]; then
+            echo "  WARN key: $repo — no effective user.signingkey (includeIf not engaging?)"
+            warned=$((warned + 1))
+        elif [ -z "$handle" ]; then
+            echo "  WARN key: $repo — Handle dir's includeIf carries NO signingkey (repair ~/.gitconfig-<slug>)"
+            warned=$((warned + 1))
+        elif [ "$eff" != "$handle" ]; then
+            echo "  WARN key: $repo — signs with $(basename "$eff") but the dir expects $(basename "$handle")"
+            warned=$((warned + 1))
+        fi
+        if git -C "$repo" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+            if ! git -C "$repo" verify-commit HEAD >/dev/null 2>&1; then
+                echo "  WARN sig: $repo — HEAD signature does not verify (key/email mismatch?)"
+                warned=$((warned + 1))
+            fi
+        fi
+    done
+
+    echo "  audited ${#repos[@]} repos; $warned warning(s)"
+    return 0
+}
+
 # --- Disney (work Mac) apps ---
 
 app_poetry() {

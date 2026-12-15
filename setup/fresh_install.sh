@@ -169,6 +169,8 @@ case "$PROFILE" in
         # see a prompt. Assumes dotfiles are already linked.
         app_ssh
         ssh_git_identity
+        # Report-only consistency audit (identity/signing/wrong-key traps).
+        ssh_audit_identities
         ;;
 esac
 

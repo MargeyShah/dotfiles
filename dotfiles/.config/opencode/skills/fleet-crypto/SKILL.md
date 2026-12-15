@@ -126,7 +126,11 @@ Multi-account GitHub (ask the user if they want more accounts added):
   the GLOBAL signing key — author email and signature key then belong to
   different accounts and GitHub shows the commit unverified. Keep account
   repos under the convention path (no local `user.*` needed), or the
-  mismatch is silent.
+  mismatch is silent. `ssh_audit_identities` (lib.sh) is the detector:
+  report-only audit of every repo under `~/projects` — effective signingkey
+  vs the Handle dir's includeIf key, HEAD `verify-commit`, and local
+  `user.*` overrides lacking a signingkey. Rides the end of the `sshkeys`
+  profile; on demand: `source setup/lib.sh && ssh_audit_identities`.
 - Register keys AS that account (web UI, or `gh auth login` as it then
   `gh ssh-key add <pub>` + `--type signing`) — never via the main gh token.
   Verified commits additionally need the key registered as a SIGNING key.

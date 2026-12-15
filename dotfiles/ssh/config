@@ -18,7 +18,10 @@ Include ~/.ssh/config.local
 # are never registered with GitHub. (ssh-key-migration 2026-12: the legacy
 # id_ed25519 name is gone — app_ssh renames it in place on each box.)
 
-Host Pistachio pistachio
+# LAN IP + service alias: ansible (matrixup) targets ansible_host=192.168.0.2
+# directly, and the mesh key name (id_ed25519_mesh) is not an ssh default —
+# without this the IP falls through to default key names -> permission denied.
+Host Pistachio pistachio 192.168.0.2 matrix.thegrand.co
     HostName 192.168.0.2
     User margey
     IdentityFile ~/.ssh/id_ed25519_mesh

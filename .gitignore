@@ -2,3 +2,9 @@
 tokens.zsh
 vendor/
 .slim/
+.scratch/
+
+# learning-loop ledgers are per-host local (untracked) — capture churn must
+# never be committed by accident (owner decision 2026-12-16)
+docs/opencode-learnings.md
+docs/opencode-heals.md

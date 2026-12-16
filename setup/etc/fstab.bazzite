@@ -1,0 +1,17 @@
+# NFS mounts for Bazzite hosts. On ostree / is read-only, so mount points
+# live under /var/mnt (the Fedora Atomic convention) instead of the base
+# file's /mnt paths. This family file REPLACES setup/etc/fstab when present
+# (see sync_fstab in setup/lib.sh).
+#
+# The share is Macadamia's emulation library (roms/saves, 393G). Options:
+#   x-systemd.automount  mount on first access, retried per access — a NAS
+#                        that is down at boot never blocks boot nor leaves
+#                        the mount silently absent (nofail + no retry was
+#                        the old failure mode on cashew).
+#   soft,timeo=120       fail the access instead of freezing it in D state
+#                        when the NAS disappears mid-session.
+#   actimeo=1800         attribute cache: new roms appear within 30 min.
+# The NAS exports myPlex to cashew/element-windows/Pistachio by client IP;
+# the other Macadamia shares (cloud, NetBackup, ...) are Pistachio-only,
+# so they stay in the base file.
+192.168.0.3:/volume1/myPlex /var/mnt/macadamia/plex nfs nofail,_netdev,x-systemd.automount,soft,timeo=120,noatime,nolock,tcp,actimeo=1800 0 0

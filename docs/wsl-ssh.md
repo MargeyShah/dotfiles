@@ -88,3 +88,19 @@ rewritten.
 mirrored IP (`ssh element` from Windows times out — hairpin; WSL routes only
 *external* traffic to the distro's listeners). Dial the distro from any other
 node.
+
+## Lifecycle: idle stop + wsl start
+
+WSL distros **idle-stop** when nothing keeps them alive. A `connection refused`
+on a distro alias (`element` → :2222, mirrored) is the **expected down-state**,
+not a broken box.
+
+**Never WoL a distro** — the VM has no MAC of its own, and waking the physical
+Windows host does not autostart the distro (no autostart task or Startup entry
+exists). Start it from any fleet box instead:
+
+    ssh <windows-node> 'wsl.exe -d <distro> -- true'
+
+Any `wsl.exe` invocation boots the VM. With `systemd=true`
+(`/etc/wsl.conf [boot]`), sshd listens within seconds; a single connection
+reset right after start is sshd initializing — retry after a few seconds.

@@ -67,7 +67,7 @@ The zsh snippets are loaded in order by `.zshrc`:
 `env.zsh` (host identity) → `init_apps.zsh` (PATH/app runtime) →
 `aliases.zsh` (aliases + keybindings) → `config.zsh` (interactive helpers such
 as `box`, `q`) → `server.zsh` (`is_server`-gated docker-compose helpers) →
-`wsl.zsh` (WSL-only).
+`wsl.zsh` (WSL-only) → `wol.zsh` (wake() WoL helper).
 
 ### OpenCode background service + machines mesh
 
@@ -91,6 +91,12 @@ keeps its own. Existing boxes are **force-taken-over** on install/converge
 Per-OS service shapes, pairing (join strings, Noise link, reset), the worker
 daemon and Basalt provider auth: `docs/opencode-machines.md`. Agent rules:
 `AGENTS.md` ("OpenCode service + shared config").
+
+Basalt (the self-hosted LLM server) on element-windows is managed by
+`setup/basalt/basalt.ps1` — a single script (install/update/configure/
+restart/daemon/status; plus the elevated `power`/`power-tasks` modes for the
+GPU cap — `power-tasks` registers the merged `basalt-power` task once,
+elevated); Windows-only, not part of the install paths.
 
 ## Bazzite
 

@@ -1,30 +1,157 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "default_agent": "orchestrator",
   "permissions": [
-    { "action": "external_directory", "resource": "~/.scripts", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/.scripts/*", "effect": "allow" },
-    { "action": "read", "resource": "~/.scripts", "effect": "allow" },
-    { "action": "read", "resource": "~/.scripts/*", "effect": "allow" },
-    { "action": "edit", "resource": "~/.scripts", "effect": "allow" },
-    { "action": "edit", "resource": "~/.scripts/*", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/docker", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/docker/*", "effect": "allow" },
-    { "action": "read", "resource": "~/docker", "effect": "allow" },
-    { "action": "read", "resource": "~/docker/*", "effect": "allow" },
-    { "action": "edit", "resource": "~/docker", "effect": "allow" },
-    { "action": "edit", "resource": "~/docker/*", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/projects", "effect": "allow" },
-    { "action": "external_directory", "resource": "~/projects/*", "effect": "allow" },
-    { "action": "read", "resource": "~/projects", "effect": "allow" },
-    { "action": "read", "resource": "~/projects/*", "effect": "allow" },
-    { "action": "edit", "resource": "~/projects", "effect": "allow" },
-    { "action": "edit", "resource": "~/projects/*", "effect": "allow" },
-    { "action": "external_directory", "resource": "/tmp/opencode", "effect": "allow" },
-    { "action": "external_directory", "resource": "/tmp/opencode/*", "effect": "allow" },
-    { "action": "read", "resource": "/tmp/opencode", "effect": "allow" },
-    { "action": "read", "resource": "/tmp/opencode/*", "effect": "allow" },
-    { "action": "edit", "resource": "/tmp/opencode", "effect": "allow" },
-    { "action": "edit", "resource": "/tmp/opencode/*", "effect": "allow" }
+    {
+      "action": "external_directory",
+      "resource": "~/.scripts",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/.scripts/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/.scripts",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/.scripts/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.scripts",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.scripts/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/docker",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/docker/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/docker",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/docker/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/docker",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/docker/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/projects",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/projects/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/projects",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/projects/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/projects",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/projects/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "/tmp/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "/tmp/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "/tmp/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "/tmp/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "/tmp/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "/tmp/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/.config/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "~/.config/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/.config/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "~/.config/opencode/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/opencode",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/opencode/*",
+      "effect": "allow"
+    }
   ],
   "provider": {
     "Element-Win-TextGen": {
@@ -55,7 +182,8 @@
   },
   "plugins": [
     "opencode-mobile-notifications",
-    "oh-my-opencode-slim"
+    "oh-my-opencode-slim",
+    "context-mode"
   ],
   "lsp": true,
   "experimental": {

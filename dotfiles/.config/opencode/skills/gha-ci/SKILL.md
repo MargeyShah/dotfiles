@@ -1,6 +1,11 @@
 ---
 name: gha-ci
-description: Use when touching GitHub Actions workflows, CI triggers, or CI spend in any repo: enforcing tag-only (release/pre-release) triggers instead of branch-based pushes, bounding PR-review action spend with event scoping and concurrency cancellation, and auditing workflow files for burn patterns. Not for general git questions.
+description: >-
+  Use when touching GitHub Actions workflows, CI triggers, or CI spend in any
+  repo: enforcing tag-only (release/pre-release) triggers instead of
+  branch-based pushes, bounding PR-review action spend with event scoping and
+  concurrency cancellation, and auditing workflow files for burn patterns. Not
+  for general git questions.
 ---
 
 # GHA / CI cost discipline

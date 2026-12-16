@@ -1,6 +1,13 @@
 ---
-name: Fleet crypto currency
-description: Use when keeping fleet SSH/TLS cryptography current — post-quantum key exchange (ML-KEM hybrids), SSH key types + naming, multi-account GitHub SSH keys, sshd hardening, traefik TLS options, certificate/key-type audits. Triggers: "post quantum", "update ssh keys", "new github account key", "is our tls/ssh up to date", "hybrid kex", "enable pqc", "key naming for git accounts". Also re-verify fleet crypto when OpenSSH/Traefik/Apple/Windows release PQC changes.
+name: fleet-crypto
+description: >-
+  Use when keeping fleet SSH/TLS cryptography current — post-quantum key
+  exchange (ML-KEM hybrids), SSH key types + naming, multi-account GitHub SSH
+  keys, sshd hardening, traefik TLS options, certificate/key-type audits.
+  Triggers: "post quantum", "update ssh keys", "new github account key", "is
+  our tls/ssh up to date", "hybrid kex", "enable pqc", "key naming for git
+  accounts". Also re-verify fleet crypto when OpenSSH/Traefik/Apple/Windows
+  release PQC changes.
 ---
 
 # Fleet crypto currency — SSH + TLS

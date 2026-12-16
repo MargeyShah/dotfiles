@@ -1,5 +1,5 @@
 ---
-name: New service (media-server)
+name: new-service
 description: Use when adding, setting up, importing, or standing up a new service/stack in the media-server docker repo (~/docker on Pistachio) — "add navidrome", "set up X with traefik", "new service on subdomain Y", "new stack", "import this compose example". Covers gathering routing/secrets/datastore decisions (ASK when the user didn't specify), the just ns / composify build path, Docker secrets (native vs wrapper), Postgres/Valkey/SQLite choice, traefik templates + middleware chains, and stand-up + verification.
 ---
 

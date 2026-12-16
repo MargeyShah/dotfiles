@@ -174,8 +174,8 @@ Service per OS (all start hidden and restart on failure):
   → `ExecStart=%h/.bun/bin/bun %h/.config/opencode/machine-worker.mjs`.
 - macOS: `~/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist`
   (`KeepAlive`, bun).
-- Windows: a hidden `.vbs` loop runs `node machine-worker.mjs`, launched from a
-  Start Menu Startup **`.lnk`** (see below).
+- Windows: the `OpenCodeMachine.exe` supervisor (§4) runs `node machine-worker.mjs`
+  (its stderr carries the `connected; hello sent` evidence).
 
 Every machine runs the pair — worker (above, link to home) + serve (the
 machine's own backend: `opencode serve --service` on :4096, shaped by
@@ -184,7 +184,7 @@ restart-on-failure:
 - Linux/WSL: `~/.config/systemd/user/opencode-serve.service` (the unit in
   §0; `EnvironmentFile=-%h/.config/opencode/serve.env`, e.g.
   `OPENCODE_FLAGS=machines`).
-- Windows: the `OpenCodeServer.vbs` loop in §4.
+- Windows: the `OpenCodeMachine.exe` supervisor in §4 runs `serve --service`.
 - macOS: a `KeepAlive` LaunchAgent alongside the worker plist.
 
 A host with only the worker shows `online` but serves no sessions; a host
@@ -201,24 +201,53 @@ OS**, so the Windows worker prepends Git for Windows' userland
 Windows command fails with `spawn sh ENOENT` and the home drops the link
 (`Lost connection to <machine>`).
 
-## 4. Windows Start Menu entries — `.lnk` whose target is the `.vbs`
+## 4. Windows startup — one Startup entry, one supervisor chain
 
 Windows on this box cannot run a bare `.vbs` from the Startup folder (no `.vbs`
 association -> a logon error). The existing `start_basalt.vbs - Shortcut.lnk`
 is the pattern: a **`.lnk`** in Startup whose **target is the `.vbs`**. Task
-Manager > Startup apps then shows the `.vbs` name ("OpenCode Server",
-"OpenCode Worker"); a `.lnk` that instead targets `wscript.exe` shows as
-"wscript.exe".
+Manager > Startup apps then shows the `.lnk` name ("OpenCode Machine"); a
+`.lnk` that instead targets `wscript.exe` shows as "wscript.exe".
 
-Both loop scripts live in `%USERPROFILE%\.config\opencode`:
-- `OpenCodeServer.vbs` loops `sh.Run <cli.exe> serve --service, 0, True`
-  (the desktop app no longer runs a background server, so the node runs its own
-  managed one from service.json; hidden, restart).
-- `OpenCodeWorker.vbs` loops `sh.Run <node.exe> machine-worker.mjs, 0, True`
-  (hidden, restart).
-- Startup `OpenCode Server.lnk` / `OpenCode Worker.lnk`: `TargetPath` = the
-  matching `.vbs`, no arguments, `WindowStyle = 7`.
+ONE chain (replaces the old two independent vbs restart loops — provisioning
+removes them). Everything lives in `%USERPROFILE%\.config\opencode`:
+
+```
+Startup:  "OpenCode Machine.lnk"        <- the Task Manager > Startup apps name
+  -> OpenCodeMachineHidden.vbs          <- hidden launch: wscript window-style 0,
+                                           one-shot, no wait
+    -> OpenCodeMachine.exe              <- a renamed powershell.exe copy = the
+       -NoProfile -ExecutionPolicy        obvious Task Manager name (the
+       Bypass -File <cfg>\               BasaltMonitor.exe trick); the supervisor
+       opencode-machine.ps1
+       children: opencode.exe serve --service   (the node's own server, :4097)
+                 node.exe machine-worker.mjs    (the machines worker)
+```
+
+Rationale (all e2e-proven on basalt):
+- A resident loop must not live in a closable console window — a bare
+  powershell console under a Startup lnk can be closed and dies with
+  `0xC000013A` (STATUS_CONTROL_C_EXIT). The hidden VBS wrapper is the proven
+  answer; `wscript.exe` stays as a thin hidden host BY DESIGN.
+- The supervisor owns the restart logic (the vbs no longer loops): per-child
+  detection (process name + commandline), a per-child crash guard (5 rapid
+  consecutive restarts -> stretch the interval to 60s + a loud log; reset
+  after 60s of sustained uptime), a single-instance mutex
+  (`Global\opencode-machine`), and one `.prev` rotation per log. Logs in
+  `%LOCALAPPDATA%`: `opencode-server.log` (+ `.log.err`), `opencode-worker.log`
+  (+ `.log.err` — the worker's `connected; hello sent` evidence),
+  `opencode-machine.log` (the supervisor's own actions).
 - Do **not** drop the `.vbs` itself into Startup.
+
+The server exe is resolved **per start** (never cached): prefer the newest
+desktop-app-bundled CLI — `%APPDATA%\rune-opencode\cli\*\opencode-cli.exe`,
+newest `LastWriteTime` wins (version-dir names don't name-sort reliably) —
+with npm `@opencode/cli` as fallback. Child detection adopts ANY
+`opencode.exe` OR `opencode-cli.exe` process running `serve`, so the app's
+own local server on :4097 (a detached `opencode-cli.exe serve --service`) is
+adopted, not fought. Reason: the desktop app auto-updates its bundled CLI, so
+the version always matches the app's "local server" expectation — running the
+npm binary (v2.5.1) instead triggers the app's version-mismatch warning.
 
 ## Basalt provider auth — per-host credential store
 
@@ -319,10 +348,12 @@ rules in `AGENTS.md`):
   auto-connects when opencode runs there (a Distrobox shares `$HOME`).
 - **Windows** — provisioned from the WSL distro (`wsl_outbound_opencode`): the
   shared config is copied to `%USERPROFILE%\.config\opencode`, the CLI is kept
-  current via npm, and two hidden `.vbs` loops (its own `serve --service` +
-  the machines worker) are launched at logon by Startup `.lnk`s whose target
-  is the `.vbs` (so Task Manager > Startup apps shows the name, not
-  `wscript.exe` — see §4). `wsl_ensure_host_loopback` also sets
+  current via npm, and ONE startup chain is launched at logon: Startup `.lnk`
+  ("OpenCode Machine") -> hidden `.vbs` -> `OpenCodeMachine.exe` supervisor (a
+  renamed powershell.exe copy) running the pair (its own `serve --service` +
+  the machines worker) with crash-guarded restarts — one obvious Task Manager
+  entry with the process tree under it, not scattered wscript/Bun/node (see
+  §4). `wsl_ensure_host_loopback` also sets
   `[experimental] hostAddressLoopback=true` in `.wslconfig` so the Windows
   host can reach the distro's server at the shared LAN IP (mirrored-networking
   hairpin).

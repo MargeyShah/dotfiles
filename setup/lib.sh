@@ -491,7 +491,7 @@ app_base() {
         sudo apt upgrade -y
         sudo apt install -y build-essential procps curl file gzip unzip wget cpio \
             ca-certificates zsh apt-transport-https gnupg git gettext ninja-build cmake gpg \
-            libclang-dev
+            libclang-dev python3
     fi
 }
 
@@ -1495,10 +1495,11 @@ wsl_ensure_host_loopback() {
 
 # Provision the Windows host as its own opencode node: copy the shared config
 # (the CLI and the desktop client both read %USERPROFILE%\.config\opencode), keep
-# the CLI current via npm (the existing install), and drop a restart-loop
-# launcher in the per-user Startup folder so it starts at logon — no admin
-# needed, and it shows in Task Manager > Startup apps. WSL-only, local-only,
-# idempotent.
+# the CLI current via npm (the existing install), and drop ONE startup chain in
+# the per-user Startup folder ("OpenCode Machine.lnk" -> hidden vbs ->
+# OpenCodeMachine.exe supervisor, which keeps `opencode serve` + the machines
+# worker up) so it starts at logon — no admin needed, and Task Manager shows
+# one obvious entry. WSL-only, local-only, idempotent.
 wsl_outbound_opencode() {
     [[ "$OS" == "wsl" ]] || return 0
     [ -n "$WIN_PS" ] || return 0
@@ -1510,46 +1511,72 @@ wsl_outbound_opencode() {
     cfg_src="$PROJECT_DIR/dotfiles/.config/opencode/opencode.json"
     [ -f "$cfg_src" ] || return 0
 
-    # Shared config (both the CLI and the desktop client read it).
+    # Shared config (both the CLI and the desktop client read it) MINUS the
+    # dir policies: Windows' directory layout differs, so the Unix-path
+    # permissions block is stripped on copy. Agent definitions and
+    # structure (slim json, contract, commands, skills, plugins) are shared as-is.
     mkdir -p "$win_dir/.config/opencode"
-    cp -f "$cfg_src" "$win_dir/.config/opencode/opencode.json"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$cfg_src" "$win_dir/.config/opencode/opencode.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d.pop("permissions", None)
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=2)
+    f.write("\n")
+PY
+    else
+        cp -f "$cfg_src" "$win_dir/.config/opencode/opencode.json"
+    fi
+    local a
+    for a in oh-my-opencode-slim.json AGENTS.md; do
+        [ -f "$PROJECT_DIR/dotfiles/.config/opencode/$a" ] &&
+            cp -f "$PROJECT_DIR/dotfiles/.config/opencode/$a" "$win_dir/.config/opencode/$a"
+    done
+    local d
+    for d in commands skills plugins oh-my-opencode-slim; do
+        [ -d "$PROJECT_DIR/dotfiles/.config/opencode/$d" ] && {
+            mkdir -p "$win_dir/.config/opencode/$d"
+            cp -rf "$PROJECT_DIR/dotfiles/.config/opencode/$d/." "$win_dir/.config/opencode/$d/"
+        }
+    done
 
     # Keep the CLI current via npm (how the Windows host already installs it).
     "$WIN_PS" -NoProfile -NonInteractive -Command \
         'if (Get-Command npm -ErrorAction SilentlyContinue) { & npm install -g "@opencode/cli@latest" 2>$null | Out-Null }' \
         2>/dev/null || true
 
-    # Hidden start-at-logon launchers. Windows cannot run a bare .vbs from the
-    # Startup folder, so the loop scripts live in %USERPROFILE%\.config\opencode
-    # and Startup holds a .lnk per script whose TARGET is the .vbs (as
-    # start_basalt.vbs does): Task Manager > Startup apps then shows the .vbs
-    # name, not wscript.exe. The desktop app no longer runs a background server,
-    # so the node runs its own `opencode serve --service` (reading service.json;
-    # it binds 0.0.0.0 on OPENCODE_WIN_PORT and shares the mirrored LAN IP with
-    # the WSL distro, so they cannot share a port).
+    # ONE hidden start-at-logon supervisor chain (replaces the two independent
+    # vbs restart loops): Startup "OpenCode Machine.lnk" -> OpenCodeMachineHidden.vbs
+    # (hidden launch, wscript window-style 0 — a resident loop must not live in
+    # a closable console window; 0xC000013A lesson, basalt.ps1) -> OpenCodeMachine.exe
+    # (a renamed powershell.exe copy = the obvious Task Manager name) running
+    # opencode-machine.ps1, which keeps the pair up with crash-guarded restarts.
+    # Windows cannot run a bare .vbs from the Startup folder, so Startup holds a
+    # .lnk whose TARGET is the .vbs (as start_basalt.vbs does): Task Manager >
+    # Startup apps then shows the chain name, not wscript.exe. The desktop app
+    # no longer runs a background server, so the node runs its own
+    # `opencode serve --service` (reading service.json; it binds 0.0.0.0 on
+    # OPENCODE_WIN_PORT and shares the mirrored LAN IP with the WSL distro, so
+    # they cannot share a port).
     cfg="$win_dir/.config/opencode"
     startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
     mkdir -p "$cfg" "$startup"
-    {
-        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
-        printf 'exe = sh.ExpandEnvironmentStrings("%%APPDATA%%") & "\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\r\n'
-        printf 'q = Chr(34)\r\n'
-        printf 'Do\r\n'
-        printf '  sh.Run q & exe & q & " serve --service", 0, True\r\n'
-        printf '  WScript.Sleep 5000\r\n'
-        printf 'Loop\r\n'
-    } > "$cfg/OpenCodeServer.vbs"
-    {
-        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
-        printf 'exe = sh.ExpandEnvironmentStrings("%%ProgramFiles%%") & "\\nodejs\\node.exe"\r\n'
-        printf 'd = sh.ExpandEnvironmentStrings("%%USERPROFILE%%") & "\\.config\\opencode\\machine-worker.mjs"\r\n'
-        printf 'q = Chr(34)\r\n'
-        printf 'Do\r\n'
-        printf '  sh.Run q & exe & q & " " & q & d & q, 0, True\r\n'
-        printf '  WScript.Sleep 5000\r\n'
-        printf 'Loop\r\n'
-    } > "$cfg/OpenCodeWorker.vbs"
     cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
+    cp -f "$PROJECT_DIR/setup/opencode/opencode-machine.ps1" "$cfg/opencode-machine.ps1"
+    # Hidden launcher (basalt BasaltPowerHidden.vbs shape): one-shot, hidden
+    # (window-style 0), no wait (False) — the restart loops live in
+    # opencode-machine.ps1, so no loop is needed here. Paths resolve at runtime
+    # (the old vbs convention), so the file is user-independent.
+    {
+        printf " ' OpenCode Machine supervisor - hidden launcher (the Startup lnk target).\r\n"
+        printf " ' Generated by setup/lib.sh (wsl_outbound_opencode); do not edit by hand.\r\n"
+        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
+        printf 'q = Chr(34)\r\n'
+        printf 'dir = sh.ExpandEnvironmentStrings("%%USERPROFILE%%") & "\\.config\\opencode"\r\n'
+        printf 'cmd = q & dir & "\\OpenCodeMachine.exe" & q & " -NoProfile -ExecutionPolicy Bypass -File " & q & dir & "\\opencode-machine.ps1" & q\r\n'
+        printf 'sh.Run cmd, 0, False\r\n'
+    } > "$cfg/OpenCodeMachineHidden.vbs"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
     # machines.json holds the home link key — secret; match the Linux 600
     # convention (install audit F5).
@@ -1565,19 +1592,56 @@ wsl_outbound_opencode() {
     # service.json holds the server password — secret; 600 like the Linux twin
     # (ensure_opencode_service_json), install audit F5.
     chmod 600 "$cfg/service.json"
+    # Migration from the two-loop chain: the old Startup entries + vbs files.
+    # The old loops' CHILD processes are NOT killed here — the orchestrator
+    # handles the live switchover on the host; until then the new supervisor
+    # detects the old children by name + commandline and does not duplicate
+    # them.
     rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
-        "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs"
+        "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs" \
+        "$startup/OpenCode Server.lnk" "$startup/OpenCode Worker.lnk" \
+        "$cfg/OpenCodeServer.vbs" "$cfg/OpenCodeWorker.vbs"
+    # Stage the chain on the Windows side: the renamed powershell.exe copy
+    # (smoke-tested, basalt Ensure-DaemonExe shape), then the ONE Startup lnk.
+    # No stderr suppression: real errors must stay visible in the install log;
+    # expected non-fatal warnings are Write-Host'd (stdout).
     "$WIN_PS" -NoProfile -NonInteractive -Command '
-$sh = New-Object -ComObject WScript.Shell
+$ErrorActionPreference = "Continue"
+$cfg = Join-Path $env:USERPROFILE ".config\opencode"
+$exe = Join-Path $cfg "OpenCodeMachine.exe"
 $startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
-$defs = @{ "OpenCode Server.lnk" = "OpenCodeServer.vbs"; "OpenCode Worker.lnk" = "OpenCodeWorker.vbs" }
-foreach ($name in $defs.Keys) {
-  $lnk = $sh.CreateShortcut((Join-Path $startup $name))
-  $lnk.TargetPath = Join-Path $env:USERPROFILE (".config\opencode\" + $defs[$name])
-  $lnk.WindowStyle = 7
-  $lnk.Save()
+
+# (1) Renamed powershell.exe copy: the supervisor process shows as
+# "OpenCodeMachine" in Task Manager (the BasaltMonitor.exe trick). A RUNNING
+# supervisor locks its own exe, so a re-run may fail to overwrite it — the
+# existing copy is then already correct; warn and move on (the smoke test
+# below confirms whatever is on disk).
+try {
+    Copy-Item (Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe") $exe -Force -ErrorAction Stop
+} catch {
+    Write-Host "WARN: could not refresh OpenCodeMachine.exe ($($_.Exception.Message)); keeping the existing copy"
 }
-' 2>/dev/null || echo "WARN: could not create Windows Startup shortcuts"
+
+# (2) Smoke test (basalt shape): a powershell.exe run outside its native
+# directory may fail to load the engine; warn (non-fatal), never fail the run.
+try {
+    & $exe -NoProfile -NonInteractive -Command "exit 0" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "WARN: OpenCodeMachine.exe exited $LASTEXITCODE - the powershell.exe copy may not run outside System32\WindowsPowerShell\v1.0; the Startup chain may not start the supervisor"
+    }
+} catch {
+    Write-Host "WARN: OpenCodeMachine.exe smoke test failed: $($_.Exception.Message); the Startup chain may not start the supervisor"
+}
+
+# (3) The ONE Startup lnk: target = the hidden vbs, WindowStyle = 7 (the
+# convention the docs describe).
+$sh = New-Object -ComObject WScript.Shell
+$lnk = $sh.CreateShortcut((Join-Path $startup "OpenCode Machine.lnk"))
+$lnk.TargetPath = Join-Path $cfg "OpenCodeMachineHidden.vbs"
+$lnk.WindowStyle = 7
+$lnk.Description = "OpenCode Machine: keeps the opencode server + the machines worker up"
+$lnk.Save()
+' || echo "WARN: could not stage the OpenCode Machine startup chain"
 
     # Stay up while on AC.
     "$WIN_PS" -NoProfile -NonInteractive -Command 'powercfg /change standby-timeout-ac 0 2>$null' 2>/dev/null || true
@@ -2099,6 +2163,12 @@ managed_dotfile_links() {
         printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/commands" "$HOME/.config/opencode/commands" 1
         printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/skills" "$HOME/.config/opencode/skills" 1
         printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim" "$HOME/.config/opencode/oh-my-opencode-slim"
+        # Global agent contract (workspace/scratch + output labels/vocabulary)
+        # — small always-on layer every session on every known host reads.
+        printf '%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"
+        # Plugins dir (auto-loaded by OpenCode; basalt-busy-wait lives
+        # there). Force-takeover like commands/skills.
+        printf '%s\t%s\t%s\n' "$PROJECT_DIR/dotfiles/.config/opencode/plugins" "$HOME/.config/opencode/plugins" 1
     fi
     for f in "$PROJECT_DIR"/dotfiles/zsh/*; do
         printf '%s\t%s\n' "$f" "$HOME/.local/share/zinit/snippets/${f##*/}"
@@ -2192,14 +2262,26 @@ ensure_dotfile_links() {
 
     clear_opencode_local_config
 
-    # Dangling links for files the repo no longer has (their old names are not
-    # in the pair list above). A link is managed only when its target is inside
-    # the repo — a dangling user link is left alone.
+    # Dangling links for files the repo no longer has. Derived from
+    # managed_dotfile_links — the single source of truth for the managed dst
+    # list — so a repo-side removal of ANY managed entry (opencode.json, the
+    # commands/skills/plugins/oh-my-opencode-slim/AGENTS.md assets, zshrc, ssh
+    # config, ...) is pruned here, not just a hand-picked few. A link is managed
+    # only when its target is inside the repo; a dangling user link is left alone.
     local l
-    for l in "$HOME/.config/kitty" "$HOME/.config/zellij" "$HOME/.config/starship.toml" \
-             "$HOME/.config/opencode/opencode.json" \
-             "$HOME/.zshrc" "$HOME/.ssh/config" \
-             "$HOME"/.local/share/zinit/snippets/*; do
+    while IFS=$'\t' read -r _lsrc l _lforce; do
+        [ -n "$l" ] || continue
+        [ -L "$l" ] || continue
+        [[ "$(readlink "$l")" == "$PROJECT_DIR"/* ]] || continue
+        if [ ! -e "$l" ]; then
+            rm -f "$l"
+            echo "Pruned dangling link $l (removed from the repo)."
+            re=$((re+1))
+        fi
+    done < <(managed_dotfile_links)
+    # Snippet links are per-file: a snippet removed from the repo is no longer
+    # emitted by the glob above, so sweep the host snippets dir to prune it too.
+    for l in "$HOME"/.local/share/zinit/snippets/*; do
         [ -L "$l" ] || continue
         [[ "$(readlink "$l")" == "$PROJECT_DIR"/* ]] || continue
         if [ ! -e "$l" ]; then
@@ -2352,16 +2434,37 @@ nvim_handroll() {
     ln -sfn "$NVIM_HANDROLL_SRC/nvim-handroll" "$HOME/.config/nvim"
 }
 
-# Sync system config (fstab + crontabs) from the repo, deduping existing lines.
-sync_system_config() {
+# Sync the repo-managed fstab lines, deduping existing ones. The family file
+# (setup/etc/fstab.<FAMILY>) REPLACES the base file when present: Bazzite's
+# ostree / is read-only, so its mounts live under /var/mnt while the base
+# file's /mnt paths assume a writable root. Creates missing mount points and
+# reloads the generator so the units arm; the actual mount is left to unit
+# semantics (boot pull-in, or x-systemd.automount on access) and to callers
+# that need an eager mount (app_system_host_config runs mount -a).
+sync_fstab() {
     step "system: fstab"
     # Drop deprecated mount lines (renamed mount points) before re-adding.
     if [ -f /etc/fstab ]; then
         sudo sed -i '/\/disks\/pistachio\//d' /etc/fstab
     fi
+    local f line mnt
+    f="$PROJECT_DIR/setup/etc/fstab.$FAMILY"
+    [ -f "$f" ] || f="$PROJECT_DIR/setup/etc/fstab"
     while IFS= read -r line; do
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
         append_if_missing "$line" /etc/fstab
-    done < "$PROJECT_DIR/setup/etc/fstab"
+        # Ensure the mount point exists (field 2; skip device fields like 'none').
+        mnt="$(awk '{ print $2 }' <<<"$line")"
+        if [[ "$mnt" == /* ]]; then
+            sudo mkdir -p "$mnt"
+        fi
+    done < "$f"
+    sudo systemctl daemon-reload
+}
+
+# Sync system config (fstab + crontabs) from the repo, deduping existing lines.
+sync_system_config() {
+    sync_fstab
 
     step "system: crontab (root)"
     local root_file
@@ -3061,6 +3164,7 @@ provision_container() {
 
 # Core host steps: run for every Bazzite profile.
 bazzite_core() {
+    sync_fstab
     install_podman_docker
     install_host_zsh
     grant_flameshot_portal

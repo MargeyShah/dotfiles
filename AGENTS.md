@@ -31,12 +31,14 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
     its own; see "OpenCode service + shared config"). Force-takeover: an existing
     box's real file is backed up and replaced, and a stale local
     `commands/`/`skills/`/`plugins/` set is backed up and cleared.
-  - `.config/opencode/{commands,skills}/` + `.config/opencode/oh-my-opencode-slim/`
+  - `.config/opencode/{commands,skills,plugins}/` + `.config/opencode/oh-my-opencode-slim/`
     — the top-level agent-pattern assets (owner decision 2026-12-11: the
     pattern lives top level, dir-level `.opencode` configs are cleaned up):
     global command shims (impeccable + the caveman family), user skills
     (impeccable — engine binaries bootstrap per-host via the `~/.impeccable`
-    cache —, gha-ci, the caveman family), and the slim designer append
+    cache —, gha-ci, the caveman family, the vendored ctx-doctor/ctx-stats/
+    ctx-upgrade from the context-mode package so they surface as slash
+    suggestions), and the slim designer append
     (impeccable lane usage, any app). Same fleet gate + force-takeover as
     opencode.json — the repo copies are the consolidated superset; backups
     land in BACKUP_DIR.
@@ -63,8 +65,10 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 
 `app_opencode_service()` (`setup/lib.sh`) installs the fleet's opencode
 background service — **fleet hosts only** (`is_known_host`) — systemd `--user`
-on Linux/WSL, a launchd agent on macOS, and (from the WSL distro) hidden `.vbs`
-Startup launchers on the Windows host — plus the machines worker daemon that
+on Linux/WSL, a launchd agent on macOS, and (from the WSL distro) a hidden
+`.vbs` Startup launcher chain on the Windows host (lnk -> vbs ->
+`OpenCodeMachine.exe` supervisor; its server exe resolved per start — prefer
+the desktop-app-bundled CLI, fallback npm) — plus the machines worker daemon that
 makes a paired peer `online`. Every fleet host runs its own managed server:
 `opencode serve --service` reads `~/.config/opencode/service.json` (hostname
 `0.0.0.0`, `OPENCODE_PORT`; the Windows node `OPENCODE_WIN_PORT`) so the host can
@@ -78,6 +82,11 @@ The server's Basic password is derived from the docker secret
 committed and never rotates. Host lists live in `dotfiles/zsh/env.zsh`.
 Machine pairing (join strings, the Noise link, reset) is documented in
 `docs/opencode-machines.md`.
+
+Agent-asset propagation (verify per host after changes):
+- `dotfiles/.config/opencode/{commands,skills,oh-my-opencode-slim,plugins}` are the single source. Linux fleet hosts get them as managed force-takeover symlinks (`managed_dotfile_links`) at install/`dotfilesup` time; Windows hosts get recursive COPIES via `wsl_outbound_opencode()` — its copy list now includes `plugins/` (auto-loaded; `basalt-busy-wait.js` lives there). New assets reach a Windows box only when its WSL distro re-runs that provisioning; if the distro is unreachable, hand-transfer from any fleet box is the stopgap.
+- The `ctx-doctor`/`ctx-stats`/`ctx-upgrade` skills are VENDORED from the context-mode npm package (`~/.cache/opencode/npm/context-mode@latest/*/node_modules/context-mode/skills/`) so they surface as slash suggestions — the plugin registers its tools in-memory only. Re-vendor when context-mode updates.
+- 2026-12-16: element-windows lacked the vendored ctx-* skills (its config copy predated vendoring and the element distro was unreachable for a re-run); hand-transferred meanwhile — motivates the verify-per-host rule.
 
 ## The SSH roster — q() / fzf
 
@@ -107,10 +116,20 @@ Entry conventions:
 - Use `HostKeyAlias <alias>` when the dial address is not the host's name
   (WSL portproxy, tunnels). Register the host key once per box:
   `<alias> <keytype base64>` in `~/.ssh/known_hosts`.
+- A box that is unreachable ("no route" / refused) is likely asleep or sshd-down,
+  not broken: `wake <host>` sends WoL from `WOL_MACS` (env.zsh) and polls ssh
+  patiently (180s) before anything is declared down. WSL distros are the
+  exception — they idle-stop by design and WoL cannot reach them (see "WSL
+  fleet boxes — SSH both ways").
 
 ## WSL fleet boxes — SSH both ways
 
 Rules; full mechanics + exact netsh/PowerShell commands in `docs/wsl-ssh.md`.
+
+WSL distros **idle-stop by design**: ssh-refused on a distro alias is the
+expected down-state. WoL cannot reach a distro (no MAC) and waking the Windows
+host does not autostart it — start via `wsl.exe` from the Windows host
+(`docs/wsl-ssh.md`, "Lifecycle: idle stop + wsl start").
 
 There is **no Windows-side installer**: `fresh_install.sh` targets
 `mac|ubuntu|wsl|bazzite` (Windows is not a family). The Windows host is
@@ -121,8 +140,9 @@ enough). A box that never ran the distro's install — or whose `app_ssh()` was
 skipped — leaves Windows unprovisioned; re-run the distro install (or
 `dotfilesup`). `wsl_outbound_opencode()` (from `app_opencode_service()`) also
 provisions the Windows host as its own opencode node — config + npm CLI + a
-local `opencode serve` and the machines worker, each launched by a hidden `.vbs`
-loop via a Startup `.lnk` — see "OpenCode service + shared config".
+local `opencode serve` and the machines worker, kept up by ONE supervisor
+chain: a Startup `.lnk` ("OpenCode Machine") -> hidden `.vbs` ->
+`OpenCodeMachine.exe` running `opencode-machine.ps1` — see "OpenCode service + shared config".
 
 - The WSL box's **networking mode** (`networkingMode` in `.wslconfig`, detected
   by comparing the distro's primary IP with the Windows host's LAN IP) decides

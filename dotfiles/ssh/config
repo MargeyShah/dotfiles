@@ -91,3 +91,4 @@ Host Element-Windows element-windows
 # URLs per org (`git config --global url."git@github-<account>:".insteadOf`).
 Host github.com
     IdentityFile ~/.ssh/id_ed25519_github_margeyshah
+    IdentitiesOnly yes

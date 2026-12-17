@@ -1,0 +1,61 @@
+# examples/inventory-hosts.example — static-inventory shape reference.
+#
+# The fleet's REAL inventory is generated at runtime by
+# ansible/inventory/fleet.py (DRY — AGENTS.md): it DERIVES from
+# dotfiles/ssh/config + dotfiles/zsh/env.zsh, never from a hand-edited
+# second roster. This file shows the group shape that generator produces,
+# for reference. To use it as a static inventory, copy it to a .yml name
+# (ansible's inventory auto-detection keys off the extension):
+#
+#   cp examples/inventory-hosts.example /tmp/fleet-static.yml
+#   ansible-playbook -i /tmp/fleet-static.yml ansible/setup.yml
+#
+# Hostvars (ansible_host, ansible_user, ansible_port, wol_mac, ...) are
+# resolved by the generator from the roster / gitignored wake.env — they are
+# NOT restated here (and MACs never appear in committed files).
+
+all:
+  children:
+    # Every Host block with a HostName in dotfiles/ssh/config.
+    rostered:
+      hosts:
+        Pistachio:        # -> ansible_host/ansible_user/... from the roster
+        Macadamia:
+        cashew:
+        Pine:
+        element:
+        Element-Windows:
+        Element-Bazzite:
+        homeassistant:
+    # One group per `export HOSTS_<X>=(...)` list in dotfiles/zsh/env.zsh
+    # (name lowercased). Members without a roster block are warned about.
+    linux:
+      hosts:
+        Pistachio:
+        Macadamia:
+        Element-Bazzite:
+        cashew:
+        homeassistant:
+    mac:
+      hosts:
+        FR95FPVKK6:       # work laptop: dials in, never a dial target
+        Pine:
+    server:
+      hosts:
+        Pistachio:
+    work_mac:
+      hosts:
+        FR95FPVKK6:
+    wsl:
+      hosts:
+        Element-Windows:
+    pistachio:
+      hosts:
+        Pistachio:
+    # Rostered hosts whose WAKE_MAC_* resolves in the gitignored
+    # dotfiles/fleet/wake.env (runtime-only). Empty when wake.env is absent.
+    wakeable:
+      hosts:
+        Element-Windows:  # wol_mac resolved at runtime — never committed
+        cashew:
+        Pine:

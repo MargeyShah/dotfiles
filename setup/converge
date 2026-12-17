@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# setup/converge — fleet convergence entrypoint (docs/ansible-fleet.md).
+#
+#   setup/converge [ansible-playbook args...]
+#
+#   (no args)                  -> common only (the wake pass is opt-in)
+#   --tags wake                -> wake the fleet first (WoL + wait)
+#   --tags wake,common         -> wake, then configure
+#   --limit / --check / ...    -> passed straight through to ansible-playbook
+#
+# Secrets: single source = self-hosted Vaultwarden via the bw CLI (Bitwarden).
+# This script only manages the SESSION — playbooks fetch secret values at
+# runtime (community.general.bitwarden lookup / `bw get`). Zero secret bytes
+# are committed. Unattended runs should prefer API-key login (`bw login
+# --apikey`); in hook context this script NEVER prompts: it reuses an
+# existing BW_SESSION, else headlessly unlocks with BW_PASSWORD
+# (`bw unlock --passwordenv`), else warns and continues WITHOUT secrets.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+log()  { printf 'converge: %s\n' "$*"; }
+warn() { printf 'converge: WARNING: %s\n' "$*" >&2; }
+
+BW_OPENED_SESSION=0
+cleanup() {
+    if (( BW_OPENED_SESSION )) && command -v bw >/dev/null 2>&1; then
+        bw lock >/dev/null 2>&1 \
+            || warn "bw lock failed — session may linger until Vaultwarden expiry"
+    fi
+}
+trap cleanup EXIT
+
+if ! command -v bw >/dev/null 2>&1; then
+    warn "bw (Bitwarden CLI) not on PATH — running WITHOUT secrets (non-secret work continues)"
+elif [[ -n "${BW_SESSION:-}" ]]; then
+    log "reusing existing BW_SESSION (session not opened here — nothing to lock)"
+elif [[ -n "${BW_PASSWORD:-}" ]]; then
+    if session="$(bw unlock --passwordenv BW_PASSWORD --raw 2>/dev/null)"; then
+        export BW_SESSION="$session"
+        BW_OPENED_SESSION=1
+        log "bw session opened via BW_PASSWORD (will lock on exit)"
+    else
+        warn "bw unlock --passwordenv BW_PASSWORD failed — running WITHOUT secrets"
+    fi
+else
+    warn "no BW_SESSION and no BW_PASSWORD — interactive 'bw unlock' is NOT acceptable here; running WITHOUT secrets"
+fi
+
+# Ansible only auto-discovers ./ansible.cfg — point it at the repo config so
+# pipelining/retry-files settings apply. -i stays explicit (entrypoint contract).
+export ANSIBLE_CONFIG="$REPO_ROOT/ansible/ansible.cfg"
+
+log "ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml $*"
+rc=0
+ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml "$@" || rc=$?
+log "ansible-playbook exit: $rc"
+exit "$rc"

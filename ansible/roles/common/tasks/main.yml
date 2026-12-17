@@ -1,0 +1,35 @@
+---
+# roles/common — Phase 1 skeleton (docs/ansible-fleet.md).
+#
+# This is deliberately NOT a port of setup/lib.sh: it is the minimum real
+# role that proves the ansible path end-to-end (facts, version gate, a
+# managed file). Future phases migrate the lib.sh app_* families here
+# incrementally — see the design doc.
+
+- name: Gather facts (python version gate + distribution facts for the marker)
+  ansible.builtin.setup:
+
+# ansible-core 2.20 needs Python 3.9+ on the target. Macadamia is known to
+# run 3.8 — fail with a clear message instead of an obscure interpreter error.
+- name: Assert the target runs Python 3.9+ (ansible-core 2.20 requirement)
+  ansible.builtin.assert:
+    that:
+      - ansible_python_version is version('3.9', '>=')
+    fail_msg: >-
+      {{ inventory_hostname }} runs Python {{ ansible_python_version }}, but
+      fleet targets require Python 3.9+ for ansible-core 2.20. Upgrade the
+      target's python3 (or set ansible_python_interpreter to a 3.9+ binary).
+      Known offender: Macadamia (3.8).
+    success_msg: "{{ inventory_hostname }}: Python {{ ansible_python_version }} OK"
+
+- name: Ensure the fleet marker directory exists
+  ansible.builtin.file:
+    path: "{{ fleet_marker_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Template the fleet marker file
+  ansible.builtin.template:
+    src: ansible-facts.j2
+    dest: "{{ fleet_marker_file }}"
+    mode: "0644"

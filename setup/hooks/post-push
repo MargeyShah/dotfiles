@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# setup/hooks/post-push — fleet convergence trigger (docs/ansible-fleet.md).
+#
+# After a push to main: run setup/converge from the repo root, tee everything
+# to ~/.local/state/fleet-converge.log. A non-zero converge exit must NOT
+# break the push (it already happened) — it is logged visibly instead. The
+# default converge run is common-only; to also wake the fleet in the same run
+# the invoker passes tags, e.g. `setup/converge --tags wake,common` (the
+# hook below stays tag-free per its contract — see the design doc).
+# Traefik is deliberately bypassed: convergence is LAN-only (owner decision).
+#
+# INSTALL (a setup step — this file never runs it itself):
+#   git config core.hooksPath setup/hooks
+#
+# NOTE (verified against git 2.53.0): git has NO native post-push hook —
+# `git push` never invokes a file named post-push. This hook is therefore
+# also safe to invoke directly after a push; it re-checks that main was
+# pushed before converging. docs/ansible-fleet.md carries a zsh wrapper
+# snippet that wires it automatically.
+set -uo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null \
+    || (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd))"
+cd "$REPO_ROOT" || exit 0
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+LOG_FILE="$LOG_DIR/fleet-converge.log"
+
+log() { printf 'post-push: %s\n' "$*" >&2; }
+
+# --- pushed-ref check --------------------------------------------------------
+# A post-receive-style invocation passes ref lines on stdin
+# ("<local_ref> <old_sha> <new_sha>"); use them when present. Otherwise fall
+# back to state: we are on main AND origin/main already matches HEAD (a
+# successful push updates the remote-tracking ref in this clone).
+pushed_main=0
+if [[ ! -t 0 ]]; then
+    ref_lines="$(cat 2>/dev/null || true)"
+else
+    ref_lines=""
+fi
+if [[ -n "$ref_lines" ]]; then
+    while read -r local_ref old_sha new_sha; do
+        [[ -n "$local_ref" ]] || continue
+        if [[ "$local_ref" == "refs/heads/main" \
+            && "$new_sha" != "0000000000000000000000000000000000000000" ]]; then
+            pushed_main=1
+        fi
+    done <<< "$ref_lines"
+else
+    branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo '')"
+    if [[ "$branch" == "main" ]] \
+        && [[ "$(git rev-parse main 2>/dev/null)" == "$(git rev-parse origin/main 2>/dev/null)" ]]; then
+        pushed_main=1
+    fi
+fi
+
+if (( ! pushed_main )); then
+    log "not a push to main (or push not reflected in this clone) — skipping convergence"
+    exit 0
+fi
+
+# --- converge (never fatal here: the push already happened) -----------------
+mkdir -p "$LOG_DIR"
+{
+    echo "=== post-push converge $(date -Is) (branch: main) ==="
+    "$REPO_ROOT/setup/converge" 2>&1
+    rc=$?
+    echo "=== converge exit: $rc ==="
+    exit "$rc"
+} | tee -a "$LOG_FILE"
+rc=${PIPESTATUS[0]}
+
+if (( rc != 0 )); then
+    log "converge exited $rc — details in $LOG_FILE (the push itself is unaffected)"
+fi
+exit 0

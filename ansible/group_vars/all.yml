@@ -1,0 +1,12 @@
+---
+# ansible/group_vars/all.yml — fleet-wide NON-SECRET facts (MDAD lesson:
+# group_vars/all.yml is the fleet-wide default layer; per-group facts go in
+# group_vars/<group>.yml, per-host overrides in host_vars/<host>.yml — and
+# secrets NEVER go in any of them; they are fetched at runtime from
+# Vaultwarden via the bw CLI, see docs/ansible-fleet.md).
+#
+# Host lists are NOT restated here: the inventory derives them from
+# dotfiles/ssh/config + dotfiles/zsh/env.zsh at runtime (DRY — AGENTS.md).
+
+# Repo root on the control node (playbook lives at <root>/ansible/setup.yml).
+fleet_repo_root: "{{ playbook_dir | dirname }}"

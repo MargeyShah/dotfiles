@@ -1,0 +1,18 @@
+---
+# ansible/requirements.yml — pinned collection dependencies (MDAD style).
+#
+# Install / refresh:
+#   ansible-galaxy collection install -r ansible/requirements.yml
+#
+# NOTE: on some fleet boxes a stale community.general (3.0.0) sits in
+# ~/.ansible/collections and SHADOWS the newer system copy (collection paths
+# are searched user-dir first). The install above refreshes it. The bitwarden
+# lookup (Phase 2 secrets) requires community.general >= 5.4.0.
+
+collections:
+  # Future phases (synchronize and friends); unused by Phase 1.
+  - name: ansible.posix
+    version: ">=1.5.1"
+  # wakeonlan module (wake tag) + bitwarden lookup (Phase 2 secrets, >= 5.4.0).
+  - name: community.general
+    version: ">=5.4.0"

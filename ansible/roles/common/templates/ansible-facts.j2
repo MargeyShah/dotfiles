@@ -1,0 +1,9 @@
+# Managed by ansible (roles/common) — Phase 1 fleet marker.
+# Regenerated on every converge; do not edit by hand.
+# Source: ansible/roles/common/templates/ansible-facts.j2
+fleet_host: {{ inventory_hostname }}
+fleet_aliases: {{ fleet_aliases | default([inventory_hostname]) | join(' ') }}
+fleet_distribution: {{ ansible_distribution | default('unknown') }}
+fleet_distribution_version: {{ ansible_distribution_version | default('unknown') }}
+fleet_python: {{ ansible_python_version | default('unknown') }}
+generated_by: ansible setup.yml (converge)

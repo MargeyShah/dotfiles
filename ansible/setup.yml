@@ -1,0 +1,58 @@
+---
+# ansible/setup.yml — the fleet convergence orchestrator (docs/ansible-fleet.md).
+#
+#   setup/converge                     default run -> common only
+#   setup/converge --tags wake         wake pass only (WoL + wait_for_connection)
+#   setup/converge --tags wake,common  wake the fleet, then configure it
+#
+# The generated inventory (ansible/inventory/fleet.py) never includes the
+# control node, so `hosts: all` IS the fleet — no localhost guard needed.
+#
+# Wake tasks carry TWO gates: the `wake` tag (so --tags filters isolate them)
+# and an explicit ansible_run_tags check (so a default run never sends magic
+# packets — ansible_run_tags is ['all'] when no --tags is given, which does
+# not contain 'wake').
+
+- name: Wake pass — bring down fleet hosts up (opt-in via --tags wake)
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    # wakeable membership == wol_mac resolved (inventory invariant); the extra
+    # `wol_mac is defined` guard on the packet task keeps it safe if that ever
+    # drifts.
+    - name: Send the WoL magic packet
+      community.general.wakeonlan:
+        mac: "{{ wol_mac }}"
+      delegate_to: localhost
+      when:
+        - "'wakeable' in group_names"
+        - wol_mac is defined
+        - "'wake' in ansible_run_tags"
+      tags:
+        - wake
+
+    # Best effort means opt-in, NOT ignore_errors: a host that never comes up
+    # fails the run loudly instead of converging a blind target later.
+    - name: Wait for ssh to answer
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+        delay: 5
+      when:
+        - "'wakeable' in group_names"
+        - "'wake' in ansible_run_tags"
+      tags:
+        - wake
+
+- name: Steady-state configuration
+  hosts: all
+  gather_facts: false
+
+  roles:
+    # gather_facts stays off at play level (fact gathering is NOT tag-filtered
+    # and would hammer down hosts during a --tags wake run); roles/common
+    # gathers facts itself via an explicit setup task, inheriting the `common`
+    # tag like every other task in the role.
+    - role: common
+      tags:
+        - common

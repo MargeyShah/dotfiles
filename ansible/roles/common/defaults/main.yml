@@ -1,0 +1,7 @@
+---
+# roles/common defaults — Phase 1 skeleton (docs/ansible-fleet.md).
+# Both variables expand on the TARGET host; ansible_user_dir is the home of
+# the connecting user (facts are gathered by the role before first use).
+
+fleet_marker_dir: "{{ ansible_user_dir }}/.config/fleet"
+fleet_marker_file: "{{ fleet_marker_dir }}/ansible-facts"

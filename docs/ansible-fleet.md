@@ -16,7 +16,7 @@ group_vars/host_vars split, examples committed / instance state gitignored.
 ansible/
   ansible.cfg              pipelining on, retry files off, inventory pointer
   requirements.yml         pinned: ansible.posix, community.general (>= 5.4.0)
-  setup.yml                orchestrator: `wake` tag (opt-in) + `common` role
+  setup.yml                orchestrator: `wake` + `common` + `restore` passes
   inventory/
     fleet.py               dynamic inventory DERIVED from the single sources
   group_vars/
@@ -26,10 +26,13 @@ ansible/
       defaults/main.yml    fleet_marker_dir / fleet_marker_file
       tasks/main.yml       Python >= 3.9 assert + managed marker file
       templates/ansible-facts.j2
+    restore/
+      defaults/main.yml    NAS backup source/dest + safety defaults
+      tasks/main.yml       rsync pull — dry-run default, --delete opt-in
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
   hooks/
-    post-push              convergence trigger template (install: core.hooksPath)
+    pre-receive            convergence trigger for the bare relay (Trigger flow)
 examples/
   inventory-hosts.example  static inventory shape reference (commented)
 docs/
@@ -60,6 +63,7 @@ ansible-galaxy collection install -r ansible/requirements.yml  # once per box
 setup/converge                     # default: common only
 setup/converge --tags wake         # wake pass only (WoL + wait_for_connection)
 setup/converge --tags wake,common  # wake the fleet, then configure it
+setup/converge --tags restore --limit Pistachio   # NAS restore, dry-run default
 setup/converge --limit Pistachio --check --diff   # args pass through
 ```
 
@@ -85,33 +89,40 @@ setup/converge --limit Pistachio --check --diff   # args pass through
 ## Trigger flow
 
 ```
-git push (main)  ->  setup/hooks/post-push  ->  setup/converge
-                  ->  ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml
+git push relay main  ->  pre-receive hook (bare relay on Pistachio)
+                     ->  detached setup/converge (setsid nohup)
+                     ->  ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml
+                     ->  log: ~/.local/state/fleet-converge.log
 ```
 
+- **pre-receive fires only when THIS repo is a push target.** origin is
+  GitHub-only today, so the wiring is a bare relay on Pistachio — the server
+  convergence runs from anyway:
+
+  ```sh
+  # on Pistachio (documented; the hook never executes this itself):
+  git init --bare ~/repos/dotfiles.git
+  git -C ~/repos/dotfiles.git config core.hooksPath ~/.scripts/setup/hooks
+
+  # from any pushing machine (mesh ssh):
+  git remote add relay margey@192.168.0.2:repos/dotfiles.git
+  git push origin main && git push relay main
+  ```
+
+- **Contract: convergence must never reject a push.** A pre-receive non-zero
+  exit REJECTS the push, so the hook exits 0 ALWAYS: when `refs/heads/main`
+  is updated to a non-zero newrev it spawns `setup/converge` DETACHED
+  (setsid nohup), appends its output to `~/.local/state/fleet-converge.log`,
+  and exits. A converge failure is logged visibly there (header + exit code)
+  and cannot affect the push. Nothing interactive — no prompts, no wrappers.
 - Convergence is **LAN-only**: traefik is deliberately bypassed (owner
   decision) — no public-edge hop, no public exposure of the control plane.
-- The hook runs the DEFAULT converge (common only). Waking the fleet in the
-  same run is the invoker's choice: `setup/converge --tags wake,common`.
-- A non-zero converge exit never breaks the push (it already happened); it is
-  teed to `~/.local/state/fleet-converge.log` and reported visibly.
-- **Install step (documented, not run by the hook):**
-  `git config core.hooksPath setup/hooks` — per box, when the owner decides
-  convergence should be automatic.
-- **git reality check (verified on git 2.53.0): git has no native post-push
-  hook** — `git push` never invokes a file named `post-push`. The hook file is
-  written to the post-push contract and also safe to invoke directly (it
-  re-checks that main was pushed before converging). Recommended wiring — a
-  zsh wrapper, owner's call, this lane does not touch `dotfiles/zsh`:
-
-  ```zsh
-  # after every successful push of main, converge the fleet
-  function gp() {
-      git push "$@" || return
-      [[ "$(git symbolic-ref --quiet --short HEAD)" == main ]] \
-          && "$HOME/.scripts/setup/hooks/post-push"
-  }
-  ```
+- The detached converge runs the DEFAULT (common only). Waking the fleet in
+  the same run is the invoker's choice: `setup/converge --tags wake,common`.
+- Testability: `CONVERGE_SCRIPT` overrides the converge script path (the
+  hook smoke test points it at a stub).
+- History: an earlier draft of this design used a post-push hook; git has no
+  such hook — hence the relay design.
 
 ## Wake flow
 
@@ -141,12 +152,51 @@ Nuances (see AGENTS.md + docs/wake.md):
   has no registry entry; its lifecycle follows the host VM, not magic
   packets).
 
+## Backup & restore
+
+**Backup (existing, server cron):** `setup/cron/root` on the server runs
+daily at 00:00:
+
+```
+rsync -avx -e ssh --delete /home/margey/ \
+    margey@192.168.0.3:/volume1/NetBackup/$(hostname)   <exclude list>
+```
+
+The exclude list (verbatim from the cron): `lidarr/`, `snap/`, `go/`,
+`Downloads/`, `temp/`, `homeassis/`, `.dbus`, `.local/`, `.cache/`, `.nvm/`,
+`.npm/`, `.ansible/`, `.docker/`, `.ssh/`, `.oh-my-zsh/`,
+`.local/share/zinit/`.
+
+**Restore (new, tag-gated role):** `roles/restore` + the third play in
+`setup.yml` runs ONLY with `--tags restore` (double-gated with the same
+`ansible_run_tags` pattern as the wake tasks — a default converge never
+touches the NAS). It pulls the per-host backup directory FROM the NAS back
+TO the host — the same ssh direction the cron uses (the host dials the NAS;
+host -> NAS already works per the cron).
+
+Alias-vs-hostname nuance: the cron names the per-host directory with
+`$(hostname)` — the target's OWN hostname. `restore_src_dir` defaults to
+`/volume1/NetBackup/{{ ansible_hostname }}` (the same fact), but it can
+differ from the roster's ssh alias (e.g. `Element-Windows` vs
+`element-windows`); if a host's backup directory was named differently,
+override `restore_src_dir` in `host_vars` rather than editing the role.
+
+**Safety rules (role + operator):**
+
+1. ALWAYS `--limit` to one host — a restore overwrites the target's home.
+2. Dry-run by DEFAULT: a real run requires `-e restore_confirm=yes`
+   explicitly (a typo'd value can never trigger a real restore).
+3. `--delete` is opt-in-opt-in: only with `-e restore_delete=yes` —
+   restoring must never silently delete live files on the target.
+
 ## Phases
 
 - **Phase 1 (this foundation)**: derived inventory; orchestrator with
-  `wake`/`common` tags; `roles/common` skeleton (Python >= 3.9 assert + a
-  harmless managed marker file); `setup/converge` entrypoint; post-push hook
-  template; docs + examples. Deliberately NOT a port of `setup/lib.sh`.
+  `wake`/`common`/`restore` passes; `roles/common` skeleton (Python >= 3.9
+  assert + a harmless managed marker file); the NAS restore route
+  (`roles/restore`, dry-run by default); `setup/converge` entrypoint;
+  pre-receive relay hook; docs + examples. Deliberately NOT a port of
+  `setup/lib.sh`.
 - **Phase 2+**: migrate the `lib.sh` `app_*` families into roles
   incrementally (one family per change; container-tested per AGENTS.md before
   live runs); secrets via the bitwarden lookup; group_vars/host_vars split per
@@ -172,8 +222,6 @@ Nuances (see AGENTS.md + docs/wake.md):
   `~/.ansible/collections` shadows the newer system copy (user dir is searched
   first). Refresh with `ansible-galaxy collection install -r
   ansible/requirements.yml`; the bitwarden lookup needs >= 5.4.0.
-- **No native post-push hook** in git (2.53.0 verified) — see Trigger flow
-  for the wiring.
 
 ## Examples committed / instance state gitignored
 

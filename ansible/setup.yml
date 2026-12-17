@@ -4,6 +4,9 @@
 #   setup/converge                     default run -> common only
 #   setup/converge --tags wake         wake pass only (WoL + wait_for_connection)
 #   setup/converge --tags wake,common  wake the fleet, then configure it
+#   setup/converge --tags restore --limit <host>
+#                                      restore route (NAS backup -> host;
+#                                      dry-run by default, see roles/restore)
 #
 # The generated inventory (ansible/inventory/fleet.py) never includes the
 # control node, so `hosts: all` IS the fleet — no localhost guard needed.
@@ -56,3 +59,16 @@
     - role: common
       tags:
         - common
+
+- name: Restore pass — pull the NAS backup home (opt-in via --tags restore)
+  hosts: all
+  gather_facts: false
+
+  roles:
+    # Same double-gate pattern as the wake tasks: the `restore` tag isolates
+    # these tasks under --tags filters, and each task additionally checks
+    # ansible_run_tags so a default converge never touches the NAS. roles/restore
+    # gathers facts itself (restore_src_dir needs ansible_hostname).
+    - role: restore
+      tags:
+        - restore

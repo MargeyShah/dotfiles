@@ -1,0 +1,52 @@
+---
+# roles/restore defaults — restore route for the daily rsync backup.
+#
+# Backup source of truth: the server cron (setup/cron/root) runs daily at
+# 00:00:  rsync -avx -e ssh --delete /home/margey/ \
+#           margey@192.168.0.3:/volume1/NetBackup/$(hostname)   <excludes>
+# This role is the RESTORE route: pull the per-host backup directory FROM
+# the NAS back TO the host (same ssh direction the cron uses — the host
+# dials the NAS). See docs/ansible-fleet.md "Backup & restore".
+#
+# SAFETY: runs ONLY with --tags restore (setup.yml gates it); dry-run by
+# DEFAULT; --delete is opt-in-opt-in; always --limit to one host.
+
+restore_src_host: 192.168.0.3        # the NAS (NetBackup volume)
+restore_src_user: margey
+restore_src_base: /volume1/NetBackup
+
+# Nuance: the backup cron names the per-host directory with $(hostname) —
+# the TARGET's own hostname. ansible_hostname is that same hostname, but it
+# can differ from the ssh alias in the roster (e.g. Element-Windows vs
+# element-windows); if a host's backup directory was named differently,
+# override restore_src_dir per host (host_vars) rather than editing this.
+restore_src_dir: "/volume1/NetBackup/{{ ansible_hostname }}"
+
+restore_dest: /home/margey/
+
+# "yes" -> a real run; anything else -> --dry-run is appended (fail-safe:
+# a typo'd value can never trigger a real restore by accident).
+restore_confirm: "no"
+
+# "yes" -> append --delete. NEVER enabled by default: restoring must not
+# silently delete live files on the target.
+restore_delete: "no"
+
+# The cron's exclude list, verbatim.
+restore_excludes:
+  - lidarr/
+  - snap/
+  - go/
+  - Downloads/
+  - temp/
+  - homeassis/
+  - .dbus
+  - .local/
+  - .cache/
+  - .nvm/
+  - .npm/
+  - .ansible/
+  - .docker/
+  - .ssh/
+  - .oh-my-zsh/
+  - .local/share/zinit/

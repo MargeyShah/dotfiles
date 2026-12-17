@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# setup/hooks/pre-receive — fleet convergence trigger (docs/ansible-fleet.md).
+#
+# FIRING PREREQUISITE (honest): pre-receive fires only when THIS repo is a
+# push TARGET. origin is GitHub-only today, so wiring = a bare relay on
+# Pistachio (the server convergence runs from anyway):
+#
+#   git init --bare ~/repos/dotfiles.git
+#   git -C ~/repos/dotfiles.git config core.hooksPath ~/.scripts/setup/hooks
+#   # from any pushing machine (mesh ssh):
+#   git remote add relay margey@192.168.0.2:repos/dotfiles.git
+#   git push origin main && git push relay main
+#
+# (Documented, not executed, by this file — see docs/ansible-fleet.md
+# "Trigger flow".)
+#
+# CONTRACT: a pre-receive non-zero exit REJECTS the push — convergence must
+# never do that. So when refs/heads/main is updated to a non-zero newrev,
+# setup/converge is spawned DETACHED (setsid nohup, output appended to
+# ~/.local/state/fleet-converge.log) and the hook exits 0 ALWAYS. Nothing
+# interactive, ever. A converge failure is logged visibly in that log and
+# cannot break the push.
+#
+# Testability: CONVERGE_SCRIPT overrides the converge path (smoke tests
+# point it at a stub).
+set -uo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null \
+    || (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd))"
+
+CONVERGE_SCRIPT="${CONVERGE_SCRIPT:-$REPO_ROOT/setup/converge}"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+LOG_FILE="$LOG_DIR/fleet-converge.log"
+
+# git passes ref lines on stdin: "<oldrev> <newrev> <refname>".
+main_updated=0
+while read -r _oldrev _newrev _refname; do
+    [[ -n "$_refname" ]] || continue
+    if [[ "$_refname" == "refs/heads/main" \
+        && "$_newrev" != "0000000000000000000000000000000000000000" ]]; then
+        main_updated=1
+    fi
+done
+
+# Not a main update (or nothing on stdin): nothing to converge. Exit 0.
+(( main_updated )) || exit 0
+
+mkdir -p "$LOG_DIR"
+
+# Detached: the push is accepted regardless of what converge does next.
+# The subshell appends a header + the converge exit code to the log.
+setsid nohup bash -c '
+    converge="$1"; log="$2"
+    {
+        echo "=== pre-receive converge $(date -Is) (refs/heads/main updated) ==="
+        "$converge" 2>&1
+        rc=$?
+        echo "=== converge exit: $rc ==="
+    } >> "$log"
+' _ "$CONVERGE_SCRIPT" "$LOG_FILE" >/dev/null 2>&1 &
+
+exit 0

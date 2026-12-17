@@ -1,0 +1,45 @@
+---
+# roles/restore — restore route for the daily rsync backup (server cron:
+# setup/cron/root; docs/ansible-fleet.md "Backup & restore").
+#
+# Pulls the per-host backup directory FROM the NAS (192.168.0.3) TO this
+# host — the same ssh direction the backup cron uses (the host dials the
+# NAS). Runs on the target host; ssh from host -> NAS already works per the
+# cron.
+#
+# SAFETY (read before running):
+#   - the play runs ONLY with --tags restore, and every task below is also
+#     gated on an explicit --tags restore (ansible_run_tags pattern, same as
+#     the wake tasks) — a default converge never touches the NAS;
+#   - dry-run by DEFAULT: a real run requires restore_confirm == "yes"
+#     explicitly (a typo'd value can never trigger a real restore);
+#   - --delete is opt-in-opt-in (restore_delete == "yes") — restoring must
+#     never silently delete live files on the target;
+#   - ALWAYS --limit to one host: this overwrites the target's home.
+#
+#   ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml \
+#       --tags restore --limit <host>          # dry-run (default)
+#   ... -e restore_confirm=yes                 # real run
+#   ... -e restore_delete=yes                  # + --delete (think twice)
+
+- name: Gather facts (restore_src_dir needs ansible_hostname)
+  ansible.builtin.setup:
+  when: "'restore' in ansible_run_tags"
+
+- name: Build the rsync command (dry-run unless restore_confirm == "yes")
+  ansible.builtin.set_fact:
+    restore_rsync_cmd: >-
+      rsync -avx -e ssh
+      {% for excl in restore_excludes %}--exclude={{ excl }} {% endfor %}
+      {% if restore_confirm != "yes" %}--dry-run {% endif %}
+      {% if restore_delete == "yes" %}--delete {% endif %}
+      {{ restore_src_user }}@{{ restore_src_host }}:{{ restore_src_dir }}/
+      {{ restore_dest }}
+  when: "'restore' in ansible_run_tags"
+
+- name: Run the restore rsync
+  ansible.builtin.command:
+    cmd: "{{ restore_rsync_cmd }}"
+  register: restore_run
+  changed_when: restore_confirm == "yes" and restore_run.rc == 0
+  when: "'restore' in ansible_run_tags"

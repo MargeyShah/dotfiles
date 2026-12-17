@@ -20,11 +20,9 @@ export HOSTS_SERVER=( "Pistachio" )
 # laptop dials in, it is never a dial target. Do not "fix" the missing entry.
 export HOSTS_WORK_MAC=( "FR95FPVKK6" )
 
-# Wake-on-LAN MACs for fleet boxes that power off (ssh "no route" = asleep,
-# not broken). Consumed by wake() in wol.zsh; one entry per WoL-capable box.
-typeset -gA WOL_MACS=(
-  [cashew]="<mac>"
-)
+# Wake-on-LAN MACs live in dotfiles/fleet/wake.env (GITIGNORED — never
+# committed; wake.md v2 owner decision). Consumed by setup/wake; the wake()
+# shell function in wol.zsh delegates to it.
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.
 export HOSTS_PISTACHIO=( "Pistachio" )

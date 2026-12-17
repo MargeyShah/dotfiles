@@ -1,0 +1,25 @@
+{
+  "Element-Windows": {
+    "macEnv": "WAKE_MAC_ELEMENT_WINDOWS",
+    "wake": "wol",
+    "probe": { "type": "tcp", "host": "192.168.0.222", "port": 22 }
+  },
+  "element": {
+    "wake": "chain",
+    "chain": ["Element-Windows"],
+    "wsl": { "distro": "Ubuntu-24.04", "via": "Element-Windows" },
+    "probe": { "type": "tcp", "host": "192.168.0.222", "port": 2222 },
+    "machineName": "element"
+  },
+  "cashew": {
+    "macEnv": "WAKE_MAC_CASHEW",
+    "wake": "wol",
+    "probe": { "ssh": true }
+  },
+  "Pine": {
+    "macEnv": "WAKE_MAC_PINE",
+    "wake": "wol",
+    "probe": { "ssh": true },
+    "note": "Wi-Fi — best effort"
+  }
+}

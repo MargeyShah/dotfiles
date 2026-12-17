@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# setup/wake — the ONLY implementation of fleet wake logic (docs/wake.md T2).
+#
+#   wake <host> [--wait <secs>] [--no-wait] [--timeout N]
+#   wsl-down <host>            shut a WSL distro down (RAM-for-Basalt lever)
+#   wsl-policy                 idle-check: shut down WSL past WAKE_WSL_IDLE_HOURS
+#   wake-status <host>         probe now, print + record up/down
+#
+# Design rules (wake.md v2):
+#   - MACs live ONLY in dotfiles/fleet/wake.env (gitignored); structure only
+#     in dotfiles/fleet/wake.json. Roster (dotfiles/ssh/config) stays the
+#     source for hosts/IPs/users (ssh -G at runtime).
+#   - Best effort everywhere: fire, probe, give up at the cap — never an
+#     infinite retry, never a hard dependency.
+#   - A WSL distro has no MAC: it is reached by chain (wake the Windows
+#     host, wait for its probe, then wsl.exe-start the distro).
+#   - State dir: ~/.local/state/fleet-wake/ (last-use for T6, last probe).
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(dirname "$(dirname "$SCRIPT_PATH")")"
+FLEET_DIR="$REPO_ROOT/dotfiles/fleet"
+WAKE_ENV="$FLEET_DIR/wake.env"
+WAKE_JSON="$FLEET_DIR/wake.json"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/fleet-wake"
+WAKE_API_URL="${WAKE_API_URL:-http://127.0.0.1:8086}"
+
+mkdir -p "$STATE_DIR"
+
+# shellcheck source=/dev/null
+[[ -f "$WAKE_ENV" ]] && source "$WAKE_ENV"
+
+WAIT_TIMEOUT="${WAKE_WAIT_TIMEOUT:-300}"
+PROBE_INTERVAL=10
+
+# --- registry helpers -------------------------------------------------------
+
+reg_exists() { # <host>
+    python3 -c '
+import json, sys
+reg = json.load(open(sys.argv[1]))
+sys.exit(0 if sys.argv[2] in reg else 1)' "$WAKE_JSON" "$1"
+}
+
+reg_field() { # <host> <dotted.field>  (prints value; JSON for non-scalars)
+    python3 -c '
+import json, sys
+reg = json.load(open(sys.argv[1]))
+cur = reg.get(sys.argv[2])
+if cur is None:
+    sys.exit(1)
+for part in sys.argv[3].split("."):
+    if not isinstance(cur, dict) or part not in cur:
+        sys.exit(1)
+    cur = cur[part]
+print(cur if isinstance(cur, (str, int, float)) else json.dumps(cur))
+' "$WAKE_JSON" "$1" "$2"
+}
+
+# alias -> env var name: registry macEnv when present, else normalized alias
+resolve_mac_env() { # <host>
+    local v=""
+    v="$(reg_field "$1" macEnv 2>/dev/null)" || v=""
+    if [[ -z "$v" ]]; then
+        v="WAKE_MAC_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_' | tr -d ' ')"
+    fi
+    printf '%s' "$v"
+}
+
+# --- probing ------------------------------------------------------------------
+
+probe_host() { # <host> -> 0 up, 1 down (3s cap; never errors)
+    local host="$1" ptype phost pport
+    ptype="$(reg_field "$host" probe.type 2>/dev/null)" || ptype=""
+    if [[ "$ptype" == "tcp" ]]; then
+        phost="$(reg_field "$host" probe.host 2>/dev/null)" || return 1
+        pport="$(reg_field "$host" probe.port 2>/dev/null)" || return 1
+        timeout 3 bash -c "exec 3<>/dev/tcp/$phost/$pport" 2>/dev/null
+    else
+        ssh -o BatchMode=yes -o ConnectTimeout=3 "$host" true 2>/dev/null
+    fi
+}
+
+# --- state --------------------------------------------------------------------
+
+touch_use() { date +%s > "$STATE_DIR/$1-last-use" 2>/dev/null || true; }
+last_use() { # <host> -> epoch or empty
+    [[ -f "$STATE_DIR/$1-last-use" ]] && cat "$STATE_DIR/$1-last-use" || true
+}
+record_status() { # <host> <up|down>
+    printf '%s %s\n' "$(date +%s)" "$2" > "$STATE_DIR/$1-status" 2>/dev/null || true
+}
+
+# --- packet sending -----------------------------------------------------------
+
+send_magic() { # <mac>
+    # Preferred: the fleet wol_api on the control node (one implementation).
+    if curl -fsS -m 3 "$WAKE_API_URL/wol/$1" >/dev/null 2>&1; then
+        return 0
+    fi
+    # Fallback: raw broadcast from here.
+    if [[ "${WAKE_DRY_RUN:-0}" == "1" ]]; then
+        echo "wake: DRY-RUN magic packet $1 (wol_api down, broadcast skipped)" >&2
+        return 0
+    fi
+    python3 - "$1" <<'PY'
+import socket, sys
+pkt = b"\xff" * 6 + bytes.fromhex(sys.argv[1].replace(":", "")) * 16
+for dest in ("192.168.0.255", "255.255.255.255"):
+    # Each send is independent: a sendto failure on the first (e.g. no route
+    # to the subnet-directed broadcast) must not abort the second attempt.
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(pkt, (dest, 9))
+        s.close()
+    except OSError:
+        pass
+PY
+}
+
+# --- wait loop ------------------------------------------------------------------
+
+wait_up() { # <host> <timeout>
+    local host="$1" cap="$2" waited=0
+    while (( waited < cap )); do
+        if probe_host "$host"; then
+            record_status "$host" up
+            echo "wake: $host up after ${waited}s"
+            touch_use "$host"
+            return 0
+        fi
+        sleep "$PROBE_INTERVAL"
+        (( waited += PROBE_INTERVAL ))
+    done
+    record_status "$host" down
+    echo "wake: $host still down after ${cap}s" >&2
+    return 1
+}
+
+# --- commands -------------------------------------------------------------------
+
+cmd_wake() { # <host> [--wait <secs>] [--no-wait] [--timeout N]
+    local host="${1:?usage: wake <host> [--wait <secs>] [--no-wait] [--timeout N]}"
+    shift || true
+    local mode="wait" cap="$WAIT_TIMEOUT"
+    while (( $# )); do
+        case "$1" in
+            --wait) mode="wait"; cap="${2:?--wait needs seconds}"; shift ;;
+            --no-wait) mode="no-wait" ;;
+            --timeout) cap="${2:?--timeout needs seconds}"; shift ;;
+            *) echo "wake: unknown option $1" >&2; return 2 ;;
+        esac
+        shift
+    done
+
+    reg_exists "$host" || {
+        echo "wake: no wake config for '$host' — add it to dotfiles/fleet/wake.json" >&2
+        return 1
+    }
+
+    # Fast path: already up -> nothing to do (idempotent, no packet).
+    if probe_host "$host"; then
+        record_status "$host" up
+        touch_use "$host"
+        echo "wake: $host already up"
+        return 0
+    fi
+
+    local mode_reg
+    mode_reg="$(reg_field "$host" wake)"
+    case "$mode_reg" in
+        wol)
+            local env_name mac
+            env_name="$(resolve_mac_env "$host")"
+            mac="${!env_name:-}"
+            [[ -n "$mac" ]] || {
+                echo "wake: no MAC for '$host' ($env_name unset — check dotfiles/fleet/wake.env)" >&2
+                return 1
+            }
+            echo "wake: sending magic packet for $host ($mac)"
+            send_magic "$mac"
+            ;;
+        chain)
+            # WSL (or anything else behind a host): wake each predecessor and
+            # wait for its probe, then boot the dependent.
+            local chain_json pred
+            chain_json="$(reg_field "$host" chain)"
+            local preds=()
+            mapfile -t preds < <(python3 -c 'import json,sys; [print(p) for p in json.loads(sys.argv[1])]' "$chain_json")
+            for pred in "${preds[@]}"; do
+                echo "wake: chain — waking predecessor $pred"
+                cmd_wake "$pred" --wait || return 1
+            done
+            local distro via
+            distro="$(reg_field "$host" wsl.distro)"
+            via="$(reg_field "$host" wsl.via)"
+            echo "wake: starting distro $distro on $via"
+            ssh "$via" "wsl.exe -d $distro -- true" || {
+                echo "wake: wsl.exe start failed on $via" >&2
+                return 1
+            }
+            ;;
+        *)
+            echo "wake: unknown wake mode '$mode_reg' for $host" >&2
+            return 1
+            ;;
+    esac
+
+    if [[ "$mode" == "no-wait" ]]; then
+        echo "wake: $host packet sent; not waiting (--no-wait)"
+        return 0
+    fi
+    wait_up "$host" "$cap"
+}
+
+cmd_wsl_down() { # <host>  (a registry entry with wake=chain + wsl.*)
+    local host="${1:?usage: wsl-down <host>}"
+    local distro via
+    distro="$(reg_field "$host" wsl.distro)"
+    via="$(reg_field "$host" wsl.via)"
+    echo "wake: shutting down WSL distro $distro on $via"
+    ssh "$via" "wsl.exe --shutdown"
+    # Confirm the distro is gone (its probe port should refuse).
+    if probe_host "$host"; then
+        echo "wake: warning — $host still probing up after shutdown" >&2
+        return 1
+    fi
+    echo "wake: $distro down (RAM reclaimed)"
+}
+
+cmd_wsl_policy() {
+    # T6 idle check: shut a chain-managed distro down when unused for
+    # WAKE_WSL_IDLE_HOURS. No recorded use -> skip (not ours to reclaim yet).
+    # The automation (timer) is T6; this command is the check.
+    local hours="${WAKE_WSL_IDLE_HOURS:-3}"
+    local host last now
+    local chain_hosts
+    chain_hosts="$(python3 -c '
+import json, sys
+reg = json.load(open(sys.argv[1]))
+for h, cfg in reg.items():
+    if cfg.get("wake") == "chain":
+        print(h)' "$WAKE_JSON")"
+    for host in $chain_hosts; do
+        last="$(last_use "$host")"
+        [[ -n "$last" ]] || { echo "wsl-policy: $host has no recorded use — skipping"; continue; }
+        now=$(date +%s)
+        if (( now - last > hours * 3600 )); then
+            echo "wsl-policy: $host idle $(( (now - last) / 3600 ))h > ${hours}h — shutting down"
+            cmd_wsl_down "$host" || true
+        else
+            echo "wsl-policy: $host last used $(( (now - last) / 60 ))m ago — keeping"
+        fi
+    done
+}
+
+cmd_wake_status() {
+    local host="${1:?usage: wake-status <host>}"
+    reg_exists "$host" || {
+        echo "wake-status: no wake config for '$host'" >&2
+        return 1
+    }
+    if probe_host "$host"; then
+        record_status "$host" up
+        echo "$host: up"
+    else
+        record_status "$host" down
+        echo "$host: down"
+        return 1
+    fi
+}
+
+main() {
+    local cmd="${1:-}"
+    [[ -n "$cmd" ]] || { sed -n '3,8p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'; exit 2; }
+    shift
+    case "$cmd" in
+        wake) cmd_wake "$@" ;;
+        wsl-down) cmd_wsl_down "$@" ;;
+        wsl-policy) cmd_wsl_policy "$@" ;;
+        wake-status) cmd_wake_status "$@" ;;
+        *) echo "setup/wake: unknown command '$cmd'" >&2; exit 2 ;;
+    esac
+}
+
+main "$@"

@@ -8,3 +8,6 @@ vendor/
 # never be committed by accident (owner decision 2026-12-16)
 docs/opencode-learnings.md
 docs/opencode-heals.md
+
+# fleet wake MAC registry — never committed (wake.md v2 owner decision)
+dotfiles/fleet/wake.env

@@ -220,6 +220,14 @@ line itself; finish the roster entry + host key and push.
   (`ssh_allowed_signers()`).
 - Single branch `main`; boxes auto-converge via the lazy-pull prompt. Push
   from any box; others pick it up on next shell start.
+- **Pushes are deliberate — never auto-push after a commit.** Wait for the
+  owner's explicit confirmation before pushing. A push is the trigger for
+  fleet convergence (post-push hook: WoL wake → ansible converge), and power
+  state is a decision: WoL boots whichever OS the machine would pick (the
+  Element-Windows hardware dual-boots the `element` WSL distro and
+  Element-Bazzite; a WSL distro has no MAC and is only reachable after its
+  Windows host is up). Commit locally; the owner says when the fleet
+  converges.
 - Multiple boxes push concurrently: if origin moved, `git fetch && git
   rebase origin/main`, resolve conflicts faithfully (keep both sides'
   intent), put new design work in a separate commit on top, then push.

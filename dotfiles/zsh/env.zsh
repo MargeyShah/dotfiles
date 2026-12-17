@@ -8,7 +8,9 @@
 # `element` alias dials the distro (mirrored: :2222), `Element-Windows` /
 # `element-windows` dials the Windows node (:22).
 export HOSTS_WSL=( "Element-Windows" )
-export HOSTS_LINUX=( "Pistachio" "octopi" "Macadamia" "Element-Bazzite" "cashew" )
+# octopi dropped until provisioned (no IP/key — see the dotfiles/ssh/config
+# comment); re-add here when its Host block lands.
+export HOSTS_LINUX=( "Pistachio" "Macadamia" "Element-Bazzite" "cashew" "homeassistant" )
 export HOSTS_MAC=( "FR95FPVKK6" "Pine" )
 
 # Role lists — subsets of the OS-class lists above (a host in a role list

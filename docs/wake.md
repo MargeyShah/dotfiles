@@ -33,7 +33,7 @@ session needs it as a `machine`, from opencode itself, transparently:
 | Roster (`dotfiles/ssh/config` = single source): Pistachio .2, Macadamia .3, cashew .166, Pine .141, element = WSL :2222, Element-Windows :22 — both at .222 (mirrored). Host matrix: `dotfiles/zsh/env.zsh` `HOSTS_*`. | roster + env.zsh |
 | **Dual boot** (owner, 2026-12-17): Element-Windows hardware dual-boots the `element` WSL distro AND Element-Bazzite; WoL boots whichever OS the machine picks. A WSL distro has no MAC and is reachable only after its Windows host is up. Chain-wake implication: after `wsl.exe` start, probe the DISTRO (:2222) — if Element-Windows :22 answers but :2222 never does, the box likely booted the other OS -> fail honestly (best-effort principle), never guess. | owner |
 | Element-Windows: on, Basalt provider `element-win-strata` -> `http://192.168.0.222:16394/v1` (opencode.json). WSL distro `Ubuntu-24.04` registered, currently stopped (sshd :2222 refused) — consistent with "WSL off, RAM to Basalt". | live probes |
-| Pine: on LAN via **Wi-Fi en0** (`<mac>`); Ethernet adapters en4/5/6 have no IP; `powernap 1`. Owner decision: **best effort** — Wi-Fi WoL is unreliable powered-off; document, don't chase Ethernet. | live probe + owner |
+| Pine: on LAN via **Wi-Fi en0** (`WAKE_MAC_PINE` in wake.env); Ethernet adapters en4/5/6 have no IP; `powernap 1`. Owner decision: **best effort** — Wi-Fi WoL is unreliable powered-off; document, don't chase Ethernet. | live probe + owner |
 | opencode v2.5.1; home server Pistachio :4096; machine workers on cashew/element/element-win/pine (`setup/opencode/machine-worker.mjs`, `docs/opencode-machines.md`). `~/.config/opencode/plugins/` is **auto-discovered** by OpenCode (direct .js files; the fleet plugins dir is symlinked there; busy-wait proves the pattern) — no opencode.json edit needed for plugins; hot-reloads on save. | docs + live |
 | Plugin API (opencode.ai/docs/build/plugins/server), verified: `ctx.session.hook("model.request", fn, {providerID})` and `ctx.session.hook("retry", ...)` accept **async callbacks**; `{providerID}` scoping is first-class; plugins can **register commands**; `ctx.tool.hook("execute.before")` exists (deferred — see T5). | docs |
 | Pistachio runtimes: node v26, python 3.14, docker (socket not accessible to margey — docker CLI needs sudo here). | live |
@@ -66,9 +66,9 @@ Two files, generic pattern — **MACs never hardcoded** anywhere else:
 its own copy):
 
 ```sh
-WAKE_MAC_ELEMENT_WINDOWS=<mac>
+WAKE_MAC_ELEMENT_WINDOWS=<mac>   # real values live in each box's gitignored wake.env
 WAKE_MAC_CASHEW=<mac>
-WAKE_MAC_PINE=<mac>          # Wi-Fi en0 — best effort
+WAKE_MAC_PINE=<mac>                    # Wi-Fi en0 — best effort
 WAKE_WSL_IDLE_HOURS=3                     # T6 idle policy
 WAKE_WAIT_TIMEOUT=300
 ```

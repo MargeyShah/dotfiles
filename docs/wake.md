@@ -1,23 +1,17 @@
 # Wake-on-LAN for the fleet + opencode integration
 
-**Status: IMPLEMENTING.** v2 — T1+T2 landed 2026-12-17 (wake.env gitignored +
-wake.json registry + setup/wake single implementation; wake() delegates;
-WOL_MACS removed from env.zsh — cashew's MAC moved to wake.env). T3
-(wake-api) CANCELLED 2026-12-17 by owner decision — no standing wake
-service (c3abdfa reverted pre-integration); session/LLM-host wake is the
-traefik-wol middleware pattern in the docker repo (T4, startUrl -> the
-existing wol_api :8086); T5 plugin pending
-(needs live opencode introspection); T6 high-level only. Original owner
-decisions (2026-12-15):
-Pine = best effort; MACs referenced via env vars (generic pattern); WSL
-shutdown = automated idle policy (planned below, high level only); the
-traefik-wol middleware pattern stays in use.
+**Status: PLAN (implementation starting T1/T2).** v3 — 2026-12-17, after
+owner decisions: Pine = best effort; MACs via env vars; traefik-wol plugin
+pattern confirmed; **wake-api (T3) DROPPED**; OpenCode side simplified (T5
+redesigned); pushes are deliberate — never auto-push (owner triggers fleet
+convergence).
 
 Goal: one WoL pattern for the whole fleet — wake any roster host when a
 session needs it as a `machine`, from opencode itself, transparently:
 
-- **Off-LAN**: WoL only after authentik authentication (the old pattern).
-- **On LAN**: works as-is, no auth.
+- **Off-LAN**: WoL only after authentik authentication — via any
+  wake-enabled route (the route IS the trigger; no bare wake endpoint).
+- **On LAN**: works as-is, no auth (CLI / plugin / middleware paths).
 - **While a PC boots**: opencode waits (polls, doesn't error), stops waiting
   once the host is up.
 - **element-wsl chain**: WSL can only boot once Element-Windows is on — wake
@@ -26,36 +20,41 @@ session needs it as a `machine`, from opencode itself, transparently:
 - Wake attempts are **best effort** everywhere: fire, poll, give up at a cap —
   never a hard dependency, never an infinite retry.
 
-## Current state (verified 2026-12-15)
+## Current state (verified 2026-12-16/17)
 
 | Fact | Where |
 | --- | --- |
-| `wol_api` (rix1337/docker-wol_api, python, root) listening on `:8086`, API `/wol/<mac>` — runs on Pistachio as a host process, NOT a docker container (the `wake-on-lan` entry in `stacks/traefik.yml` is stale; two root instances are running) | `ps`, `ss -tlnp` |
-| traefik plugin `traefik-wol` v0.1.1 registered; middleware `middlewares-wol-element` exists (healthCheck `192.168.0.222:8188`, startUrl -> `172.19.0.1:8086/wol/<mac>`). It IS still wired: `COMFY_MIDDLEWARE_BYPASS=middlewares-wol-element` (bearer-token-bypass route) in services.env, and generated rules were regenerated today. NOTE: generated `app-*.yml` are root-owned 0600 — unreadable without interactive sudo; comfy's service target is now `192.168.0.217:8188` while the wol middleware healthCheck probes `.222:8188` — stale pairing to verify. | `rules/services.env`, `rules/middlewares.yml`, `ls -la rules/` |
-| `TXT_AI` route: `chain-authentik` + `ip-bypass` template, NO wol middleware. `BASALT` route now exists: `basalt.<domain>` -> `192.168.0.222:16394`, `chain-no-auth-internal` + `internal-only` (LAN-only model API). | `rules/services.env` |
+| `wol_api` (rix1337/docker-wol_api, python, root) listening on `:8086`, API `/wol/<mac>` — runs on Pistachio as a HOST process, NOT a container: **two rogue root instances since Dec 14**; the `wake-on-lan` entry in `stacks/traefik.yml` is stale (profiles `[core, all]`, never actually run as a container). Cleanup decision pending (T4): containerize (repo-managed) vs keep one host instance + delete the stale entry. The `setup/wake` script does NOT depend on it (direct broadcast — proven by the old `wake()`); wol_api remains the traefik middleware target only. | `ps`, `ss -tlnp`, docker repo |
+| composify is now **standalone** at `~/projects/composify` (moved out of `~/docker`; commit `392a4cc` there / `cfe1f48` in the docker repo). It renders the WoL middleware at gen time: `render_wol_middleware` from `templates/wol-middleware.yml.template` + repo `.env` (`WOL_MAC` / `WOL_HEALTHCHECK` / `WOL_START_BASE`; startUrl = `${WOL_START_BASE}/${WOL_MAC}` -> wol_api directly, POST) -> `middlewares-generated.yml` (root-owned 0600). `COMFY_MIDDLEWARE_BYPASS=middlewares-wol` in services.env. | composify + docker repo |
+| Comfy target: **owner confirmed comfy runs on 192.168.0.222** — services.env `COMFY_CONTAINER_NAME=192.168.0.217` is STALE and must be fixed to `.222` (careful patch: services.env carries other WIP). The existing healthCheck `http://192.168.0.222:8188/` is already correct. | `rules/services.env` |
+| WoL enablement **verified**: cashew WoL PROVEN — two successful magic-packet boots 2026-12-16 (~5s each; risk #2 closed by evidence); Element-Windows: Ethernet 3 (Realtek PCIe 5GbE, the up adapter) `WakeOnMagicPacket=Enabled` (OS-level; BIOS inherited assumption). | live checks 2026-12-16 |
+| `TXT_AI` route: `chain-authentik` + `ip-bypass` template, NO wol middleware. `BASALT` route exists: `basalt.<domain>` -> `192.168.0.222:16394`, `chain-no-auth-internal` + `internal-only` (LAN-only model API) — gets `middlewares-wol` attached in T4 (same host .222). No dedicated `wake.<domain>` route: the route IS the wake trigger via the plugin; a bare endpoint would put MACs in client URLs. | `rules/services.env` |
 | `ip-bypass` template = exactly "LAN as-is, off-LAN authentik": high-priority router matches `ClientIP(INTERNAL_CIDR)` -> `chain-no-auth-internal`; main router -> `chain-authentik`. Same shape as the `oc` route. | `rules/templates/ip-bypass.yml.template` |
-| Roster (`dotfiles/ssh/config` = single source): Pistachio .2, Macadamia .3, cashew .166 (currently down), Pine .141, element = WSL :2222, Element-Windows :22 — both at .222 (mirrored). Host matrix: `dotfiles/zsh/env.zsh` `HOSTS_*`. | roster + env.zsh |
+| Roster (`dotfiles/ssh/config` = single source): Pistachio .2, Macadamia .3, cashew .166, Pine .141, element = WSL :2222, Element-Windows :22 — both at .222 (mirrored). Host matrix: `dotfiles/zsh/env.zsh` `HOSTS_*`. | roster + env.zsh |
+| **Dual boot** (owner, 2026-12-17): Element-Windows hardware dual-boots the `element` WSL distro AND Element-Bazzite; WoL boots whichever OS the machine picks. A WSL distro has no MAC and is reachable only after its Windows host is up. Chain-wake implication: after `wsl.exe` start, probe the DISTRO (:2222) — if Element-Windows :22 answers but :2222 never does, the box likely booted the other OS -> fail honestly (best-effort principle), never guess. | owner |
 | Element-Windows: on, Basalt provider `element-win-strata` -> `http://192.168.0.222:16394/v1` (opencode.json). WSL distro `Ubuntu-24.04` registered, currently stopped (sshd :2222 refused) — consistent with "WSL off, RAM to Basalt". | live probes |
 | Pine: on LAN via **Wi-Fi en0** (`<mac>`); Ethernet adapters en4/5/6 have no IP; `powernap 1`. Owner decision: **best effort** — Wi-Fi WoL is unreliable powered-off; document, don't chase Ethernet. | live probe + owner |
-| opencode v2.5.1; home server Pistachio :4096; machine workers on cashew/element/element-win/pine (`setup/opencode/machine-worker.mjs`, `docs/opencode-machines.md`). Plugins are npm packages today; **local plugin dirs are supported** (`"plugins": ["./plugins/x"]`). | docs + live |
-| Plugin API (opencode.ai/docs/build/plugins/server): `ctx.tool.hook("execute.before")` (inspect/replace tool input, async), `ctx.session.hook("model.request", fn, {providerID})` (per-provider, every session request), `ctx.session.hook("retry")` (override retry decisions for provider failures, `event.attempt` available), `ctx.event.subscribe`, plugins can add tools. | docs |
+| opencode v2.5.1; home server Pistachio :4096; machine workers on cashew/element/element-win/pine (`setup/opencode/machine-worker.mjs`, `docs/opencode-machines.md`). `~/.config/opencode/plugins/` is **auto-discovered** by OpenCode (direct .js files; the fleet plugins dir is symlinked there; busy-wait proves the pattern) — no opencode.json edit needed for plugins; hot-reloads on save. | docs + live |
+| Plugin API (opencode.ai/docs/build/plugins/server), verified: `ctx.session.hook("model.request", fn, {providerID})` and `ctx.session.hook("retry", ...)` accept **async callbacks**; `{providerID}` scoping is first-class; plugins can **register commands**; `ctx.tool.hook("execute.before")` exists (deferred — see T5). | docs |
 | Pistachio runtimes: node v26, python 3.14, docker (socket not accessible to margey — docker CLI needs sudo here). | live |
 
 ## Design
 
-One source of truth for wake logic (a script) and one for MACs (an env file),
-three consumers of the logic: the CLI (humans/agents), the HTTP service
-(off-LAN traefik route + traefik-wol middleware target), and the opencode
-plugin (transparent waiting).
+One source of truth for wake logic (the `setup/wake` script) and one for MACs
+(`wake.env`); two consumers of the logic: the CLI (humans/agents) and the
+opencode plugin (transparent waiting). The traefik side has its own trigger
+path that never touches the script: traefik-wol middleware -> `wol_api`
+(direct magic packet). **No wake-api service, no dedicated wake route** —
+T3 dropped; the route IS the wake trigger.
 
 ```
-phone (off-LAN) --HTTPS--> traefik wake.margeyshah.com --chain-authentik--+
-                                                                          v
-LAN caller / opencode plugin / traefik-wol middleware ------------> wake-api :8090 (192.168.0.2)
-                                                                          | shells out
-CLI `wake <host>` ------------------------------------------------> setup/wake script
-                                                                          |
-                                     wake.env (MACs, by env var) + wol_api :8086 + ssh probes
+phone (off-LAN) --HTTPS--> any wake-enabled route (e.g. basalt.<domain>)
+                             --chain-authentik--> route request
+                               --> traefik-wol middleware --> wol_api :8086 --> magic packet
+
+opencode plugin (fleet-wake.js) -- ensureAwake(host) --> setup/wake script
+CLI `wake <host>` ------------------------------------>     | direct broadcast
+                                                            wake.env (MACs) + tcp/ssh probes
 ```
 
 ### T1 — Wake registry + MAC env vars (dotfiles)
@@ -63,7 +62,8 @@ CLI `wake <host>` ------------------------------------------------> setup/wake s
 Two files, generic pattern — **MACs never hardcoded** anywhere else:
 
 `dotfiles/fleet/wake.env` — canonical, shell-sourceable (same style as
-`dotfiles/zsh/env.zsh`):
+`dotfiles/zsh/env.zsh`; **gitignored** — every fleet box that runs wake keeps
+its own copy):
 
 ```sh
 WAKE_MAC_ELEMENT_WINDOWS=<mac>
@@ -97,8 +97,10 @@ WAKE_WAIT_TIMEOUT=300
   stays the source for hosts.
 - Roster host without registry entry -> `wake` errors honestly ("no wake
   config"), never guesses.
-- WoL enablement still to verify on cashew (`ethtool` -> `Wake-on: g`, BIOS)
-  and Element-Windows NIC (worked before; re-verify). Pine: best effort only.
+- WoL enablement **verified 2026-12-16**: cashew PROVEN (two magic-packet
+  boots, ~5s each); Element-Windows Ethernet 3 (Realtek PCIe 5GbE)
+  `WakeOnMagicPacket=Enabled` (OS-level; BIOS inherited assumption). Pine:
+  best effort only.
 
 ### T2 — `setup/wake` script (dotfiles)
 
@@ -106,165 +108,127 @@ Bash, portable, the ONLY implementation of wake logic:
 
 - `wake <host> [--wait <secs>] [--no-wait] [--timeout N]`
   1. Fast path: probe first — if already up, exit 0 (idempotent, no packet).
-  2. WoL: resolve MAC via `macEnv` from `wake.env`; send through
-     `curl -fsS "http://127.0.0.1:8086/wol/<mac>"` (existing `wol_api`;
-     fallback: raw broadcast via `/dev/udp` if wol_api is down).
+  2. WoL: resolve MAC via `macEnv` from `wake.env`; **direct broadcast from
+     the running host** (raw UDP magic packet — the path the old `wake()`
+     proved). **NO wol_api dependency** — wol_api remains the traefik
+     middleware target only (T3 dropped). **Single-flight dedup per host**:
+     concurrent wakes for the same host collapse into one packet burst.
   3. Chains: for `wake: chain`, wake each predecessor first and wait for its
      probe, then boot the dependent:
      `ssh Element-Windows "wsl.exe -d Ubuntu-24.04 -- true"` (systemd user
      services + lingering keep the distro resident — verify
      `loginctl show-user margey` Linger=yes on element).
+     **Dual-boot guardrail** (owner, 2026-12-17): after `wsl.exe` start,
+     probe the DISTRO (:2222). If Element-Windows :22 answers but :2222
+     never does, the box likely booted the other OS (Element-Bazzite) ->
+     fail honestly (best-effort principle), never guess — a WSL distro has
+     no MAC of its own.
   4. Wait loop: probe every 10s until up or timeout (`WAKE_WAIT_TIMEOUT`,
      default 300s; Windows boots ~1-3 min, +30s for WSL). Exit 0 when up,
      non-zero on timeout — "stop trying when the PC is booted", never forever.
 - `wsl-down` — `ssh Element-Windows "wsl.exe --shutdown"` (+ confirm distro
   gone). The RAM-for-Basalt lever (called by T6 policy and by hand).
 - `wsl-policy` — the T6 idle check (see below).
-- `wake-status <host>` — last probe result (used by wake-api).
+- `wake-status <host>` — last probe result (status surface for humans/agents
+  and the T5 plugin; wake-api dropped, T3).
 - Sources `wake.env`; state dir `~/.local/state/fleet-wake/` (last-use
   timestamps for T6).
 
-### T3 — `wake-api` service (dotfiles setup/, Pistachio)
+### T3 — `wake-api` service — DROPPED (2026-12-17)
 
-**Status: CANCELLED 2026-12-17 (owner decision)** — no standing wake
-service. It was implemented (`setup/wake-api.mjs` + unit + lib.sh wiring,
-smoke-tested incl. a no-packet audit), then REVERTED (commit `c3abdfa`
-reverted) before container verification ever ran. Session/LLM-host wake
-goes through the traefik-wol middleware pattern in the docker repo (T4 —
-`middlewares-wol` on the route, startUrl -> the existing wol_api :8086,
-"how we did it before"); model-level capped waiting stays a possible T5
-plugin concern. The original spec is kept below as history.
+**Status: DROPPED.** The staged implementation (`setup/wake-api.mjs` +
+`setup/systemd/user/fleet-wake-api.service` + `setup/lib.sh` wiring) is
+reverted (commit `ceab4bd`, "Revert T3 wake-api — owner decision: no
+standing wake service"). Rationale:
 
-Small node http server (node v26 on Pistachio), systemd `--user` unit added to
-`setup/lib.sh` (same shape as `app_opencode_service`'s unit; fleet-gated,
-server-gated), bound to **192.168.0.2:8090** (LAN only — off-LAN arrives via
-traefik):
-
-- `POST /wake/:host` -> 202, runs `setup/wake --no-wait` (chains run async in
-  background; the script owns the waiting).
-- `GET /status/:host` -> up/down + last state.
-- No auth in the service itself — the trust boundary is traefik (route is
-  authentik-gated off-LAN) vs direct LAN access (open by design). LAN-open is
-  the requested behavior; note it in docs.
-- Shells out to the T2 script — no duplicated logic. Also the single target
-  for traefik-wol middleware startUrls (T4), so the docker repo never holds
-  a MAC.
-- Container-tested per AGENTS.md (ubuntu:26.04, non-root `ci`, twice for
-  idempotency) before live install.
+- The plugin calls **wol_api directly** (traefik middleware path) and
+  **shells out to `setup/wake`** directly — no intermediate HTTP service
+  needed.
+- Off-LAN wake rides **any wake-enabled route through Authentik** — the
+  route IS the trigger (T4); a dedicated wake endpoint would only add a bare
+  surface that embeds MACs in client URLs.
+- Status = CLI `wake-status` (T2); no `GET /status` service needed.
+- Drops the LAN-open attack surface (old risk #6) plus the node-server /
+  systemd unit / container-test burden entirely.
 
 ### T4 — traefik side (docker repo)
 
-Three pieces: the wake route, MAC-free wol middlewares, template
-simplification (a directed follow-up). Docker-repo work follows
-`README_TRAEFIK_SYSTEM.md`: `rules/services.env` vars +
-`rules/templates/*.y.template` -> `just gen-traefik` (alias `gt`; composify
-generate-traefik) renders root-owned 0600 `app-*.yml`; `just traefik-list`
-inspects, `just traefik-clean` deletes generated files, `just
+No wake route (T3 dropped — the route IS the wake trigger via the plugin; a
+bare endpoint would put MACs in client URLs). Remaining pieces:
+
+1. **comfy target fix** — owner confirmed comfy runs on **192.168.0.222**:
+   services.env `COMFY_CONTAINER_NAME=192.168.0.217` is stale -> patch to
+   `.222`. **Careful patch**: services.env carries other WIP. The existing
+   healthCheck `http://192.168.0.222:8188/` is already correct;
+   `COMFY_MIDDLEWARE_BYPASS=middlewares-wol` already wired.
+2. **Attach `middlewares-wol` to the BASALT route** (same host .222): a
+   request to the route — LAN as-is, off-LAN after authentik — is the wake
+   trigger via the plugin. AI-domain routes get the middleware whenever they
+   return (owner: use the pattern; best-effort semantics — middleware fires
+   the wake, the route's own retries/health handle the rest).
+3. **wol_api cleanup decision** — two rogue root host instances since Dec 14
+   + stale `wake-on-lan` entry in `stacks/traefik.yml` (profiles `[core,
+   all]`, never actually run as a container). Pending owner decision:
+   containerize (repo-managed) vs keep one host instance + delete the stale
+   entry. Either way `setup/wake` does NOT depend on wol_api (direct
+   broadcast — proven by the old `wake()`); wol_api remains the traefik
+   middleware target only.
+4. **Template simplification** — stays a separate DIRECTED track (a
+   docker-repo change, not part of these wake.md file edits): owner direction
+   "simplify our templates to be more reusable and middlewares if needed so
+   it's not hardcoded for a single host with the env var thing". Observation
+   stands: most of the current 12 templates are the SAME two-router shape
+   (high-priority bypass router + main auth router) differing only in the
+   bypass predicate — that's the proliferation. Principle: variability lives
+   in services.env vars + composable middlewares, NOT in per-combination
+   templates. Target set: `simple`; `bypass` (parameterized predicate — ip /
+   api-key / bearer / path+header via env vars, root-domain scope via vars);
+   `internal-only`; genuinely-different shapes stay (`path-based-routing`).
+   Migration rules: regeneration must be OUTPUT-IDENTICAL for existing apps
+   — diff `app-*.yml` before/after per app; generated files are root-owned
+   0600, touched only via the cached-sudo gen path; then `just gen-traefik`
+   + `just traefik-restart` + spot-check each affected route.
+
+Docker-repo mechanics unchanged: `rules/services.env` vars +
+`rules/templates/*.y.template` -> `just gen-traefik` (alias `gt`) renders
+root-owned 0600 `app-*.yml` (composify standalone — Current state); `just
+traefik-list` inspects, `just traefik-clean` deletes generated files, `just
 traefik-restart` reloads traefik.
 
-1. **`wake` route** — `rules/services.env` entry:
+### T5 — opencode plugin (dotfiles, auto-discovered) — REDESIGNED 2026-12-17
 
-   ```sh
-   WAKE_SERVICE_NAME=wake
-   WAKE_CONTAINER_NAME=192.168.0.2       # wake-api's host LAN IP (T3)
-   WAKE_SUBDOMAIN=wake
-   WAKE_SERVICE_PORT=8090
-   WAKE_MIDDLEWARE_CHAIN=chain-authentik
-   WAKE_TEMPLATE=ip-bypass               # today's name; after the
-                                         # consolidation in piece 3 lands,
-                                         # use the canonical bypass
-                                         # template's name instead
-   ```
+ONE file: `dotfiles/.config/opencode/plugins/fleet-wake.js`.
+`~/.config/opencode/plugins/` is auto-discovered by OpenCode (direct .js
+files; the fleet plugins dir is symlinked there; busy-wait proves the
+pattern) — **no opencode.json edit**, hot-reloads on save. Hooks are no-ops
+where nothing is down.
 
-   Then `just gen-traefik` + `just traefik-restart`. Verification: `just
-   traefik-list` shows `app-wake.yml`; a LAN client hitting `wake.<domain>`
-   lands on the ip-bypass template's two-router shape — the priority-110
-   bypass router (`ClientIP(INTERNAL_CIDR)` / `CF-Connecting-IP WAN_IP`
-   header -> `chain-no-auth-internal`, works as-is) outranks the priority-90
-   main router (`chain-authentik`), so everyone else gets authentik — WoL
-   only after authentication (the old guarantee). Direct LAN access stays
-   open by design (T3).
+Shared helper `ensureAwake(host)`: registry lookup -> cached ~3s probe ->
+single-flight wake via `setup/wake --wait` -> T6 last-use touch.
 
-2. **traefik-wol middlewares, MAC-free (the env var thing)** — keep the
-   plugin + per-host middlewares, but point `startUrl` at wake-api instead
-   of embedding MACs:
-   - Naming: `middlewares-wol-<alias>` — the alias matches T1's normalized
-     name (`WAKE_MAC_<NORMALIZED-ALIAS>` in `dotfiles/fleet/wake.env`).
-   - `startUrl: http://192.168.0.2:8090/wake/<alias>` — wake-api resolves
-     host -> MAC from wake.env at runtime (T1/T3): the docker repo holds
-     zero MACs, zero per-host literals, no secret material.
-   - `healthCheck` MUST match the route's real backend. Existing
-     `middlewares-wol-element` (comfy bearer-bypass wiring,
-     `COMFY_MIDDLEWARE_BYPASS` in services.env) gets its startUrl rewritten
-     to wake-api; **verify** comfy's real host first — service target moved
-     to `.217:8188` while the middleware healthCheck still probes
-     `.222:8188` (stale pairing; fix healthCheck to match the route's
-     backend, or retire the wiring if comfy no longer lives on
-     Element-Windows).
-   - Adding a wakeable host to a route = one middleware entry + one
-     `WAKE_MAC_*` var — no template work, no docker-repo secret material.
-   - AI-domain routes get the middleware whenever they return (owner: use
-     the pattern; best-effort semantics — middleware fires the wake, the
-     route's own retries/health handle the rest).
+Registrations (docs verified: hooks accept async callbacks; `{providerID}`
+scoping is first-class; plugins can register commands):
 
-3. **Template simplification (directed follow-up — a docker-repo change,
-   not part of these wake.md file edits)** — owner direction: "simplify our
-   templates to be more reusable and middlewares if needed so it's not
-   hardcoded for a single host with the env var thing". Observation: most of
-   the current 12 templates are the SAME two-router shape (high-priority
-   bypass router + main auth router) differing only in the bypass predicate
-   (ClientIP / Bearer header / ApiKey / path+header combos) — that's the
-   proliferation: `api-key-bypass`, `basic-auth-prefill`,
-   `bearer-token-bypass`, `internal-only`, `ip-and-api-bypass`,
-   `ip-bypass-basic-auth-prefill`, `ip-bypass`, `path-and-header-bypass`,
-   `path-based-routing`, `root-domain`, `root-domain-ip-bypass`, `simple`.
-   Principle: variability lives in services.env vars + composable
-   middlewares, NOT in per-combination templates.
-   - Collapse into a small canonical set — e.g. `simple` + ONE parameterized
-     bypass template whose bypass predicate/router is expressed via
-     services.env vars, OR push the bypass predicate into reusable
-     middleware chains (traefik chains compose). Basic-auth prefill becomes
-     a chain/middleware option on the main router, not its own template.
-   - Current 12 -> proposed target: `simple`; `bypass` (parameterized
-     predicate — ip / api-key / bearer / path+header via env vars,
-     root-domain scope via vars — absorbing `ip-bypass`, `api-key-bypass`,
-     `bearer-token-bypass`, `ip-and-api-bypass`, `path-and-header-bypass`,
-     `root-domain`, `root-domain-ip-bypass`, `basic-auth-prefill`,
-     `ip-bypass-basic-auth-prefill`); `internal-only`; `path-based-routing`
-     (genuinely different shapes stay).
-   - Migration rules: regeneration must be OUTPUT-IDENTICAL for existing
-     apps — diff `app-*.yml` before/after per app; generated files are
-     root-owned 0600, touched only via the cached-sudo gen path; then
-     `just gen-traefik` + `just traefik-restart` + spot-check each affected
-     route.
-
-### T5 — opencode plugin (dotfiles, local plugin dir)
-
-`dotfiles/.config/opencode/plugins/fleet-wake/` + add `"./plugins/fleet-wake"`
-to the `plugins` array in `opencode.json` (shared across fleet; hooks are
-no-ops where nothing is down). Behavior:
-
-1. **machine tool** — `ctx.tool.hook("execute.before", ...)`: when the tool is
-   the machine tool and the target maps to a registry host (via `machineName`),
-   probe it (tcp/ssh, ~3s). If down -> run `setup/wake <host> --wait` (blocking,
-   capped, progress logged to the session) -> tool call proceeds against a
-   now-up host. If timeout -> let the call fail honestly. Also touches the
-   host's last-use timestamp (T6). Result: opencode waits while the PC boots
-   instead of erroring.
-   (Exact tool id + input shape: introspect `event.tool`/`event.input` during
-   build — the machine namespace has several tools.)
-2. **Basalt (element-win-strata provider)** —
-   a. `ctx.session.hook("model.request", fn, { providerID: "element-win-strata" })`:
-      probe `192.168.0.222:16394` (tcp, result cached ~30s); if down -> wake
-      Element-Windows and wait (capped) before the request goes out.
-   b. `ctx.session.hook("retry", ...)`: on provider connection failure for
-      element-win-strata -> fire wake (if not already) and set
-      `decision = { retry: true, delay: 15_000 }`, capped by `event.attempt`
+1. **Basalt (element-win-strata provider)** —
+   a. `ctx.session.hook("model.request", cb, {providerID: "element-win-strata"})`:
+      async — probe `192.168.0.222:16394`; down -> wake Element-Windows +
+      capped wait BEFORE dispatch. Build-time check: if `model.request`
+      doesn't await async callbacks, move to the provider-scoped `context`
+      hook — async-proven by busy-wait.
+   b. `ctx.session.hook("retry", cb, {providerID: "element-win-strata"})`:
+      on connection-type failure fire wake (unawaited) +
+      `decision = { retry: true, delay: 15000 }`, capped by `event.attempt`
       (~5 min) — after the cap, the error surfaces. Belt-and-braces for
       requests that land while the box is still booting.
-3. Optional ergonomics: expose `wake`/`wsl-down` as a plugin tool (or a
-   `/wake` command shim in `dotfiles/.config/opencode/commands/`) so agents
-   and humans can trigger wakes explicitly.
+2. **`/wake <host>` command** (plugin-registered, or a static
+   `dotfiles/.config/opencode/commands/` shim) so agents and humans can
+   trigger wakes explicitly.
+3. **Machine-tool `execute.before` hook — DEFERRED to plugin v2** (needs
+   tool-id/input introspection — old risk #5). v1 gap covered agent-driven:
+   `/wake` + one AGENTS.md line ("machine call fails on an offline roster
+   host -> wake <host>, retry").
+
+Result: opencode waits while the PC boots instead of erroring.
 
 ### T6 — WSL idle policy (automated; HIGH LEVEL ONLY — no changes yet)
 
@@ -275,9 +239,9 @@ Basalt.** Idle = no recorded use of `element` for `WAKE_WSL_IDLE_HOURS`
 Mechanism (all on Pistachio — the usage signals live there):
 
 1. **Use tracking** — state file `~/.local/state/fleet-wake/element-last-use`
-   (epoch). Touched when: `wake element` succeeds, the T5 plugin hook sees a
-   machine-tool call targeting element, or a manual `wake-status` poll during
-   an active session. Cheap, no daemons.
+   (epoch). Touched when: `wake element` succeeds, the T5 plugin's
+   `ensureAwake` runs for element, or a manual `wake-status` poll during an
+   active session. Cheap, no daemons.
 2. **Timer** — systemd `--user` pair on Pistachio: `fleet-wsl-idle.timer`
    (e.g. `OnUnitActiveSec=15min`, persistent) -> `fleet-wsl-idle.service`
    runs `setup/wake wsl-policy`:
@@ -304,49 +268,75 @@ Pistachio side; would need a state sync back).
 | `setup/systemd/user/fleet-wsl-idle.timer` | new — 15-min cadence, persistent |
 | `setup/wake` (T2) | new `wsl-policy` subcommand + last-use touch points |
 | `dotfiles/fleet/wake.env` (T1) | `WAKE_WSL_IDLE_HOURS`, `WAKE_WSL_FORCE` |
-| T5 plugin | touch last-use on element-targeted machine calls |
+| T5 plugin | `ensureAwake` touches last-use on element activity |
 | `docs/wake.md` | document policy + overrides |
 
 ### T7 — Docs + verification
 
 - `docs/wake.md` becomes the reference (this file, trimmed); pointer from
-  AGENTS.md layout section; cross-ref in `docs/opencode-machines.md`.
+  AGENTS.md layout section; cross-ref in `docs/opencode-machines.md`; one
+  AGENTS.md line for the machine-call-offline-host retry guidance (T5 v1 gap
+  coverage).
 - Live test matrix (after build):
-  - cashew (down now) -> `wake cashew` -> comes up; plugin machine-call waits.
-  - Pine -> Wi-Fi WoL best-effort test; document outcome (powered-off may not
-    answer; powernap/sleep cases may).
-  - element-wsl: Windows off -> `wake element` -> chain boots Windows -> WSL ->
-    sshd :2222 -> `machine list` shows element online. Then `wsl-down` -> RAM
+  - cashew — WoL **already proven** (two magic-packet boots 2026-12-16, ~5s
+    each); remaining: plugin machine-call waits while cashew boots.
+  - element chain: Windows off -> `wake element` -> chain boots Windows ->
+    `wsl.exe` start -> probe DISTRO :2222 -> sshd up -> `machine list` shows
+    element online. **Dual-boot guard**: if :22 answers but :2222 never does
+    -> fail honestly (other OS booted), never guess. Then `wsl-down` -> RAM
     back to Basalt. Then: idle-timer dry run (fake old last-use) -> policy
     shuts WSL down; fresh last-use -> policy no-ops.
-  - Basalt off -> start a session on element-win-strata -> plugin wakes + waits
-    -> first token flows, no error.
-  - Off-LAN: wake.margeyshah.com from outside (phone on cellular) ->
-    authentik prompt -> wake fires; LAN client -> no prompt.
-  - comfy route: verify host pairing (.217 vs .222) before/after middleware
-    rewrite; bearer-token request wakes the right box.
-  - Container pass for the new setup() units (AGENTS.md rule), twice.
+  - Basalt off -> start a session on element-win-strata -> plugin wakes +
+    waits -> first token flows, no error.
+  - Off-LAN: from outside (phone on cellular) hit a wake-enabled route
+    (e.g. BASALT) -> authentik prompt -> route request fires the middleware
+    -> wake; LAN client -> no prompt.
+  - comfy route: after the `.222` target fix, bearer-token request wakes the
+    right box (healthCheck `.222:8188` already correct).
+  - Pine -> Wi-Fi WoL best-effort test; document outcome (powered-off may
+    not answer; powernap/sleep cases may).
+  - Container pass for the new setup() units (T6, AGENTS.md rule), twice.
 
-## Risks / open decisions (updated)
+## Milestones
 
-1. ~~Pine Wi-Fi~~ — owner: **best effort**. Documented limitation; no Ethernet
-   requirement.
-2. cashew MAC recorded (`<mac>`); WoL enablement on cashew still
-   unverified (box down — `ethtool`/BIOS check when up).
+| Milestone | Content |
+| --- | --- |
+| M1 | T1 + T2 — starting now (lane L2) |
+| M3 | T4 — traefik side (docker repo) |
+| M4 | T5 — opencode plugin |
+| M5 | T6 — WSL idle policy |
+| M6 | T7 — docs + verification |
+
+T3 dropped — no milestone.
+
+## Git conventions (2026-12-17)
+
+History was squashed into thematic commits (`6868eb3` wake/guardrails,
+`4dab72e` supervisor, `2b4534e` shims, `c4571be` learning loop) — earlier
+hash references remain content-valid. **Pushes are deliberate**: commit
+locally, owner says when the fleet converges (post-push hook: WoL wake ->
+ansible converge) — never auto-push.
+
+## Risks / open decisions (updated 2026-12-17)
+
+1. ~~Pine Wi-Fi~~ — owner: **best effort**. Documented limitation; no
+   Ethernet requirement.
+2. ~~cashew WoL unverified~~ — **CLOSED by evidence**: two successful
+   magic-packet boots 2026-12-16 (~5s each).
 3. WSL residency after `wsl.exe -d Ubuntu-24.04 -- true`: verify lingering
-   keeps the distro + services alive; otherwise use a keep-alive start command.
-4. `wol_api` runs as **root** with two instances (SO_REUSEPORT?) — works, but
-   worth a cleanup note; wake script treats it as optional (broadcast fallback).
-5. Machine-tool hook specifics (tool id, input schema, blocking-hook UX) —
-   introspect during build; fallback: agent-facing `/wake` command +
-   AGENTS.md guidance instead of the hook.
-6. Security surface: wake-api is open on the LAN by design (requested);
-   off-LAN is authentik-gated at traefik. The `ip-bypass` template also
-   bypasses for `CF-Connecting-IP == WAN_IP` (same as every other service
-   using it) — consistent with house pattern.
+   keeps the distro + services alive; otherwise use a keep-alive start
+   command. Dual-boot caveat: probe :2222 after start — a Windows-only boot
+   must fail honestly, never guess (T2 chain guardrail).
+4. `wol_api` cleanup still open: two rogue root host instances since Dec 14
+   + stale `wake-on-lan` stack entry (never run as a container). Pending
+   decision: containerize (repo-managed) vs keep one host instance + delete
+   the stale entry (T4). Not a blocker: `setup/wake` broadcasts directly.
+5. ~~Machine-tool hook specifics~~ — DEFERRED to plugin v2 (needs
+   tool-id/input introspection). v1 covered: `/wake` command + AGENTS.md
+   line (T5).
+6. ~~wake-api LAN-open attack surface~~ — GONE with T3 (dropped).
 7. Generated traefik rules are root-owned 0600 (unreadable without
    interactive sudo) and the docker socket needs sudo on Pistachio —
    verification steps that touch them may need the owner at the keyboard.
-8. Comfy pairing stale: route target `.217:8188` vs wol middleware
-   healthCheck `.222:8188` — verify which box actually runs comfy before
-   rewriting the middleware wiring.
+8. ~~Comfy pairing stale~~ — RESOLVED: owner confirmed comfy = **.222**; fix
+   `COMFY_CONTAINER_NAME` `.217` -> `.222` (careful patch, T4).

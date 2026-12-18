@@ -6,7 +6,7 @@
 # and includeIf are never committed to a repo.
 #
 # usage: ssh-account-key.sh <site> <account> [email]
-#   e.g. ssh-account-key.sh github.com Some-Handle
+#   e.g. ssh-account-key.sh github.com some-account
 #   (no email arg on github.com -> the account's no-reply address is used,
 #   so the real one never enters public commit history)
 set -euo pipefail

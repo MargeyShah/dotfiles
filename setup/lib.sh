@@ -925,12 +925,6 @@ app_opencode_service() {
     sync_opencode_service
 }
 
-# Fleet wake-api control point (docs/wake.md T3; see sync_wake_api).
-app_wake_api() {
-    step "wake-api service"
-    sync_wake_api
-}
-
 # Register a pubkey with GitHub — auth + signing, idempotent (skips whatever
 # GitHub already has). Match on key type + blob only: `gh ssh-key list` shows
 # no comment (the comment is the key's title), so the full .pub line never
@@ -2105,7 +2099,6 @@ install_deps() {
         just \
         opencode \
         opencode_service \
-        wake_api \
         bun \
         android_tools \
         ssh \
@@ -2703,34 +2696,6 @@ sync_opencode_service() {
     systemctl --user daemon-reload
     systemctl --user enable opencode-serve.service
     systemctl --user restart opencode-serve.service
-}
-
-# Fleet wake-api (docs/wake.md T3): the LAN WoL control point — setup/wake-api.mjs
-# behind the authentik-gated traefik route. Fleet-gated AND server-gated: only
-# HOSTS_SERVER members (Pistachio) run it; every other box reaches wake-api over
-# the LAN or the route. Trust boundary: the service has NO auth — traefik gates
-# off-LAN traffic, LAN is open by design (owner decision, wake.md). Degrades to
-# a clean no-op where it does not apply (no user systemd — e.g. inside a
-# Distrobox or a bare container); safe to re-run (idempotent install/enable).
-sync_wake_api() {
-    is_known_host || return 0
-    is_server || return 0
-    if is_distrobox; then
-        echo "skip wake-api (inside a Distrobox; host-side service)"
-        return 0
-    fi
-    if ! systemctl --user show-environment >/dev/null 2>&1; then
-        echo "WARN: user systemd unavailable; skipping wake-api service"
-        return 0
-    fi
-    # A lingering user manager is what makes `systemctl --user` usable over ssh
-    # and keeps the unit up at boot — same reason as opencode-serve.
-    sudo loginctl enable-linger "$USER" 2>/dev/null || true
-    install_user_unit "$PROJECT_DIR/setup/systemd/user/fleet-wake-api.service" \
-        "$HOME/.config/systemd/user/fleet-wake-api.service"
-    systemctl --user daemon-reload
-    systemctl --user enable fleet-wake-api.service
-    systemctl --user restart fleet-wake-api.service
 }
 
 # Config-only half of dotfile_setup(): back up, remove and symlink the dotfiles.

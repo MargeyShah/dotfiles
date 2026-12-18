@@ -3,10 +3,10 @@
 **Status: IMPLEMENTING.** v2 — T1+T2 landed 2026-12-17 (wake.env gitignored +
 wake.json registry + setup/wake single implementation; wake() delegates;
 WOL_MACS removed from env.zsh — cashew's MAC moved to wake.env). T3
-(wake-api) STAGED 2026-12-17 (server + unit + lib.sh wiring; local smoke
-test passed incl. no-packet audit; container verification PENDING — docker
-socket needs sudo here and sudo is password-gated — do NOT live-install
-until container-tested); T4 lives in the docker repo; T5 plugin pending
+(wake-api) CANCELLED 2026-12-17 by owner decision — no standing wake
+service (c3abdfa reverted pre-integration); session/LLM-host wake is the
+traefik-wol middleware pattern in the docker repo (T4, startUrl -> the
+existing wol_api :8086); T5 plugin pending
 (needs live opencode introspection); T6 high-level only. Original owner
 decisions (2026-12-15):
 Pine = best effort; MACs referenced via env vars (generic pattern); WSL
@@ -126,17 +126,14 @@ Bash, portable, the ONLY implementation of wake logic:
 
 ### T3 — `wake-api` service (dotfiles setup/, Pistachio)
 
-**Status: STAGED 2026-12-17** — implemented as `setup/wake-api.mjs` +
-`setup/systemd/user/fleet-wake-api.service` + `app_wake_api`/`sync_wake_api`
-in `setup/lib.sh` (fleet+server gated, idempotent, wired into `install_deps`
-next to `opencode_service`). Local smoke test passed (202/200/404/400/405 +
-no-packet audit: wol_api path neutralized + WAKE_DRY_RUN, dry-run branch
-confirmed, nothing on the wire). **Container verification PENDING** — the
-docker socket on Pistachio is root:docker (margey not a member) and sudo is
-password-gated, so the AGENTS.md container run (ubuntu:26.04, `ci`, twice)
-could not execute; do NOT live-install until container-tested. Spawn detail:
-the detached run is `setup/wake wake <host> --no-wait` (the `wake`
-subcommand is part of the script's dispatch — smoke-tested).
+**Status: CANCELLED 2026-12-17 (owner decision)** — no standing wake
+service. It was implemented (`setup/wake-api.mjs` + unit + lib.sh wiring,
+smoke-tested incl. a no-packet audit), then REVERTED (commit `c3abdfa`
+reverted) before container verification ever ran. Session/LLM-host wake
+goes through the traefik-wol middleware pattern in the docker repo (T4 —
+`middlewares-wol` on the route, startUrl -> the existing wol_api :8086,
+"how we did it before"); model-level capped waiting stays a possible T5
+plugin concern. The original spec is kept below as history.
 
 Small node http server (node v26 on Pistachio), systemd `--user` unit added to
 `setup/lib.sh` (same shape as `app_opencode_service`'s unit; fleet-gated,

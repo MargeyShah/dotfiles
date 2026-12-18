@@ -19,10 +19,14 @@ export HOSTS_SERVER=( "Pistachio" )
 # FR95FPVKK6 intentionally has NO block in dotfiles/ssh/config: the work
 # laptop dials in, it is never a dial target. Do not "fix" the missing entry.
 export HOSTS_WORK_MAC=( "FR95FPVKK6" )
+# LLM hosts: Basalt-only boxes — they serve the fleet's models and are NEVER
+# allocated work. wsl_outbound_opencode() skips them: their Windows node gets
+# no opencode service/machines provisioning (it stays ssh-able and sleepable —
+# WoL wake on demand, the fleet-wake plugin auto-wakes for model requests).
+# element-windows is the Windows node of the Element-Windows WSL box — the
+# distro shares the hostname, so this one entry covers both.
+export HOSTS_LLM=( "Element-Windows" )
 
-# Wake-on-LAN MACs live in dotfiles/fleet/wake.env (GITIGNORED — never
-# committed; wake.md v2 owner decision). Consumed by setup/wake; the wake()
-# shell function in wol.zsh delegates to it.
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.
 export HOSTS_PISTACHIO=( "Pistachio" )
@@ -91,6 +95,12 @@ is_work_mac() {
     [[ " ${HOSTS_WORK_MAC[@]} " == *" $h "* ]]
 }
 
+# is_llm_host — true if the current host is an LLM host (Basalt-only box,
+# never allocated work; the Windows-node opencode provisioning skips it).
+is_llm_host() {
+    local h; h="$(host_id)"
+    [[ " ${HOSTS_LLM[@]} " == *" $h "* ]]
+}
 # is_pistachio — true only on the pistachio hardware (pair with is_server).
 # Used for HW-specific installs/tweaks that must not leak to other servers.
 is_pistachio() {

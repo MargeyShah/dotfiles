@@ -64,12 +64,14 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 ## OpenCode service + shared config
 
 `app_opencode_service()` (`setup/lib.sh`) installs the fleet's opencode
-background service — **fleet hosts only** (`is_known_host`) — systemd `--user`
-on Linux/WSL, a launchd agent on macOS, and (from the WSL distro) a hidden
-`.vbs` Startup launcher chain on the Windows host (lnk -> vbs ->
-`OpenCodeMachine.exe` supervisor; its server exe resolved per start — prefer
-the desktop-app-bundled CLI, fallback npm) — plus the machines worker daemon that
-makes a paired peer `online`. Every fleet host runs its own managed server:
+background service — **fleet hosts only** (`is_known_host`), **LLM hosts
+excepted** (`HOSTS_LLM` in `env.zsh` — see below) — systemd `--user`
+on Linux/WSL, a launchd agent on macOS (no caffeinate wrap: worker Macs sleep,
+WoL wake on demand), and (from the WSL distro) a hidden `.vbs` Startup
+launcher chain on the Windows host (lnk -> vbs -> `OpenCodeMachine.exe`
+supervisor; its server exe resolved per start — prefer the desktop-app-bundled
+CLI, fallback npm) — plus the machines worker daemon that makes a paired peer
+`online`. Every fleet host except the LLM hosts runs its own managed server:
 `opencode serve --service` reads `~/.config/opencode/service.json` (hostname
 `0.0.0.0`, `OPENCODE_PORT`; the Windows node `OPENCODE_WIN_PORT`) so the host can
 be added under Settings > Servers — the server's password from the docker
@@ -77,6 +79,15 @@ secret, a peer's kept/generated. The shared non-secret config
 `dotfiles/.config/opencode/opencode.json` is symlinked on every fleet host
 except the server (the server is authoritative and keeps its own config; a
 non-fleet device is never touched).
+
+**LLM hosts** (`HOSTS_LLM` — element-windows, the Basalt box) are excluded:
+they run Basalt only and are NEVER allocated work. No opencode
+service/machines provisioning — `wsl_outbound_opencode()` skips them, so
+`dotfilesup` never re-stages the Windows chain (the live one was removed at
+the 2026-12-18 demotion). They stay fully ssh-able (`wsl_outbound_ssh` still
+provisions identities/mesh) and sleepable: Basalt holds no power request, and
+WoL wake + the fleet-wake plugin (auto-wake for `element-win-strata` model
+requests) bring them back on demand.
 The server's Basic password is derived from the docker secret
 `~/docker/secrets/oc_basic_auth` (base64 of `opencode:<password>`); it is never
 committed and never rotates. Host lists live in `dotfiles/zsh/env.zsh`.
@@ -84,8 +95,9 @@ Machine pairing (join strings, the Noise link, reset) is documented in
 `docs/opencode-machines.md`.
 
 Agent-asset propagation (verify per host after changes):
-- `dotfiles/.config/opencode/{commands,skills,oh-my-opencode-slim,plugins}` are the single source. Linux fleet hosts get them as managed force-takeover symlinks (`managed_dotfile_links`) at install/`dotfilesup` time; Windows hosts get recursive COPIES via `wsl_outbound_opencode()` — its copy list now includes `plugins/` (auto-loaded; `basalt-busy-wait.js` lives there). New assets reach a Windows box only when its WSL distro re-runs that provisioning; if the distro is unreachable, hand-transfer from any fleet box is the stopgap.
+- `dotfiles/.config/opencode/{commands,skills,oh-my-opencode-slim,plugins}` are the single source. Linux fleet hosts get them as managed force-takeover symlinks (`managed_dotfile_links`) at install/`dotfilesup` time; Windows hosts get recursive COPIES via `wsl_outbound_opencode()` — its copy list now includes `plugins/` (auto-loaded; `basalt-busy-wait.js` lives there). New assets reach a Windows box only when its WSL distro re-runs that provisioning; if the distro is unreachable, hand-transfer from any fleet box is the stopgap. LLM hosts (`HOSTS_LLM`) are skipped by that provisioning — element-windows gets no config copies (its Windows node is Basalt-only, demoted 2026-12-18).
 - The `ctx-doctor`/`ctx-stats`/`ctx-upgrade` skills are VENDORED from the context-mode npm package (`~/.cache/opencode/npm/context-mode@latest/*/node_modules/context-mode/skills/`) so they surface as slash suggestions — the plugin registers its tools in-memory only. Re-vendor when context-mode updates.
+- `dotfiles/.config/opencode/plugins/fleet-attrib.js` — model-host error attribution: labels Basalt (element-win-strata) OOM/busy/down failures with a `[model-host]` context directive + live /health enrichment (loaded/loading, queue waiting/refused); observe-only (never touches retry decisions), complements basalt-busy-wait (PAUSE cadence) + fleet-wake (wake/retry). Harness: `dotfiles/.config/opencode/tests/fleet-attrib.harness.test.mjs` (`node --test`, 29/29). Windows hosts get it via the existing `wsl_outbound_opencode()` plugins/ copy list.
 - 2026-12-16: element-windows lacked the vendored ctx-* skills (its config copy predated vendoring and the element distro was unreachable for a re-run); hand-transferred meanwhile — motivates the verify-per-host rule.
 
 ## The SSH roster — q() / fzf
@@ -120,8 +132,24 @@ Entry conventions:
   not broken: `wake <host>` (wol.zsh) is a thin curl client of the wake-api
   container on Pistachio (192.168.0.2:8086) — the registry (MACs) lives in its
   gitignored ~/docker/.env there, and probe-first + capped wait (≤300s) happen
-  server-side. WSL distros are the exception — they idle-stop by design and WoL
-  cannot reach them (see "WSL fleet boxes — SSH both ways").
+  server-side; `sleepy <host>` is its v4.1 sleep twin (POST /sleep/<alias>,
+  ssh-executed, probe-inverted confirm). WSL distros are the exception — they
+  idle-stop by design and WoL cannot reach them (see "WSL fleet boxes — SSH
+  both ways").
+
+## Work allocation
+
+- Allocatable build/work machines: cashew, Pine, Pistachio — plus their
+  container workers (`cashew-ctr`, `pine-ctr`, `pistachio-ctr`) as they come
+  online.
+- NEVER allocate work to `element-windows` (LLM host — Basalt only, HOSTS_LLM
+  demotion) or `element` (WSL distro — RAM-for-Basalt lever, idle-stops by
+  design).
+- Machine-path tool calls (`<machine>:/path`, shell workdir) name paired
+  machines; if a named roster host is offline → `wake <alias>` (wake-api on
+  Pistachio, `docs/wake.md`) then retry — best effort, capped, honest.
+- element-win-strata (Basalt) failures are MODEL-HOST conditions — the
+  fleet-attrib plugin labels them; don't debug local resources for them.
 
 ## WSL fleet boxes — SSH both ways
 
@@ -143,7 +171,9 @@ skipped — leaves Windows unprovisioned; re-run the distro install (or
 provisions the Windows host as its own opencode node — config + npm CLI + a
 local `opencode serve` and the machines worker, kept up by ONE supervisor
 chain: a Startup `.lnk` ("OpenCode Machine") -> hidden `.vbs` ->
-`OpenCodeMachine.exe` running `opencode-machine.ps1` — see "OpenCode service + shared config".
+`OpenCodeMachine.exe` running `opencode-machine.ps1` — EXCEPT on LLM hosts
+(`HOSTS_LLM`: element-windows' Windows node is Basalt-only, never allocated
+work, never re-provisioned) — see "OpenCode service + shared config".
 
 - The WSL box's **networking mode** (`networkingMode` in `.wslconfig`, detected
   by comparing the distro's primary IP with the Windows host's LAN IP) decides

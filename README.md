@@ -71,10 +71,12 @@ as `box`, `q`) → `server.zsh` (`is_server`-gated docker-compose helpers) →
 
 ### OpenCode background service + machines mesh
 
-Every fleet (`is_known_host`) host runs `opencode serve --service` plus a
-headless **machines worker** that dials the home so the host shows `online`:
-systemd `--user` units with `enable-linger` on Linux/WSL, launchd agents
-(server wrapped in `caffeinate -s`) on macOS, and — on the Windows host,
+Every fleet (`is_known_host`) host except the LLM hosts (`HOSTS_LLM` in
+`env.zsh` — Basalt-only boxes, never allocated work, no Windows-node
+provisioning) runs `opencode serve --service` plus a headless **machines
+worker** that dials the home so the host shows `online`: systemd `--user`
+units with `enable-linger` on Linux/WSL, launchd agents on macOS (worker Macs
+sleep — WoL wake on demand, no caffeinate wrap), and — on the Windows host,
 provisioned from the WSL distro — hidden `.vbs` loops behind Startup `.lnk`s.
 Distrobox gets only the config (it shares `$HOME`). `serve --service` reads
 `~/.config/opencode/service.json` (bind `0.0.0.0` on `OPENCODE_PORT` 4096,

@@ -5,13 +5,12 @@
     <key>Label</key>
     <string>com.margeyshah.opencode-serve</string>
 
-    <!-- caffeinate -s keeps the system awake while on AC power only for the
-         lifetime of this process; launchd restarts it (KeepAlive) after a
-         network drop or wake. __HOME__ is substituted by install_launch_agent. -->
+    <!-- Worker Macs sleep by design: the server runs BARE (no caffeinate
+         wrap) so the machine is sleepable when idle; WoL wakes it on demand
+         and launchd restarts the server (KeepAlive) after a network drop or
+         wake. __HOME__ is substituted by install_launch_agent. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/caffeinate</string>
-        <string>-s</string>
         <string>__HOME__/.opencode/bin/opencode</string>
         <string>serve</string>
         <string>--service</string>

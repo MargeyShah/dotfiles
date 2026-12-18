@@ -341,9 +341,9 @@ rules in `AGENTS.md`):
 - **Linux/WSL** — `setup/systemd/user/opencode-serve.service` +
   `opencode-machine-worker.service`, installed to `~/.config/systemd/user/`
   and enabled, with `enable-linger` so they survive logout.
-- **macOS** — the matching `setup/launchd/*.plist` agents (`KeepAlive`, the
-  server wrapped in `caffeinate -s`), plus `pmset -c displaysleep 1
-  disablesleep 1` so the lid can stay closed on AC.
+- **macOS** — the matching `setup/launchd/*.plist` agents (`KeepAlive`; the
+  server runs bare — no caffeinate wrap, no `pmset disablesleep` pin: worker
+  Macs sleep by design, WoL wake on demand).
 - **Distrobox** — no user systemd, so only the config is written; a paired box
   auto-connects when opencode runs there (a Distrobox shares `$HOME`).
 - **Windows** — provisioned from the WSL distro (`wsl_outbound_opencode`): the

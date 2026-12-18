@@ -32,7 +32,7 @@ ansible/
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
   hooks/
-    pre-receive            convergence trigger for the bare relay (Trigger flow)
+    pre-push               client-side convergence trigger (install: core.hooksPath per checkout)
 examples/
   inventory-hosts.example  static inventory shape reference (commented)
 docs/
@@ -89,40 +89,35 @@ setup/converge --limit Pistachio --check --diff   # args pass through
 ## Trigger flow
 
 ```
-git push relay main  ->  pre-receive hook (bare relay on Pistachio)
-                     ->  detached setup/converge (setsid nohup)
-                     ->  ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml
-                     ->  log: ~/.local/state/fleet-converge.log
+git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
+                  ->  detached setup/converge (setsid nohup)
+                  ->  ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml
+                  ->  log: ~/.local/state/fleet-converge.log (on the pushing machine)
 ```
 
-- **pre-receive fires only when THIS repo is a push target.** origin is
-  GitHub-only today, so the wiring is a bare relay on Pistachio — the server
-  convergence runs from anyway:
-
-  ```sh
-  # on Pistachio (documented; the hook never executes this itself):
-  git init --bare ~/repos/dotfiles.git
-  git -C ~/repos/dotfiles.git config core.hooksPath ~/.scripts/setup/hooks
-
-  # from any pushing machine (mesh ssh):
-  git remote add relay margey@192.168.0.2:repos/dotfiles.git
-  git push origin main && git push relay main
-  ```
-
-- **Contract: convergence must never reject a push.** A pre-receive non-zero
-  exit REJECTS the push, so the hook exits 0 ALWAYS: when `refs/heads/main`
-  is updated to a non-zero newrev it spawns `setup/converge` DETACHED
-  (setsid nohup), appends its output to `~/.local/state/fleet-converge.log`,
-  and exits. A converge failure is logged visibly there (header + exit code)
-  and cannot affect the push. Nothing interactive — no prompts, no wrappers.
+- **Client-side, fires on the pushing machine** right before the push lands.
+  Converge uses the local working tree — exactly what is being pushed; if the
+  push later fails, converge already ran on identical content. Logs live on
+  the pushing machine.
+- **Install — per checkout** (documented, not run by the hook):
+  `git config core.hooksPath setup/hooks`. The planned installer step in
+  `setup/lib.sh` is DEFERRED to integration time (not wired yet).
+- **Contract: convergence must never reject a push.** A pre-push non-zero exit
+  REJECTS the push, so the hook exits 0 ALWAYS: when any pushed ref line
+  (`<local_ref> <local_sha> <remote_ref> <remote_sha>`) targets
+  `refs/heads/main` with a non-zero local sha, it spawns `setup/converge`
+  DETACHED (setsid nohup), appends its output to the log, and exits. A zero
+  local sha is a deletion → skip. A converge failure is logged visibly there
+  (header + exit code) and cannot affect the push. Nothing interactive.
 - Convergence is **LAN-only**: traefik is deliberately bypassed (owner
   decision) — no public-edge hop, no public exposure of the control plane.
 - The detached converge runs the DEFAULT (common only). Waking the fleet in
   the same run is the invoker's choice: `setup/converge --tags wake,common`.
-- Testability: `CONVERGE_SCRIPT` overrides the converge script path (the
-  hook smoke test points it at a stub).
-- History: an earlier draft of this design used a post-push hook; git has no
-  such hook — hence the relay design.
+- Testability: `CONVERGE_SCRIPT` overrides the converge script path (the hook
+  smoke test points it at a stub).
+- History: earlier drafts ran convergence from a server-side relay
+  (pre-receive on a bare repo); the trigger moved client-side by owner
+  decision.
 
 ## Wake flow
 
@@ -195,7 +190,7 @@ override `restore_src_dir` in `host_vars` rather than editing the role.
   `wake`/`common`/`restore` passes; `roles/common` skeleton (Python >= 3.9
   assert + a harmless managed marker file); the NAS restore route
   (`roles/restore`, dry-run by default); `setup/converge` entrypoint;
-  pre-receive relay hook; docs + examples. Deliberately NOT a port of
+  client-side pre-push hook; docs + examples. Deliberately NOT a port of
   `setup/lib.sh`.
 - **Phase 2+**: migrate the `lib.sh` `app_*` families into roles
   incrementally (one family per change; container-tested per AGENTS.md before

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# setup/hooks/pre-push — client-side fleet convergence trigger (docs/ansible-fleet.md).
+#
+# FIRING: pre-push runs on the PUSHING machine, right BEFORE git contacts the
+# remote — convergence uses the local working tree, exactly what is being
+# pushed. If the push later fails, converge already ran on identical
+# content; logs live on the pushing machine either way.
+#
+# CONTRACT: a pre-push non-zero exit REJECTS the push — convergence must
+# never do that. So when a pushed ref updates refs/heads/main,
+# setup/converge is spawned DETACHED (setsid nohup, output appended to
+# ${XDG_STATE_HOME:-$HOME/.local/state}/fleet-converge.log) and the hook
+# exits 0 ALWAYS. Nothing interactive, ever. A converge failure is logged
+# visibly there (header + exit code) and cannot affect the push.
+#
+# INSTALL (per checkout — documented, not run by this file):
+#   git config core.hooksPath setup/hooks
+# (The installer step in setup/lib.sh is deferred to integration time.)
+#
+# stdin: ONE LINE PER PUSHED REF, four fields:
+#   <local_ref> <local_sha> <remote_ref> <remote_sha>
+# Converge fires ONCE if ANY line targets refs/heads/main with a non-zero
+# local_sha (zero local sha = deletion -> skip).
+#
+# Testability: CONVERGE_SCRIPT overrides the converge path (smoke tests
+# point it at a stub).
+set -uo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null \
+    || (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd))"
+
+CONVERGE_SCRIPT="${CONVERGE_SCRIPT:-$REPO_ROOT/setup/converge}"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+LOG_FILE="$LOG_DIR/fleet-converge.log"
+
+# Manual invocation without piped ref lines: nothing to converge (never
+# block on a tty — "nothing interactive").
+[[ -t 0 ]] && exit 0
+
+# One line per pushed ref: <local_ref> <local_sha> <remote_ref> <remote_sha>.
+main_update=0
+while read -r _local_ref _local_sha _remote_ref _remote_sha; do
+    [[ -n "$_remote_ref" ]] || continue
+    if [[ "$_remote_ref" == "refs/heads/main" \
+        && "$_local_sha" != "0000000000000000000000000000000000000000" ]]; then
+        main_update=1
+    fi
+done
+
+# No main update in this push: nothing to converge. Exit 0 (never reject).
+(( main_update )) || exit 0
+
+mkdir -p "$LOG_DIR"
+
+# Detached: the hook's exit — and the push's fate — must never depend on
+# converge. The subshell appends a header + the converge exit code to the log.
+setsid nohup bash -c '
+    converge="$1"; log="$2"
+    {
+        echo "=== pre-push converge $(date -Is) (refs/heads/main pushed) ==="
+        "$converge" 2>&1
+        rc=$?
+        echo "=== converge exit: $rc ==="
+    } >> "$log"
+' _ "$CONVERGE_SCRIPT" "$LOG_FILE" >/dev/null 2>&1 &
+
+exit 0

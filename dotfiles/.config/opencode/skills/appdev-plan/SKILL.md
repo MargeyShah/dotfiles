@@ -1,0 +1,95 @@
+---
+name: appdev-plan
+description: >-
+  Use when planning an app feature, designing a new app or service, reviewing
+  a plan, or making architecture, tenancy, DB, or HA decisions for app work.
+  Fleet plan stage: constitution intake, structured interview, plan artifact
+  with acceptance criteria, one approval, then autonomous build.
+---
+
+# App-dev plan stage
+
+Plan stage of the fleet app-dev loop: intake → routing → plan → ONE approval →
+autonomous build. Loop design: `docs/opencode-appdev.md`; standing
+preferences: `docs/opencode-appdev-constitution.md` (cited Art. N / D-N).
+Nothing this stage writes outside the app repo carries business identifiers
+(Art. 7).
+
+## Routing intake (hands-off)
+
+Size by the blast-radius markers the plan itself declares: tenancy, DB choice,
+HA topology, workers, money, persistent state, destructive ops, security
+boundaries.
+
+- **trivial** — no plan; direct lane.
+- **bounded** — plan + auto-verify.
+- **risky/large** — plan + adversarial review + worktree lanes; hand the plan
+  artifact to the `appdev-review` skill.
+
+Unclear size → ask. Never size down a risky change to skip review.
+
+## Plan-stage procedure
+
+1. **Load context — always:** the constitution + per-project AGENTS.md/docs.
+   Tier-2 per-app docs (business specifics; anything naming the app or its
+   target platforms) are read by path at runtime, never copied into
+   remote-bound content (Art. 7 doc tiers).
+2. **Grill-me interview:** structured, relentless. Walk the decision tree;
+   explore the code instead of asking when the code answers it; give a
+   recommended answer per question; terminate naturally at decision-tree
+   exhaustion. ASK-IF-UNSPECIFIED on tenancy, SCIM/OIDC choice, and stack
+   deviations (Art. 1/4) — never assume.
+3. **Plan artifact:** `<app-repo>/.scratch/plans/<slug>.md` — per-task
+   acceptance criteria + evidence requirement + write scope; tasks sharing
+   files never run in parallel; emit the form-factor matrix (Art. 1).
+4. **ONE human approval at plan handoff** (approve-once-then-autonomous).
+   After approval, deepwork autonomy runs; return to the human only for an
+   unspecified decision or a plan-breaking finding.
+
+## Consideration checklist — the plan must address every bullet
+
+- **Stack:** Swift + Swift SDK for Android shared core; SwiftUI (iOS) +
+  Jetpack Compose (Android); Tauri is dated — no new Tauri work (D1).
+- **Tenancy:** multi-tenant by design when tenanted — security boundaries
+  cover workers and all components, not just request paths; hierarchy
+  company → workspace; workspaces inherited from company via SSO by user
+  role; SCIM + OIDC connectors both offered, JIT fallback (D2). Tenancy status
+  unspecified → ASK, never assume either way; overdesigning tenancy for a
+  declared single-tenant app is a defect (Art. 4).
+- **DB:** selection decision incl. whether multiple DBs are needed (Art. 5).
+- **Memory:** optimization + large-data handling addressed in every plan.
+- **Observability:** how runs and requests are observed.
+- **HA/scale-out:** docker compose only, no k8s (D8) — separate
+  frontend/backend/db/valkey containers via composify; backend horizontally
+  scalable; workers run on the backend and ramp up as needed.
+- **Language:** Rust for everything possible — backend + tooling; low idle
+  overhead (D9).
+- **Worker admin page:** every run logged — runs, logs, success/failure, run
+  type, schedule for routine workers (Art. 2).
+- **Responsive:** form-factor matrix — iPhone/iPad/foldable/Android aspect
+  ratios (Art. 1).
+- **Motion:** default to the impeccable skill's motion conventions; merge
+  other tooling where it helps.
+- **Dependencies:** project-local for every language (D15).
+- **Data safety:** copy-don't-delete into scratch; lanes and top level clean
+  up scratch/build assets; subagent briefs state the cleanup obligation
+  (D14).
+
+## Conformance checklist — mechanical, verify before handoff
+
+- Stack import-scan boundary check: shared core carries no Apple-framework
+  imports outside platform abstractions (Art. 1).
+- Form-factor matrix present in the artifact.
+- Toolchain pins current: Swift/SDK/NDK/swift-java versions verified against
+  swift.org at plan time — don't trust the doc (Art. 1).
+- Tenancy declared-or-asked (Art. 4).
+- Plan artifact format correct: acceptance criteria + evidence + write scope
+  per task; file-sharing tasks serialized.
+- Review rounds bounded; exactly one human approval.
+
+## Handoff
+
+Risky/large plans hand the artifact to `appdev-review` — local adversarial
+review, bounded rounds. Interface: the plan artifact path (ABSOLUTE — `.scratch/` does not exist
+in fresh lane worktrees) + per-lane write scopes; review mechanics belong to
+that skill, not here.

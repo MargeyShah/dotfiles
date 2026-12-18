@@ -371,3 +371,61 @@ renumbering.
   copy lives in dotfiles.
 - **WSL chain (element) + idle policy (T6) DEFERRED to v2** — they need a
   dedicated Element-Windows-only ssh key first; not v1 scope.
+
+## v4.1 — sleep (2026-12-18)
+
+Owner decision (2026-12-17): the wake-api container gains
+`POST /sleep/<alias>` — wake's inverse, put a box to sleep over ssh.
+
+- **Endpoint semantics** (lane L4, docker repo): probe-first — already
+  asleep (probe fails) answers success immediately, no ssh. Otherwise
+  ssh-executes the alias's sleep command, then confirms with an
+  INVERTED probe (the probe must start failing within `WAKE_SLEEP_TIMEOUT`,
+  default 60s). Unconfirmed-by-timeout answers **504 honestly** — never a
+  bare 200. Single-flight: concurrent sleeps for one alias collapse into
+  one execution.
+- **Aliases + commands**: `cashew` → `systemctl suspend`; `Pine` →
+  `pmset sleepnow`; `element-windows` → Windows S3 suspend; `element` →
+  `wsl.exe --shutdown` from the Windows host — the RAM-for-Basalt lever
+  (the old `wsl-down` bullet in T2 above, now an API alias; new registry
+  entry, L4).
+- **Service key** — a new fleet identity class (service: not a host, not
+  GitHub): `~/.ssh/id_ed25519_wakeapi` generated on Pistachio. Pubkey in
+  `dotfiles/ssh/authorized_keys` with `restrict,from="192.168.0.2"` (only
+  Pistachio's container ever holds the private half) and the
+  `(service key, not a fleet node)` marker so key hygiene treats it like a
+  manual device; NEVER registered with GitHub. Container side (L4, 1c199f5):
+  NO bind mount — the private key is seeded ONE TIME into the existing
+  `wake-api-data` named volume at `/data/id_ed25519_wakeapi` (container uid
+  10001 can't read a margey-owned 600 host file; a volume avoids touching
+  stacks/traefik.yml, which carries sibling WIP). Owner's one-time seed
+  (post-rebuild):
+  `docker exec -i -u 0 wake-on-lan sh -c 'cat > /data/id_ed25519_wakeapi && chown 10001:10001 /data/id_ed25519_wakeapi && chmod 600 /data/id_ed25519_wakeapi' < ~/.ssh/id_ed25519_wakeapi`.
+  `WAKE_SSH_KEY` defaults to that volume path — a future bind-mount stays a
+  one-liner. ssh runs StrictHostKeyChecking=accept-new, no staging;
+  known_hosts persists at `/data/ssh_known_hosts` in the same volume (the
+  wake user has no home). Targets got the line appended live (append-only,
+  idempotent) and converge via sync_authorized_keys.
+- **Pending owner prerequisites** (full per-alias notes live in the docker
+  repo's `stacks/wake-api/registry.json` — the detailed source):
+  - cashew — cmd is `sudo -n systemctl suspend`: polkit refuses bare
+    systemctl over ssh, and sudo -n needs NOPASSWD. One-time fix ON CASHEW:
+    `echo 'margey ALL=(root) NOPASSWD: /usr/bin/systemctl suspend' | sudo tee /etc/sudoers.d/wake-api-suspend && sudo chmod 440 /etc/sudoers.d/wake-api-suspend`.
+    Until it lands /sleep/cashew returns an honest 502 (sudo stderr inside).
+  - Pine — `pmset sleepnow` exits 0 ("Sleeping now...") but the box did NOT
+    sleep: a standing caffeinate PreventSystemSleep from another opencode
+    session (~30h old at test time) blocks it. RESOLVED 2026-12-18: the
+    serve plist no longer wraps in caffeinate and the pmset pin is gone
+    from lib.sh (worker Macs sleep by design — WoL wake on demand); the
+    standing assertion was released at the live convergence, so
+    /sleep/Pine is unblocked by our side — the sleep-now test itself
+    stays owner-triggered.
+- **element-windows dual-boot**: sleep is safe — the sleep command never
+  picks an OS; the running OS just suspends. The caveat is the wake-BACK:
+  WoL boots whichever OS the hardware picks (Windows or Bazzite), same as
+  any wake.
+- **Pine**: Wi-Fi — wake-back stays best effort (v3 caveat, unchanged).
+- **Client**: `sleepy <host>` (dotfiles/zsh/wol.zsh) — curl one-liner
+  mirroring `wake`, `-m 90` (sits above the server's 60s cap). Named
+  `sleepy`, NOT `sleep`: a zsh function named `sleep` would shadow the
+  coreutils binary interactively.

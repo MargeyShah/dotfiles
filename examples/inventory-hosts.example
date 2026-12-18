@@ -11,8 +11,8 @@
 #   ansible-playbook -i /tmp/fleet-static.yml ansible/setup.yml
 #
 # Hostvars (ansible_host, ansible_user, ansible_port, wol_mac, ...) are
-# resolved by the generator from the roster / gitignored wake.env — they are
-# NOT restated here (and MACs never appear in committed files).
+# resolved by the generator from the roster / docker-repo wake sources — they
+# are NOT restated here (and MACs never appear in committed files).
 
 all:
   children:
@@ -53,7 +53,9 @@ all:
       hosts:
         Pistachio:
     # Rostered hosts whose WAKE_MAC_* resolves in the gitignored
-    # dotfiles/fleet/wake.env (runtime-only). Empty when wake.env is absent.
+    # ~/docker/.env against the wake registry (runtime-only — the v4 single
+    # source shared with the wake-api container). Empty when the registry/.env
+    # is absent (e.g. control node is not Pistachio).
     wakeable:
       hosts:
         Element-Windows:  # wol_mac resolved at runtime — never committed

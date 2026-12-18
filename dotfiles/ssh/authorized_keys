@@ -15,3 +15,12 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILtJRL06ORSPgO6HwMiGUHCRODXRko4jfQ2kuRCh/llt
 # as stale; full-line comments do not sync, trailing ones do).
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA5IYZSjLiR9xR5JDVdBdisyr9ineP4Xkk76mg7HLXFW root@localhost (manual device, not a fleet node)
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMduiUFHXQw8uudezRp/hdD0fZMKMyjZJyDbWVAfrfNn opencode-ios (manual device, not a fleet node)
+
+# Service keys (daemon identities — not fleet nodes, never GitHub-registered;
+# the "(service key, not a fleet node)" trailing marker keeps key hygiene from
+# treating them as stale, same exemption as manual devices).
+# wake-api container (Pistachio): ssh-executes the sleep commands. Private key
+# lives ONLY on Pistachio (~/.ssh/id_ed25519_wakeapi; the compose change mounts
+# it ro into the container); restrict + from= pin it to Pistachio's LAN IP —
+# the only box that holds the private half.
+restrict,from="192.168.0.2" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGTmh5g2WK1Ceb3sf2aHDyVeDB3/KCXRJwUBKWUcG8kt wake-api@pistachio (service key, not a fleet node)

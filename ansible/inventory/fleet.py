@@ -6,21 +6,26 @@ of truth - no second roster is introduced (repo DRY rule):
                           HostKeyAlias (blocks without HostName, e.g.
                           github.com, are not fleet nodes and are skipped)
   - dotfiles/zsh/env.zsh  export HOSTS_<X>=(...) lists -> ansible groups
-  - dotfiles/fleet/wake.json  wake registry — structure only (macEnv names,
-                          wake modes); committed, contains NO MACs
-  - dotfiles/fleet/wake.env   WAKE_MAC_* values — GITIGNORED, read at runtime
-                          ONLY; resolved into the `wol_mac` hostvar so the
-                          playbook's wake tag can send WoL. MAC bytes never
-                          enter a committed file (wake.md v2 owner decision).
+  - ~/docker/stacks/wake-api/registry.json  wake registry — structure only
+                          (mac_env mapping); lives in the docker repo on
+                          Pistachio (v4: wake centralized in the wake-api
+                          container). Absent -> graceful {} (e.g. control
+                          node is not Pistachio)
+  - ~/docker/.env         WAKE_MAC_* values — GITIGNORED, read at runtime ONLY
+                          (the single source the wake-api container reads too);
+                          resolved into the `wol_mac` hostvar so the playbook's
+                          wake tag can send WoL. MAC bytes never enter a
+                          committed file (wake.md v4 owner decision).
 
 Groups produced:
   rostered   every ssh-config block with a HostName
   <list>     one group per HOSTS_* list (linux, mac, server, work_mac, wsl,
              pistachio, ...) — members without a roster block are kept in the
              group and warned about on stderr (roster drift)
-  wakeable   rostered hosts whose WAKE_MAC_* resolves in wake.env (registry
-             macEnv when present, else the normalized-alias fallback used by
-             setup/wake). Empty when wake.env is absent — graceful.
+  wakeable   rostered hosts whose WAKE_MAC_* resolves in ~/docker/.env (registry
+             mac_env when present, else the normalized-alias fallback the
+             wake-api container uses). Empty when the registry/.env is absent
+             — graceful.
 
 Usage (legacy external-inventory protocol):
   fleet.py --list
@@ -81,7 +86,7 @@ def parse_hosts_lists(path):
 
 
 def load_wake_registry(path):
-    """wake.json = structure only (no MACs). Missing/broken -> {} (graceful)."""
+    """Registry JSON = structure only (no MACs). Missing/broken -> {} (graceful)."""
     try:
         with open(path) as f:
             data = json.load(f)
@@ -91,7 +96,7 @@ def load_wake_registry(path):
 
 
 def parse_wake_env(path):
-    """Parse WAKE_MAC_* assignments from the gitignored wake.env.
+    """Parse WAKE_MAC_* assignments from the gitignored ~/docker/.env.
 
     Shell-sourceable format; values may be quoted and/or carry a trailing
     comment. Missing file -> {} (graceful: no wol_mac hostvars, empty
@@ -119,16 +124,17 @@ def parse_wake_env(path):
 
 
 def normalize_mac_env(alias):
-    """Fallback env-var name for an alias with no registry macEnv entry —
-    same normalization as setup/wake's resolve_mac_env (upper, '-' -> '_')."""
+    """Fallback env-var name for an alias with no registry mac_env entry —
+    the wake-api container's normalization (upper, '-' -> '_')."""
     return "WAKE_MAC_" + alias.upper().replace("-", "_").replace(" ", "")
 
 
 def build():
     hosts = parse_ssh_config(os.path.join(ROOT, "dotfiles", "ssh", "config"))
     role_groups = parse_hosts_lists(os.path.join(ROOT, "dotfiles", "zsh", "env.zsh"))
-    registry = load_wake_registry(os.path.join(ROOT, "dotfiles", "fleet", "wake.json"))
-    wake_env = parse_wake_env(os.path.join(ROOT, "dotfiles", "fleet", "wake.env"))
+    registry = load_wake_registry(os.path.expanduser(
+        "~/docker/stacks/wake-api/registry.json"))
+    wake_env = parse_wake_env(os.path.expanduser("~/docker/.env"))
     hosts_lower = {h.lower(): h for h in hosts}
 
     inv = {"_meta": {"hostvars": {}}}
@@ -144,9 +150,10 @@ def build():
             hv["ansible_ssh_host_key_alias"] = h["HostKeyAlias"]
         hv["fleet_aliases"] = h.get("aliases", [name])
 
-        # Wake resolution: registry macEnv when present (case-insensitive
-        # alias fallback), else the normalized-alias name; the MAC VALUE is
-        # read from the gitignored wake.env at runtime — never committed.
+        # Wake resolution: registry mac_env (macEnv also accepted) when
+        # present (case-insensitive alias fallback), else the normalized-alias
+        # name; the MAC VALUE is read from the gitignored ~/docker/.env at
+        # runtime — never committed.
         entry = registry.get(name)
         if entry is None:
             # case-insensitive fallback: roster/registry casing drifts
@@ -155,7 +162,9 @@ def build():
                 (v for k, v in registry.items() if k.lower() == name.lower()),
                 None,
             )
-        env_name = (entry or {}).get("macEnv") or normalize_mac_env(name)
+        env_name = ((entry or {}).get("mac_env")
+                    or (entry or {}).get("macEnv")
+                    or normalize_mac_env(name))
         if env_name in wake_env:
             hv["wol_mac"] = wake_env[env_name]
             wakeable.append(name)
@@ -181,8 +190,9 @@ def build():
     for reg_name in registry:
         if reg_name not in hosts and reg_name.lower() not in hosts_lower:
             sys.stderr.write(
-                f"fleet_inventory: {reg_name} is in dotfiles/fleet/wake.json but "
-                "has no Host block in dotfiles/ssh/config\n"
+                f"fleet_inventory: {reg_name} is in the wake registry "
+                "(~/docker/stacks/wake-api/registry.json) but has no Host "
+                "block in dotfiles/ssh/config\n"
             )
 
     # Always emitted (possibly empty) so the group shape is stable.

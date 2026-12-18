@@ -49,11 +49,12 @@ docs/
 - `dotfiles/zsh/env.zsh` — `export HOSTS_<X>=(...)` lists → one ansible group
   per list (lowercased: `linux`, `mac`, `server`, `work_mac`, `wsl`,
   `pistachio`, ...);
-- `dotfiles/fleet/wake.json` + `dotfiles/fleet/wake.env` — the wake registry
-  (structure, committed) and the gitignored MAC values → `wol_mac` hostvar +
-  `wakeable` group, resolved at runtime only (see "Wake flow").
+- the wake registry — it lives with the wake-api service in the docker repo
+  (`stacks/wake-api/registry.json`: structure, committed, NO MACs; MAC values
+  single-sourced in the gitignored `~/docker/.env` on Pistachio) → `wol_mac`
+  hostvar + `wakeable` group, resolved at runtime only (see "Wake flow").
 
-Role-list members lacking a roster block, and `wake.json` entries lacking one,
+Role-list members lacking a roster block, and registry entries lacking one,
 produce stderr warnings (roster drift) but never abort the inventory.
 
 ### Usage
@@ -73,8 +74,9 @@ setup/converge --limit Pistachio --check --diff   # args pass through
   CLI (Bitwarden). Playbooks use the `community.general.bitwarden` lookup
   (needs community.general >= 5.4.0) or `bw get password <item>` in shell.
 - **Zero secret bytes are committed** — the repo will be public. MACs follow
-  the same rule (`dotfiles/fleet/wake.env`, gitignored — wake.md v2 owner
-  decision); ansible session tokens likewise never land in the repo.
+  the same rule — single source: the gitignored `~/docker/.env` on Pistachio
+  (wake-api container config; wake.md v4); ansible session tokens likewise
+  never land in the repo.
 - **Bitwarden Secrets Manager (bws) is ruled out**: cloud/Enterprise-only —
   incompatible with Vaultwarden.
 - Session handling lives in `setup/converge`: reuse an existing `BW_SESSION`;
@@ -121,28 +123,34 @@ git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
 
 ## Wake flow
 
-`setup/wake` (docs/wake.md T2) is the ONLY implementation of wake logic; the
-ansible `wake` tag does not reimplement it — it consumes the same sources:
+Wake logic lives in the **wake-api container on Pistachio** (192.168.0.2:8086;
+docs/wake.md v4) — the per-host `setup/wake` script is retired, and `wake
+<host>` (wol.zsh) is a thin curl client of the container. The ansible `wake`
+tag does not reimplement it — it consumes the same sources:
 
-- the inventory resolves `wol_mac` per host from `wake.json`'s `macEnv`
-  mapping (normalized-alias fallback `WAKE_MAC_<UPPER, -/_>`), reading values
-  from the gitignored `wake.env` at runtime;
+- the inventory resolves `wol_mac` per host from the registry's `macEnv`
+  mapping (`stacks/wake-api/registry.json` in the docker repo — normalized-
+  alias fallback `WAKE_MAC_<UPPER, -/_>`), MAC values single-sourced in the
+  gitignored `~/docker/.env` on Pistachio;
 - the tag sends WoL via `community.general.wakeonlan` (`delegate_to:
   localhost`) for the `wakeable` group, then `wait_for_connection` (timeout
   180, delay 5). Best effort means **opt-in** (`--tags wake`), not
   `ignore_errors` — a host that never comes up fails the run loudly.
-- richer flows (chains, probes, WSL start, state) stay in `setup/wake`:
-  `wake <host> [--wait N|--no-wait|--timeout N]`.
+- richer flows (probes, waits, state) are server-side in the container:
+  `wake <host>` POSTs `/wake/<alias>` and the wait happens there (≤300s; v1
+  takes no `--wait`/`--timeout`). WSL chains + idle policy are deferred to
+  v2 (docs/wake.md).
 
 Nuances (see AGENTS.md + docs/wake.md):
 
 - **Dual-boot**: the Element-Windows hardware dual-boots the `element` WSL
   distro and Element-Bazzite — WoL boots whichever OS the machine would pick;
   power state is a decision, never automatic after a commit.
-- **WSL has no MAC** — distros are reached by chain: wake the Windows host,
-  wait for its probe, then `wsl.exe -d <distro>` start (registry `wake:
-  chain`). The ansible wake tag covers direct-WoL hosts only; `element` is
-  woken via `setup/wake element` (or converged once its Windows host is up).
+- **WSL has no MAC** — `element` is never WoL'd: start it via `wsl.exe -d
+  <distro>` from its Windows host (docs/wsl-ssh.md lifecycle) or converge it
+  once it is up. Server-side chains are deferred to v2 (they need a dedicated
+  Element-Windows-only ssh key; docs/wake.md). The ansible wake tag covers
+  direct-WoL hosts only.
 - **homeassistant is a VirtualBox VM on the server** — not a WoL target (it
   has no registry entry; its lifecycle follows the host VM, not magic
   packets).
@@ -207,7 +215,7 @@ override `restore_src_dir` in `host_vars` rather than editing the role.
   `roles/common` asserts with a clear failure message instead of an obscure
   interpreter error, until its python3 is upgraded.
 - **Roster drift warnings**: inventory stderr notes role-list members (and
-  wake.json entries) without a roster block — informational; convergence
+  registry entries) without a roster block — informational; convergence
   continues with what is rostered. Consequence: such members stay in their
   groups, so a full-fleet `hosts: all` converge tries (and fails) to dial
   them — FR95FPVKK6 is the known case (the work laptop intentionally has NO
@@ -222,6 +230,7 @@ override `restore_src_dir` in `host_vars` rather than editing the role.
 
 MDAD lesson: commit the EXAMPLES, gitignore the INSTANCE state. Here:
 `examples/inventory-hosts.example` documents the generated group shape;
-instance state — MACs (`dotfiles/fleet/wake.env`), bw sessions/tokens,
+instance state — MACs (single source: the gitignored `~/docker/.env` on
+Pistachio, wake-api container config), bw sessions/tokens,
 per-box overrides — never enters git. `host_vars/<host>.yml` may be committed
 only when it carries fleet knowledge, not instance secrets.

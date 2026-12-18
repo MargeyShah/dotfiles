@@ -28,3 +28,23 @@ wake() {
     fi
     echo "$out"
 }
+
+# v4.1 (2026-12-18): sleep counterpart — the wake-api container's
+# POST /sleep/<alias> ssh-executes the sleep command on the target (cashew:
+# sudo -n systemctl suspend (pending owner sudoers line); Pine: pmset sleepnow; element-windows: Windows S3
+# suspend; element: wsl.exe --shutdown from the Windows host). Confirm is
+# probe-inverted and server-side (WAKE_SLEEP_TIMEOUT, default 60s); 504 means
+# UNCONFIRMED, not "failed". Client max-time sits above the server cap.
+# Named `sleepy`, NOT `sleep` — a zsh function named `sleep` would shadow
+# the coreutils binary in interactive shells.
+sleepy() {
+    local host=${1:?usage: sleepy <host>}
+    local out rc=0
+    out=$(curl -sS -m 90 -X POST "$WAKE_API_URL/sleep/$host" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+        echo "sleepy: wake-api not reachable on Pistachio (192.168.0.2:8086) — is the container up? (owner: dcup2 wake-on-lan)" >&2
+        [[ -n $out ]] && echo "sleepy: $out" >&2
+        return 1
+    fi
+    echo "$out"
+}

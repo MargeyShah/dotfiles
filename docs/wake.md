@@ -301,7 +301,7 @@ Pistachio side; would need a state sync back).
 
 | Milestone | Content |
 | --- | --- |
-| M1 | T1 + T2 — starting now (lane L2) |
+| M1 | ~~T1 + T2~~ — SUPERSEDED by v4 (2026-12-18): per-host `setup/wake` + dotfiles registry retired; wake centralized in the Pistachio wake-api container |
 | M3 | T4 — traefik side (docker repo) |
 | M4 | T5 — opencode plugin |
 | M5 | T6 — WSL idle policy |
@@ -340,3 +340,34 @@ ansible converge) — never auto-push.
    verification steps that touch them may need the owner at the keyboard.
 8. ~~Comfy pairing stale~~ — RESOLVED: owner confirmed comfy = **.222**; fix
    `COMFY_CONTAINER_NAME` `.217` -> `.222` (careful patch, T4).
+
+## v4 re-orchestration (2026-12-18)
+
+Owner decision (2026-12-17/18): Pistachio (192.168.0.2) is the always-up
+agent-server hub, so wake is **centralized** there — the v3 premise that
+wake logic runs per-host (where the box doing the waking might itself be
+down) is gone. This section supersedes the v3 design above (the T1/T2
+implementation and the M1 milestone are retired); T-IDs stay stable, no
+renumbering.
+
+- **Centralized `wake-api` container on Pistachio** (lane L3, built in
+  `~/docker`) replaces the per-host bash script: `setup/wake` and the
+  dotfiles registry (`dotfiles/fleet/wake.json`) are deleted from this
+  repo; `dotfiles/fleet/wake.env` is removed from disk (it was gitignored).
+  The container owns the registry, probe-first logic, and the capped wait.
+- **API contract (v1)**: `POST /wake/<alias>` — probe → wake → capped
+  wait, answering 200 up / 504 timeout / 404 unknown alias;
+  `GET /status/<alias>`; `GET /health`; plus `POST /wol/<mac>` — the
+  existing traefik middleware contract (T4), unchanged.
+- **Consumers become thin HTTP clients**: the plugin `fleet-wake.js` (T5,
+  a later lane) does `fetch POST http://192.168.0.2:8086/wake/<alias>`
+  from model.request/retry hooks scoped to element-win-strata — no
+  shell-out. The CLI `wake <host>` (wol.zsh) is a curl one-liner against
+  the same API; the wait happens server-side (up to 300s), so the client
+  uses a generous max-time and v1 accepts no `--wait`/`--timeout`.
+- **Registry**: `stacks/wake-api/registry.json` in the docker repo
+  (aliases element-windows, cashew, Pine); MACs are single-source in the
+  gitignored `~/docker/.env` on Pistachio (`mac_env` per alias). No second
+  copy lives in dotfiles.
+- **WSL chain (element) + idle policy (T6) DEFERRED to v2** — they need a
+  dedicated Element-Windows-only ssh key first; not v1 scope.

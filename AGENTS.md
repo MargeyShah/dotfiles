@@ -117,10 +117,11 @@ Entry conventions:
   (WSL portproxy, tunnels). Register the host key once per box:
   `<alias> <keytype base64>` in `~/.ssh/known_hosts`.
 - A box that is unreachable ("no route" / refused) is likely asleep or sshd-down,
-  not broken: `wake <host>` sends WoL from `WOL_MACS` (env.zsh) and polls ssh
-  patiently (180s) before anything is declared down. WSL distros are the
-  exception — they idle-stop by design and WoL cannot reach them (see "WSL
-  fleet boxes — SSH both ways").
+  not broken: `wake <host>` (wol.zsh) is a thin curl client of the wake-api
+  container on Pistachio (192.168.0.2:8086) — the registry (MACs) lives in its
+  gitignored ~/docker/.env there, and probe-first + capped wait (≤300s) happen
+  server-side. WSL distros are the exception — they idle-stop by design and WoL
+  cannot reach them (see "WSL fleet boxes — SSH both ways").
 
 ## WSL fleet boxes — SSH both ways
 

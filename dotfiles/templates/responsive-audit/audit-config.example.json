@@ -1,0 +1,92 @@
+{
+  "$comment": "audit-config.example.json — copy to the app repo as audit-config.json and fill in. App identifiers (routes, selectors, server commands) live THERE, never in the fleet template.",
+
+  "host": "127.0.0.1",
+  "port": 7398,
+  "$port-comment": "Pick a port no other local tool owns (the e2e suite usually claims an adjacent one).",
+
+  "runDir": "/tmp/opencode/responsive-audit-run",
+  "shotsDir": "/tmp/opencode/shots/responsive-audit",
+
+  "phoneMaxWidth": 700,
+  "touchMinPx": 44,
+  "$touch-comment": "Fleet default 44 CSS px (Apple HIG / Material guidance). Override per app only with rationale recorded.",
+
+  "server": {
+    "$comment": "Boot must listen on `port` (pass it via argv or bootEnv). bootEnv values are merged over the ambient env — blank out auth/external-service knobs to keep the run hermetic.",
+    "cwd": ".",
+    "boot": ["<server-command>", "<args...>"],
+    "bootEnv": {
+      "DB_PATH": "/tmp/opencode/responsive-audit-run/db",
+      "EXAMPLE_AUTH_ENABLED": ""
+    },
+    "seed": ["<seed-command>"],
+    "$seed-comment": "Optional. Creates the throwaway fixtures the routes below reference; the db path is appended as the last argument. Fixtures must carry STABLE ids/slugs so route paths can reference them literally.",
+    "readyPath": "/",
+    "readyTimeoutMs": 40000
+  },
+
+  "viewports": [
+    ["phone-small", 375, 667, "phone", "16:9"],
+    ["phone-modern", 393, 852, "phone", "~19.5:9"],
+    ["phone-large", 430, 932, "phone", "~19.5:9"],
+    ["fold-outer", 344, 882, "foldable", "folded outer, tall"],
+    ["fold-inner-p", 674, 844, "foldable", "~4:5 portrait"],
+    ["fold-inner-l", 844, 674, "foldable", "inner landscape"],
+    ["tablet-sm-p", 768, 1024, "tablet", "4:3 portrait"],
+    ["tablet-sm-l", 1024, 768, "tablet", "4:3 landscape"],
+    ["tablet-lg-p", 834, 1194, "tablet", "~4:3 portrait"],
+    ["tablet-lg-l", 1194, 834, "tablet", "~4:3 landscape"],
+    ["laptop-16-10", 1280, 800, "laptop", "16:10"],
+    ["laptop-16-9", 1366, 768, "laptop", "~16:9"],
+    ["desktop-fhd", 1920, 1080, "desktop", "16:9"],
+    ["desktop-qhd", 2560, 1440, "desktop", "16:9"]
+  ],
+  "$viewports-comment": "Rows: [name, width, height, class, aspect-note]. Adjust the aspect-ratio families per app (see the constitution's form-factor matrix requirement); consider adding widths that bracket the app's CSS breakpoints (VALIDATION.md).",
+
+  "routes": [
+    { "slug": "home", "label": "/ (home)", "path": "/" },
+    { "slug": "list", "label": "/items (list)", "path": "/items" },
+    { "slug": "detail", "label": "/items/<id> (detail)", "path": "/items/1", "settleMs": 400 },
+    { "slug": "settings", "label": "/settings", "path": "/settings" },
+    {
+      "slug": "interactive",
+      "label": "/run (interactive state)",
+      "path": "/run",
+      "preClick": "#run-start",
+      "waitFor": ".run-card",
+      "settleMs": 600
+    }
+  ],
+  "$routes-comment": "slug = screenshot filename base; label = report row; settleMs = post-load settle. preClick/waitFor: optional declarative pre-steps for states that need one click to appear. Every user-facing route belongs here — a route missing from the matrix is unaudited. Multi-step flows stay in the e2e suite.",
+
+  "interactions": [
+    {
+      "name": "menu",
+      "route": "/",
+      "trigger": "[data-menu-toggle]",
+      "panel": "[data-menu]",
+      "close": "escape"
+    },
+    {
+      "name": "drawer",
+      "route": "/",
+      "trigger": ".burger",
+      "panel": ".sidebar",
+      "close": { "scrim": ".scrim" }
+    }
+  ],
+  "$interactions-comment": "Phone-class only. Each entry: open the panel via trigger, gate that the panel fits the viewport + its controls pass the audit, screenshot, close (escape or scrim tap). Omit the key entirely if the app has none.",
+
+  "offcanvas": {
+    "container": ".sidebar",
+    "openState": "#nav-toggle"
+  },
+  "$offcanvas-comment": "Optional. A checkbox-toggled off-canvas container that is intentionally off-screen while closed: closed = openState unchecked/absent at phone widths, so its contents are not counted as clipped. Omit if the app has no off-canvas UI.",
+
+  "tableWrapSelector": ".table-wrap",
+  "$tableWrap-comment": "Optional. The class of the wrapping scroller around wide tables. Without it every table must fit the viewport outright.",
+
+  "ignore": [".audit-hidden-toggle"],
+  "$ignore-comment": "Optional. Selectors excluded from all audit checks (inert toggles, helper inputs)."
+}

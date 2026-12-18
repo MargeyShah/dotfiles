@@ -1,0 +1,27 @@
+{
+  "$comment": "e2e-config.example.json — copy to the app repo as e2e-config.json and fill in. App identifiers (commands, routes, fixture slugs) live THERE, never in the fleet template.",
+
+  "host": "127.0.0.1",
+  "port": 7399,
+  "$port-comment": "Pick a port no other local tool owns (the responsive audit usually claims an adjacent one).",
+
+  "runDir": "/tmp/opencode/e2e-run",
+  "viewport": { "width": 1280, "height": 800 },
+
+  "server": {
+    "$comment": "Boot must listen on `port` (pass it via argv or bootEnv). bootEnv values are merged over the ambient env — blank out auth/external-service knobs to keep the run hermetic.",
+    "cwd": ".",
+    "boot": ["<server-command>", "<args...>"],
+    "bootEnv": {
+      "DB_PATH": "/tmp/opencode/e2e-run/db",
+      "EXAMPLE_AUTH_ENABLED": "",
+      "EXAMPLE_EXTERNAL_TOKEN": ""
+    },
+    "seed": ["<seed-command>"],
+    "$seed-comment": "Creates the throwaway fixtures (STABLE ids/slugs the flows reference literally); the db path is appended as the last argument. See e2e_seed.example.py for the seed-script conventions.",
+    "readyPath": "/",
+    "readyTimeoutMs": 40000
+  },
+
+  "flowsDir": "scripts/e2e-flows"
+}

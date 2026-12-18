@@ -1,0 +1,92 @@
+# <app> — task runner (fleet template: dotfiles/templates/justfile-docker).
+#
+# Copy to the app repo root and adapt every <placeholder> (README.md lists
+# the adaptation points). JUST runs every recipe from the REPO ROOT:
+#   - language gates cd into the backend dir (project-local toolchains);
+#   - docker/compose recipes run here too: the compose file anchors its
+#     data/secrets/.env paths at the repo root, and the image builds from
+#     the backend dir.
+#
+# NOTE: `just --list` shows the comment line closest to each recipe, so
+# keep the one-line description directly above the recipe and the longer
+# convention notes above that.
+set shell := ["bash", "-c"]
+
+backend := "<backend-dir>"
+
+# List all recipes
+default:
+    @just --list
+
+# --- language gates (project-local toolchains) -----------------------------
+
+# Type/lint check
+lint:
+    cd {{backend}} && <linter> check src tests
+
+# Full baremetal verification: lint + types + tests
+check:
+    cd {{backend}} && <linter> check src tests
+    cd {{backend}} && <typechecker> src
+    cd {{backend}} && <test-runner> -q
+
+# All tests
+test:
+    cd {{backend}} && <test-runner> -q
+
+# End-to-end flows against an isolated throwaway server (../e2e-skeleton/)
+e2e:
+    node scripts/e2e.js
+
+# Responsive matrix audit (../responsive-audit/)
+audit:
+    node scripts/responsive-audit.js
+
+# --- doctor preflight (fleet convention) -----------------------------------
+# `doctor` verifies everything `up` silently depends on BEFORE standing the
+# stack up: config present + parseable, credentials/secrets resolvable,
+# external deps reachable, required ports free, data dirs writable. Exits
+# nonzero with one ACTIONABLE line per problem (what is missing + how to
+# fix). Humans AND agents run `just doctor` before `just up`, on every
+# deploy path; a stack whose doctor fails does not get deployed. Keep
+# doctor read-only — it reports, it never repairs.
+# Preflight gate before `up` — nonzero + actionable, read-only
+doctor:
+    <doctor-command>
+
+# --- docker stack -----------------------------------------------------------
+# `up` rebuilds when files changed and force-recreates, so code/config
+# changes always apply and no duplicate (-1-suffixed) containers appear.
+
+# Build the image(s) — services are profile-gated: build via --profile all
+build:
+    docker compose --profile <all-profile> build
+
+# Start the whole stack
+up:
+    docker compose --profile <all-profile> up -d --build --force-recreate --remove-orphans
+
+# Start one service at a time. Repeat this recipe per service; the
+# profile list must include the service's own profiles — compose hides
+# profile-gated services otherwise, and a bare `up -d <svc>` errors
+# "no such service". Example service below: the web tier.
+# Start one service (example: web)
+up-web:
+    docker compose --profile <profile> up -d --build --force-recreate --remove-orphans
+
+# Full clean cycle: tear down (orphans too), then stand up fresh
+recreate:
+    docker compose --profile <all-profile> down --remove-orphans
+    docker compose --profile <all-profile> up -d --build --force-recreate --remove-orphans
+
+# Stop the stack
+down:
+    docker compose --profile <all-profile> down --remove-orphans
+
+# Stack status
+ps:
+    docker compose --profile <all-profile> ps
+
+# Tail logs (optionally one service: `just logs <service>`)
+logs svc="":
+    docker compose logs -f --tail=100 {{ if svc != "" { svc } else { "" } }}

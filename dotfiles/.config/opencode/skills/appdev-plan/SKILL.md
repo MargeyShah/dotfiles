@@ -67,13 +67,18 @@ Unclear size → ask. Never size down a risky change to skip review.
 - **Worker admin page:** every run logged — runs, logs, success/failure, run
   type, schedule for routine workers (Art. 2).
 - **Responsive:** form-factor matrix — iPhone/iPad/foldable/Android aspect
-  ratios (Art. 1).
+  ratios (Art. 1). The matrix + audit tool are validated, not trusted —
+  the review workflow audits the audit tool itself (dogfood).
 - **Motion:** default to the impeccable skill's motion conventions; merge
   other tooling where it helps.
 - **Dependencies:** project-local for every language (D15).
 - **Data safety:** copy-don't-delete into scratch; lanes and top level clean
   up scratch/build assets; subagent briefs state the cleanup obligation
   (D14).
+- **Build-cache hygiene:** no build/cache artifact left in the tree, any
+  language (Python `__pycache__`/tool caches, node, rust `target/`, …) —
+  clean after every build; Python uses uv + pyproject.toml with cache-file
+  generation disabled; sessions clean their own `/tmp` footprint (tmpfs).
 
 ## Conformance checklist — mechanical, verify before handoff
 

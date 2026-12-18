@@ -151,6 +151,56 @@
       "action": "edit",
       "resource": "~/.config/opencode/*",
       "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "ansible/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "docs/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "dotfiles/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "examples/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "setup/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "vendor/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": ".slim/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "AGENTS.md",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "README.md",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": ".gitignore",
+      "effect": "allow"
     }
   ],
   "provider": {

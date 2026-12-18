@@ -195,6 +195,14 @@ is_known_host() {
         "${HOSTS_WSL[@]}" "${HOSTS_LINUX[@]}" "${HOSTS_MAC[@]}"
 }
 
+# True if this host is an LLM host (HOSTS_LLM in env.zsh — a Basalt-only box,
+# never allocated work). The Windows-node opencode provisioning skips these:
+# they stay ssh-able (wsl_outbound_ssh is separate) and sleepable.
+is_llm_host() {
+    load_host_lists || return 1
+    in_host_list "$(host_id)" "${HOSTS_LLM[@]}"
+}
+
 # True if this is a Linux desktop host. Delegates to env.zsh's
 # is_linux_desktop() so the host-list logic has a single definition.
 is_linux_desktop_host() {
@@ -1036,6 +1044,36 @@ sync_authorized_keys() {
     chmod 600 "$ak"
 }
 
+# Distribute the gitignored global forbidden-terms list (Art. 7). It can never
+# ride git (Tier-2, never committed), so the server holds the canonical copy and
+# every fleet box converges to it on dotfilesup. Pull into a temp file and move
+# it in, so an unreachable/empty server never leaves a partial or clobbered
+# list. Fail-open: a missing list only means the pre-push gate fails closed
+# later -- it must never abort the install/converge.
+sync_forbidden_terms() {
+    local dir="$PROJECT_DIR/dotfiles/fleet"
+    local file="$dir/forbidden-terms"
+    is_known_host || return 0
+    mkdir -p "$dir"
+    step "hygiene: forbidden-terms list"
+    # Remote path resolves on the SERVER (~ = remote home, expanded there), not
+    # the caller's PROJECT_DIR; ~/.scripts is the fleet repo convention.
+    if ssh -o ConnectTimeout=8 -o BatchMode=yes "$PISTACHIO_HOST" \
+            "cat ~/.scripts/dotfiles/fleet/forbidden-terms" > "$file.tmp" \
+            2>/dev/null && [ -s "$file.tmp" ]; then
+        mv "$file.tmp" "$file"
+        echo "  forbidden-terms: synced from $PISTACHIO_HOST ($(wc -l < "$file") terms)"
+    else
+        rm -f "$file.tmp"
+        if [ -s "$file" ]; then
+            echo "  forbidden-terms: $PISTACHIO_HOST unreachable - keeping local copy" >&2
+        else
+            echo "  forbidden-terms: $PISTACHIO_HOST unreachable - list absent;" \
+                "pre-push gate fails closed until synced" >&2
+        fi
+    fi
+}
+
 # Make a fleet WSL box dialable from the LAN -- and so is its Windows host.
 # Two networking modes:
 #   * mirrored (.wslconfig networkingMode=mirrored): the distro sits directly on
@@ -1503,6 +1541,15 @@ wsl_ensure_host_loopback() {
 wsl_outbound_opencode() {
     [[ "$OS" == "wsl" ]] || return 0
     [ -n "$WIN_PS" ] || return 0
+
+    # LLM hosts (HOSTS_LLM — e.g. element-windows, the Basalt box) are never
+    # work nodes: no opencode serve/machines provisioning, no stay-awake pin.
+    # The Windows node stays ssh-able (wsl_outbound_ssh is separate) and
+    # sleepable (WoL wake on demand), so dotfilesup never re-stages the chain.
+    if is_llm_host; then
+        echo "Skipping Windows opencode provisioning (${HOST:-$(hostname)} is an LLM host — Basalt only, never allocated work)"
+        return 0
+    fi
 
     local win_dir cfg_src startup
     win_dir="$(wsl_win_dir)"
@@ -2338,6 +2385,10 @@ dotfiles_update() {
     local nv_before nv_after
     ensure_dotfile_links
 
+    # Gitignored Tier-2 hygiene list (Art. 7): converge this box to the
+    # server's canonical forbidden-terms so the pre-push gate has it.
+    sync_forbidden_terms
+
     # The Bazzite HOST is brew-only; the apt toolchain lives in the Distrobox,
     # which converges through the in-box re-run (provision_update), like the
     # profile dispatch does.
@@ -2527,9 +2578,10 @@ sync_system_units() {
 
 # ---------- OpenCode background service (systemd --user / launchd) ----------
 # Runs the fleet's opencode as a kept-alive background service that joins the
-# machines mesh. Linux/WSL use a systemd --user unit; macOS a launchd agent
-# wrapped in `caffeinate -s`; a Distrobox shares $HOME but has no user systemd,
-# so it is config-only (a paired box auto-connects when opencode runs there).
+# machines mesh. Linux/WSL use a systemd --user unit; macOS a plain launchd
+# agent — no caffeinate wrap: worker Macs sleep by design (WoL wake on
+# demand); a Distrobox shares $HOME but has no user systemd, so it is
+# config-only (a paired box auto-connects when opencode runs there).
 
 install_user_unit() {
     local src=$1 dst=$2
@@ -2679,8 +2731,9 @@ sync_opencode_service() {
         ensure_opencode_service_json
         launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
         launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
-        # Stay up on AC: block clamshell sleep, blank the screen immediately.
-        sudo pmset -c displaysleep 1 disablesleep 1 2>/dev/null || true
+        # Worker Macs sleep by design (WoL wake on demand) — no sleep pin:
+        # no caffeinate wrap in the plist, no pmset disablesleep. Do not
+        # re-add either; the plist comment explains the policy.
         return 0
     fi
     # A lingering user manager is what makes `systemctl --user` usable over ssh.

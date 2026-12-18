@@ -9,5 +9,18 @@ vendor/
 docs/opencode-learnings.md
 docs/opencode-heals.md
 
-# fleet wake MAC registry — never committed (wake.md v2 owner decision)
-dotfiles/fleet/wake.env
+# global forbidden-terms list is business-specific (Tier-2) — never
+# committed (owner decision 2026-12-17; Art. 7 global-list ruling)
+dotfiles/fleet/forbidden-terms
+
+# Build/tool caches — never committed, any language (owner ruling 2026-12-18).
+# Sessions and lanes clean these from the tree after builds; the gitignore is
+# the backstop. /tmp residuals are a session-cleanup duty (tmpfs), not git.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+.cache/
+.turbo/

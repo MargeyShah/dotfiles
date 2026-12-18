@@ -56,6 +56,12 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
 - Project-local deps (Art. 5); scratch discipline (Art. 7): copy-don't-delete,
   lanes + top-level clean up scratch/build assets; subagent briefs state the
   cleanup obligation.
+- **Build-cache hygiene (owner ruling 2026-12-18):** no build/cache artifact is
+  left in the tree, **any language** — Python `__pycache__`/tool caches, node,
+  rust `target/`, etc.; clean after every build. Python projects use **uv +
+  pyproject.toml with cache-file generation disabled**. Sessions/subagents also
+  clean their own `/tmp` footprint (scratch dir *and* direct writes) — `/tmp` is
+  tmpfs and exhausts when left dirty.
 - **Review-round serialization**: findings go back to the ORIGINAL lane in its
   own worktree; the orchestrator never writes into a lane branch mid-review
   (D13 generalization: branch isolation replaces lane scratch for file writes).
@@ -132,7 +138,7 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
   branches deleted on origin and local once done (owner decision).
 - **No GitHub review comments ever** (Art. 9 locality); PR discussion is
   local. Commit messages + code comments carry zero business identifiers
-  (per-app forbidden-terms grep gate pre-push).
+  (global forbidden-terms gate pre-push).
 
 ### Merge gate
 

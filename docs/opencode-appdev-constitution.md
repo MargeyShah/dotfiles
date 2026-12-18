@@ -121,19 +121,29 @@ Consolidated from the app audit (per-app patterns, fleet-ized):
 
 ## Article 7 — Hygiene
 
-- **Commit messages, code comments, and any remote-bound content: zero
-  business identifiers** — no company names, platform names, **app/repo
-  names**, or example specifics. This covers anything that leaves the
-  local/personal domain (GitHub remotes, chat servers, any shared surface),
-  not just git pushes. Technical decisions on implementation only, no
-  fluff. Enforced by a per-app forbidden-terms grep gate pre-push (the
-  app's own name + its target platforms are always in the list). (Owner
-  decisions 2026-12-17.)
+- **Commit messages, code comments, and ALL fleet content: zero business
+  identifiers** — no company names, **business** platform names, **app/repo
+  names**, or example specifics. **The ban is absolute for fleet assets
+  (dotfiles docs, skills, templates, configs): app/repo names never appear
+  in fleet content — internal or remote-bound alike** (owner ruling
+  2026-12-17). The pre-push gate is the enforcement backstop for anything
+  leaving the local/personal domain (GitHub remotes, chat servers, any
+  shared surface). Per-app Tier-2 docs/repos are the by-design exception —
+  that is where app names live. Technical decisions on implementation only,
+  no fluff. Enforced by a pre-push forbidden-terms grep gate against **ONE
+  global list** — `dotfiles/fleet/forbidden-terms`, gitignored Tier-2, no
+  per-app lists (owner decision 2026-12-17): the list holds every business
+  identifier; **external libraries, devices, and the OSes we build for —
+  plus vendor names in that technical context (Android, iOS, Apple, Google,
+  toolchain/library names) — are legitimate technical vocabulary per Art. 1
+  and never forbidden**. Missing list = the gate fails closed.
+  (Owner decisions 2026-12-17; platform-term + internal-scope + global-list
+  rulings same day.)
 - **Docs tiers** (settled): **Tier 1** = generic fleet docs (this
   constitution, the loop design, AGENTS.md) — GitHub-safe, versioned in
-  dotfiles, propagated to every box; they carry NO app/repo/platform names.
+  dotfiles, propagated to every box; they carry NO app/repo/business-platform names (technical platform/vendor terms are legitimate vocabulary — see the hygiene ruling above).
   **Tier 2** = per-app docs (business specifics, game/domain design,
-  device-sideload procedures, anything naming the app or its target
+  device-sideload procedures, anything naming the app or its **business**
   platforms) — versioned but NEVER on a GitHub remote: the app repo pushes
   to a personal remote only, or the docs are gitignored. Fleet skills READ
   Tier-2 docs by path at runtime (resolved locally — never inside
@@ -181,3 +191,25 @@ Consolidated from the app audit (per-app patterns, fleet-ized):
 
 - 2026-12-17: initial constitution (owner decisions from the plan/review-loop
   research fold-together; decisions D1–D16 of docs/opencode-appdev.md).
+- 2026-12-17: Art. 7 — forbidden identifiers are business names only
+  (company, business platforms, app/repo names, example specifics);
+  technical platform/vendor terms (Android, iOS, Apple, Google, OS names)
+  are legitimate vocabulary per Art. 1 and never forbidden. Rationale:
+  Art. 1 mandates platform-technical content (manifests, CI configs,
+  toolchain paths); a gate forbidding it would block legitimate pushes.
+  Owner ruling.
+- 2026-12-17: Art. 7 — internal-scope ruling: app/repo names (and the
+  business-identifier class) are blocked in ALL fleet content — internal
+  docs, skills, templates, configs, commits, comments — not just
+  remote-bound content. The pre-push gate remains the enforcement surface
+  for content leaving the local/personal domain; Tier-2 per-app docs/repos
+  remain the by-design exception. Owner ruling.
+- 2026-12-17: Art. 7 — exemption-class clarification (owner): the
+  never-forbidden technical vocabulary is specifically external libraries,
+  devices, and the OSes we build for — plus vendor names in that technical
+  context. Business identifiers remain blocked in all fleet content.
+- 2026-12-17: Art. 7 — forbidden-terms list is ONE global list
+  (`dotfiles/fleet/forbidden-terms`, gitignored Tier-2), not per-app:
+  owner decision (per-app/project-level lists explicitly declined the
+  same day). Missing list = gate fails closed. Technical-stack exemption
+  unchanged.

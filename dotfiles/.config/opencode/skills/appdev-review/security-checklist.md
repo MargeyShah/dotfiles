@@ -32,7 +32,7 @@ Findings use the review-stage severity vocabulary; sub-floor findings drop.
 - No secrets/PII/business identifiers in logs, telemetry, analytics, crash
   reports, or network payloads; push payloads use a leak-safe allow-list
   (Art. 6/7). Verify: grep log/emit calls for whole-object dumps; run the
-  per-app forbidden-terms gate over anything remote-bound.
+  global forbidden-terms gate over anything remote-bound.
 - OIDC/SSO settings: DB overrides env, UI-managed, secret write-only (Art. 6).
   Verify: settings read endpoints never return secret values.
 

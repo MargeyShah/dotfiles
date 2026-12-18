@@ -29,7 +29,7 @@ worktree (lane = worktree = branch).
   moot locally: findings are addressed in-lane (D6).
 - Review outputs stay local (finding reports, nits report, coverage footer).
   Commits, code comments, and any loop-produced content carry zero business
-  identifiers — the per-app forbidden-terms grep gate runs before anything
+  identifiers — the global forbidden-terms grep gate runs before anything
   leaves the local domain (Art. 7; gate spec: the `gha-ci` skill's
    hygiene-gate section).
 

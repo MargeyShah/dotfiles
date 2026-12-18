@@ -5,7 +5,7 @@ description: >-
   repo: enforcing tag-only (release/pre-release) triggers instead of
   branch-based pushes, bounding PR-review action spend with event scoping and
   concurrency cancellation, auditing workflow files for burn patterns, or
-  running the per-app pre-push forbidden-terms hygiene gate (Art. 7). Not for
+  running the pre-push forbidden-terms hygiene gate (Art. 7). Not for
   general git questions.
 ---
 
@@ -86,16 +86,26 @@ release, tag, or package publish — verify, never assume:
 
 ## Hygiene gate (forbidden terms)
 
-Constitution Art. 7: anything remote-bound carries **zero business
-identifiers** — commit messages and code comments carry technical decisions
-only, no fluff. Scope is everything that leaves the local/personal domain
-(GitHub remotes AND any shared surface), not just git pushes.
+Constitution Art. 7: **all fleet content carries zero business
+identifiers — internal and remote-bound alike** (fleet assets never name
+apps/repos, even if they never leave the machine); commit messages and code
+comments carry technical decisions only, no fluff. The pre-push gate is the
+enforcement backstop for anything leaving the local/personal domain
+(GitHub remotes AND any shared surface).
 
-- Every app repo keeps a **forbidden-terms list**: the app's own name and its
-  target platforms are ALWAYS in it, plus company names, platform names, repo
-  names, and example specifics.
+- **ONE global forbidden-terms list** (owner decision 2026-12-17 — global
+  only, no per-app lists): it contains every business identifier — each
+  app's own name, the business platforms/websites it targets or supports,
+  company names, repo names, and example specifics. **Technical stack
+  vocabulary is NEVER forbidden** — external libraries, devices, and the
+  OSes we build for (plus vendor names in that technical context: Android,
+  iOS, Apple, Google, Linux, Windows, macOS, toolchain/library names) are
+  legitimate technical content (Art. 1) and never go on the list.
+- The list lives at `dotfiles/fleet/forbidden-terms` — **gitignored,
+  Tier-2, never committed**; this spec names zero terms. Distribute the
+  file to every fleet box that pushes (small file; copy from any box
+  holding it). **Missing list = the gate FAILS CLOSED** (blocks the push)
+  — never silently passes.
 - Gate = **case-insensitive word-boundary grep over the commits being
   pushed** — commit messages AND diffs — run before EVERY push. Any hit
   blocks the push until scrubbed; fix the commit, then re-run.
-- The list is per-app and Tier-2 (personal remote / gitignored) — never
-  committed, never a specific app named here.

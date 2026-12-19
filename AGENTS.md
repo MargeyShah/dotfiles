@@ -153,9 +153,10 @@ Entry conventions:
   shares this host's RAM (isolation only, no relief). "As they come
   online" is literal: verify via the machine list before dispatch; wake
   the host first (`wake <alias>`, docs/wake.md). Status: cashew-ctr
-  proven (docs/opencode-machines.md §cashew-ctr); pine-ctr
-  owner-reported, not yet visible in the machine list at report time —
-  record the verified specifics at first use.
+  proven (docs/opencode-machines.md §cashew-ctr); pine-ctr VERIFIED
+  2026-12-19 — Apple container 1.8.0 via brew on Pine (owner kept brew
+  after the version-parity check vs the GitHub release), both workers
+  online (docs/opencode-machines.md §pine-ctr).
 - NEVER allocate work to `element-windows` (LLM host — Basalt only, HOSTS_LLM
   demotion) or `element` (WSL distro — RAM-for-Basalt lever, idle-stops by
   design).

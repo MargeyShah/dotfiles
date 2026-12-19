@@ -421,6 +421,20 @@ OPENCODE_SERVER_PASSWORD=$PW ~/.opencode/bin/opencode --server http://127.0.0.1:
     machine add cashew-ctr --replace --url http://192.168.0.2:4096   # -> ocjoin_…
 ```
 
+Generate the seed FIRST — pair.mjs READS an existing seed file (it does
+not generate one; ENOENT crash otherwise — HEAL-20261219-k9r). Any
+node ≥ 22 (global WebSocket); on Pine the nvm one
+(~/.nvm/versions/node/v26.13.1/bin/node) — not on the ssh default PATH:
+
+```sh
+ssh <host> 'mkdir -p ~/.config/opencode/seeds && chmod 700 ~/.config/opencode/seeds && node -e '\''
+const c = require("crypto"), f = require("fs");
+const { privateKey } = c.generateKeyPairSync("ed25519");
+f.writeFileSync(process.argv[1],
+  privateKey.export({ type: "pkcs8", format: "der" }).subarray(-32), { mode: 0o600 });
+'\'' ~/.config/opencode/seeds/<name>'
+```
+
 Redeem on the target host with the container's seed (join via stdin):
 
 ```sh
@@ -574,13 +588,51 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   user-unit workaround.
 - Upstream: home-side workdir-creation link drop (repro above).
 
-## pine-ctr — Apple container worker (owner-reported 2026-19)
+## pine-ctr — Apple container worker on Pine (VERIFIED 2026-12-19)
 
-The fleet's "Apple container": a container worker on Pine (Apple
-Silicon), owner-reported available 2026-19 for extra capacity —
-notably RAM relief for heavy builds (the container runs on Pine's
-memory, not Pistachio's). Expected pattern = cashew-ctr v1 above
-(same container-worker image/seed/pairing flow); NOT yet verified —
-at report time it was absent from the machine list and Pine was
-offline. At first use: verify pairing + online state, then record
-the verified specifics here (image, seed name, guard unit).
+Second container worker: Apple container on Pine (macOS 26.7.3, arm64),
+same ephemeral pattern as cashew-ctr — image/seed/pairing flow shared
+(§cashew-ctr), Apple-specific deltas below. Owner decision: keep the
+Homebrew install — brew 1.8.0 == GitHub release 1.8.0 (compared;
+"same version → stick with brew"), no pkg migration.
+
+Verified specifics:
+
+- Runtime: `brew install container` (homebrew-core, bottled) →
+  `container system kernel set --recommended` (kata-static 4.3.1
+  arm64) → `container system start`. CLI differs from docker/podman:
+  `list/ls` (NO `ps`), `delete/rm`, `logs`, `kill`. A `buildkit` shim
+  container (ghcr.io/apple/container-builder-shim/builder) runs
+  persistently after any `container build` — normal, leave it.
+- Image: `oc-worker-base:latest` built ONCE on Pine from the repo kit
+  (`cd setup/opencode && container build -t oc-worker-base:latest -f
+  container-worker/Dockerfile .`); Apple normalizes the tag to
+  docker.io/library/oc-worker-base:latest.
+- Seed: `~/.config/opencode/seeds/pine-ctr` (dir 700, file 600, raw
+  32B) — generated BEFORE pairing (§Pairing generation step) with the
+  nvm node (v26.13.1 — not on the ssh default PATH). Identity pub
+  3Jy1bDzvzK0YGpfSo9hJeiFrKtGClJ7KgxSWRCQGznI; join redeemed →
+  WELCOME pine-ctr. HOME_KEY RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTB
+  Bbbz0JA — derived from the home key (PKCS8 wrapper → SPKI tail →
+  base64url), cross-checked equal to the cashew-ctr value.
+- Unit: launchd `com.margeyshah.opencode-machine-worker-ctr`
+  (~/Library/LaunchAgents plist): sh -c wrapper = `container kill` +
+  `container delete` pre-clean (name-collision safety for KeepAlive
+  restarts), then `cat seed | container run -i --rm --name
+  oc-worker-pine-ctr -e HOME_URL=… -e HOME_KEY=… oc-worker-base`;
+  RunAtLoad + KeepAlive; log ~/Library/Logs/oc-worker-pine-ctr.log.
+  NO sleep guard — Pine sleeps by design (WoL wake on demand); the
+  container VM suspends with the host and the worker re-dials on wake
+  (machine-worker reconnect logic).
+- Loop proof 2026-12-19: machine list shows `pine-ctr online
+  (linux/arm64 v0.2.0 websocket)` alongside native `pine
+  (darwin/arm64)`; shell job ran IN the container (hostname
+  oc-worker-pine-ctr, Debian 12 bookworm aarch64, node v22.24.0;
+  workdir /tmp + mkdir-in-command convention); file round-trip via
+  machine paths OK. One wrapper restart within the first ~2 min
+  (cause not isolated — pid churn stopped, log stable since; watch,
+  don't chase).
+- Incident note: the NATIVE pine worker took a SIGTERM mid-session
+  (source unknown); launchd KeepAlive self-recovered and the link
+  re-dialed within ~1 min — the zombie-link kickstart was NOT needed
+  this time.

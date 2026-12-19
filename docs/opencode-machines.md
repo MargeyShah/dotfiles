@@ -393,6 +393,16 @@ Design constraints (owner-approved, v1):
   `KEY_FILE`/`HOME_KEY`/`HOME_URL` env overrides (machine-worker.mjs:56-60 —
   the entire identity rides as injected secrets; no opencode install, no
   data dir).
+- `setup/opencode/machine-worker.mjs` (shared with native workers) —
+  idle backstop, opt-in: `BACKSTOP_TOUCH=<path>` rewrites an activity
+  file on EVERY inbound message (job start/exit/stdin, fs ops);
+  `BACKSTOP_IDLE_MINUTES=<n>` exits 0 once it is stale AND no job
+  child is running (idle self-stop: `--rm` cleans up, the host unit
+  and its sleep guard release = automated suspend-on-done). Reaping is
+  job-aware — a long silent job (builds emit no inbound frames) is
+  never reaped mid-run. Native workers set neither env var →
+  behavior unchanged. Verified 2026-12-19 (pine-ctr dead-URL test:
+  exit 0 at ~75s on a 1-min setting, container removed itself).
 - `setup/opencode/container-worker/pair.mjs` — headless join redemption
   (implements `Link.dial` from `core/src/machine/link.ts`: Noise XX, msg3
   flag=1 + join secret; prints `WELCOME <name>`). §2's `pair.mjs` was never
@@ -485,6 +495,7 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
     podman run -i --rm --name oc-worker-cashew-ctr \
       -e HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link \
       -e HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA \
+      -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=15 \
       oc-worker-base"'
 ```
 
@@ -580,7 +591,15 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
 - Per-project base images (build-once semantics per project, not one
   global image).
 - Deploy key for clone auth (v1 is build/test only; pushes stay on the host).
-- Idle-backstop timer (stop the container when no jobs for N minutes).
+- Idle-backstop timer — KIT DONE 2026-12-19 (machine-worker.mjs
+  BACKSTOP_* env vars, verified; §Files). Per-host wiring: cashew =
+  §Run example carries the env vars (applies at the next run — the
+  idle self-stop releases the unit → guard releases → cashew free to
+  sleep); pine = DEFERRED (KeepAlive=true would restart after the idle
+  stop → churn; launchd restart-on-failure semantics — KeepAlive
+  SuccessfulExit — need a semantics test first; Pine sleeps by design
+  so an idle container costs ~1GB, low urgency); pistachio-ctr = at
+  build time.
 - lib.sh automation (provision seed/image/unit per fleet box; the guard +
   the sleepy sudoers line + the wake-api ssh identity ride the same
   owner-setup pass).
@@ -623,7 +642,12 @@ Verified specifics:
   RunAtLoad + KeepAlive; log ~/Library/Logs/oc-worker-pine-ctr.log.
   NO sleep guard — Pine sleeps by design (WoL wake on demand); the
   container VM suspends with the host and the worker re-dials on wake
-  (machine-worker reconnect logic).
+  (machine-worker reconnect logic). The plist deliberately carries NO
+  BACKSTOP_* env vars yet: KeepAlive=true would restart the container
+  right after an idle self-stop (churn) — resolve the launchd
+  restart-on-failure semantics first (§Next increments). Image note:
+  rebuilt 2026-12-19 with the backstop-capable worker (digest
+  b9dcdf278d73); rebuild after any kit change (build-once semantics).
 - Loop proof 2026-12-19: machine list shows `pine-ctr online
   (linux/arm64 v0.2.0 websocket)` alongside native `pine
   (darwin/arm64)`; shell job ran IN the container (hostname

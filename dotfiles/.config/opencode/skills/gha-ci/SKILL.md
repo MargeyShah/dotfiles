@@ -53,6 +53,25 @@ Ask first. The default answer is no — run the gate locally (the repo's
 documented gate command), push, and let a tag carry CI. A review agent on
 a PR event is the sanctioned always-on surface (bounded by rule 3 above).
 
+## Fork repositories
+
+A fork inherits the parent's workflows whether you want them or not.
+When adopting or maintaining a fork:
+
+1. **Drop ALL inherited GHA**: delete every workflow the fork picked up
+   from the parent except the publish path the fork actually needs (for a
+   CLI/library that is usually just the container/image build). Inherited
+   test/publish workflows burn release minutes and drift from the fork's
+   reality.
+2. **One simpler, cleaner action name per container**: the surviving
+   workflow gets a plain name (`Container`), not the parent's kitchen-sink
+   name; the image path follows the fork owner's namespace.
+3. **Release artifacts only when the repo needs them**: proper
+   ipa/apk/exe/dmg, brew taps, AppImage — unsigned is acceptable and must
+   be labeled unsigned; never fabricate artifact types a repo doesn't ship.
+4. Keep the skill itself agentskills.io-compliant (SKILL.md + `name`/
+   `description` frontmatter) when editing it.
+
 ## Commit identity & release attribution
 
 Ownership of a repo's commits belongs to the account that owns its
@@ -106,6 +125,12 @@ enforcement backstop for anything leaving the local/personal domain
   file to every fleet box that pushes (small file; copy from any box
   holding it). **Missing list = the gate FAILS CLOSED** (blocks the push)
   — never silently passes.
-- Gate = **case-insensitive word-boundary grep over the commits being
-  pushed** — commit messages AND diffs — run before EVERY push. Any hit
-  blocks the push until scrubbed; fix the commit, then re-run.
+- Gate = **`dotfiles/fleet/forbidden-gate.sh --commits <range>`** — a
+  case-insensitive scan over the commits being pushed (commit messages AND
+  added diff lines; removed lines are exempt, so a scrub never punishes
+  itself), run before EVERY push. Term boundaries are alphanumeric ONLY:
+  `_` and other punctuation separate, so embedded forms (`github_<account>`
+  key names, `<account>_bot` handles) are caught, while a term never fires
+  inside a longer word (`docker` ≠ `dockerize`). Missing list = FAIL CLOSED
+  (exit 2). Any hit blocks the push until scrubbed; fix the commit, then
+  re-run.

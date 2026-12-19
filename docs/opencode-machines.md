@@ -409,9 +409,16 @@ Design constraints (owner-approved, v1):
   ≥22, openssl fallback), build-once image (runtime auto-detect
   container/podman/docker, absolute-path resolution for ssh PATH gaps),
   per-OS unit install (templates `oc-worker.plist.template` /
-  `oc-worker.service.template`; systemd guard + backstop env), `--image`
+  `oc-worker.service.template`; sleep guard + backstop env), `--image`
   override (per-project dep images via project-image.sh), owner-setup
   summary (sudoers/linger/wake-api seed). `--check`/`--dry-run` included;
+  Linux guard = `systemd-inhibit --mode=DELAY` (block mode needs polkit
+  auth_admin — denied in headless user units; delay needs no auth and
+  yields to an explicit owner sleep). Docker runtime: the unit's docker
+  calls run under setuid `sg docker -c` (a user manager started before
+  `usermod -aG docker` carries stale groups — SupplementaryGroups= dies
+  216/GROUP; sg switches from the group DB regardless) + a docker-group
+  membership prerequisite check.
   pairing stays a separate step (short-TTL join). Verified 2026-12-19:
   ubuntu:26.04 container (seed gen + podman image build + degraded unit
   install + idempotency ×2 + dead-URL backstop e2e exit 0) and Pine

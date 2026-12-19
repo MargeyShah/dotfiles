@@ -229,14 +229,34 @@ install_unit() {
     [ -f "$tpl" ] || die "template missing: $tpl"
     local inhibit=""
     if [ "$NO_GUARD" != 1 ] && command -v systemd-inhibit >/dev/null 2>&1; then
-      inhibit="systemd-inhibit --what=sleep --mode=block --who=oc-worker --why=${NAME}_container_window"
+      # DELAY mode (not block): block needs polkit auth_admin — impossible
+      # in a headless user unit (denied -> Restart loop) — and would fight
+      # an explicit owner sleep; delay needs no auth and yields to it (right
+      # precedence for a build/test worker window). Rationale in the template.
+      inhibit="systemd-inhibit --what=sleep --mode=delay --who=oc-worker --why=${NAME}_container_window"
+    fi
+    # Docker runtime: the unit process needs docker.sock access. A user
+    # manager started before `usermod -aG docker` carries STALE groups, and
+    # SupplementaryGroups= cannot fix that (an unprivileged manager cannot
+    # setgroups() to a group it does not itself hold — the unit dies with
+    # 216/GROUP). Wrap the docker calls in setuid `sg docker -c` instead:
+    # it switches groups from the GROUP DATABASE regardless of the manager's
+    # state (and keeps working after a re-login refreshes it).
+    local gwrap="/bin/sh -c"
+    if [ "$RUNTIME" = docker ]; then
+      id -nG "$(id -un)" | grep -qw docker ||
+        die "docker runtime: $(id -un) is not in the docker group — sudo usermod -aG docker $(id -un), then re-run"
+      id -nG | grep -qw docker ||
+        info "note: this shell lacks the docker group (stale session — predates usermod);" \
+             "provision's own docker steps may need: sg docker -c '<command>'"
+      gwrap="sg docker -c"
     fi
     local body
     body="$(sed -e "s|__NAME__|$NAME|g" -e "s|__HOME__|$HOME|g" -e "s|__RUNTIME__|$(runtime_bin)|g" \
           -e "s|__HOME_URL__|$HOME_URL|g" -e "s|__HOME_KEY__|$HOME_KEY|g" \
           -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__SEED__|$SEED|g" \
           -e "s|__INHIBIT__|$inhibit|g" -e "s|__PRECLEAN__|$(preclean_cmd)|g" \
-          -e "s|__IMAGE__|$IMAGE|g" "$tpl")"
+          -e "s|__IMAGE__|$IMAGE|g" -e "s|__GROUPWRAP__|$gwrap|g" "$tpl")"
     if [ "$DRYRUN" = 1 ]; then info "+ render unit -> $dst"; info "$body"; return 0; fi
     if ! systemctl --user show-environment >/dev/null 2>&1; then
       # No user systemd (container test, headless): install the file, print the

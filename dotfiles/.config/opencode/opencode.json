@@ -201,6 +201,56 @@
       "action": "edit",
       "resource": ".gitignore",
       "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "cashew:*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "cashew:*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "cashew-ctr:*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "cashew-ctr:*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "pine:*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "pine:*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "pine-ctr:*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "pine-ctr:*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "pistachio-ctr:*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "pistachio-ctr:*",
+      "effect": "allow"
     }
   ],
   "provider": {

@@ -360,3 +360,216 @@ rules in `AGENTS.md`):
 
 All opencode setup except the generic CLI binary is gated by `is_known_host`;
 a device that is not ours is never touched.
+
+## cashew-ctr — ephemeral container worker (v1, manual)
+
+First container worker: an ephemeral podman container on cashew (Bazzite)
+running `machine-worker.mjs` under its OWN machine name (`cashew-ctr`) with a
+FRESH Ed25519 key — separate from the bare `cashew` host worker. Two workers,
+two keys, two names: no flap risk (two workers sharing one key make the home
+replace the link and the machine flap — "Pitfalls"), reversible by
+construction (stop the container, the machine drops).
+
+Design constraints (owner-approved, v1):
+
+- BUILD/TEST only — no deploy key yet, no clone auth; trivial jobs only.
+  Pushes/signing stay on the host.
+- Ephemeral: `--rm`, NO volume mounts; the identity seed is injected via
+  stdin at run time; nothing persists inside the container.
+- Image built ONCE on the target host (persists for reuse); per-project
+  images are a later increment.
+- No lib.sh wiring in v1 — manual steps below; automation is a later
+  increment.
+
+### Files (repo)
+
+- `setup/opencode/container-worker/Dockerfile` — `node:22-slim` base
+  (node ≥ 22 = global WebSocket; `machine-worker.mjs` needs nothing else).
+  The build context MUST be `setup/opencode/` (machine-worker.mjs lives
+  there, one level up from the Dockerfile).
+- `setup/opencode/container-worker/entrypoint.sh` — stages the seed from
+  stdin (raw 32 bytes, or base64/base64url of them) into a 600 temp file
+  inside the container, then execs `machine-worker.mjs` with the
+  `KEY_FILE`/`HOME_KEY`/`HOME_URL` env overrides (machine-worker.mjs:56-60 —
+  the entire identity rides as injected secrets; no opencode install, no
+  data dir).
+- `setup/opencode/container-worker/pair.mjs` — headless join redemption
+  (implements `Link.dial` from `core/src/machine/link.ts`: Noise XX, msg3
+  flag=1 + join secret; prints `WELCOME <name>`). §2's `pair.mjs` was never
+  committed to this repo; v1 ships it here. The join string is single-use
+  and short-TTL (~15 min): pass it via stdin (`-`) so it never lands in
+  argv/shell history.
+
+### Seed convention (cashew)
+
+`~/.config/opencode/seeds/<name>` — dir 700, file 600 (`cashew-ctr` first).
+Why: `~/docker/secrets` does not exist on Bazzite boxes;
+`~/.config/opencode` is cashew's established opencode state dir
+(machines.json, serve.env, service.json) and is NOT a git repo, so seeds stay
+out of git by construction; and the location is deliberately SEPARATE from
+the bare worker's `~/.local/state/opencode/machine/` — the documented
+whole-worker reset (§"Reset") must not wipe container seeds. The seed never
+enters the image.
+
+### Pairing (once per container identity)
+
+On the home (Pistachio):
+
+```sh
+PW=$(grep -oP '(?<=^OPENCODE_SERVER_PASSWORD=).*' ~/.config/opencode/serve.env)
+OPENCODE_SERVER_PASSWORD=$PW ~/.opencode/bin/opencode --server http://127.0.0.1:4096 \
+    machine add cashew-ctr --replace --url http://192.168.0.2:4096   # -> ocjoin_…
+```
+
+Redeem on the target host with the container's seed (join via stdin):
+
+```sh
+printf %s "$OCJOIN" | ssh cashew \
+  'node /tmp/oc-worker-build/container-worker/pair.mjs - ~/.config/opencode/seeds/cashew-ctr'
+# -> WELCOME cashew-ctr
+```
+
+Notes: the join's `reach` already carries the full ws link URL
+(`ws://192.168.0.2:4096/api/experimental/machine/link`) — pair.mjs dials it
+directly (an http(s) reach would be converted + the link path appended).
+After `WELCOME`, every later dial is key-identity-only (flag=0 + 32 zero
+bytes): a stable per-container seed means ZERO re-pairing per start — proven
+across repeated container restarts during the first loop proof; fresh state
+= full join dance. ONE worker per key.
+
+### Build (once per target host)
+
+cashew's runtime: **podman rootless is the real runtime** (the `docker` CLI
+is the podman-docker shim; `podman info` → `rootless: true`).
+
+```sh
+# context = setup/opencode/ (repo root) — stage the two inputs on the target:
+ssh cashew 'mkdir -p /tmp/oc-worker-build/container-worker'
+scp setup/opencode/machine-worker.mjs cashew:/tmp/oc-worker-build/
+scp setup/opencode/container-worker/{Dockerfile,entrypoint.sh,pair.mjs} \
+    cashew:/tmp/oc-worker-build/container-worker/
+ssh cashew 'cd /tmp/oc-worker-build && podman build -t oc-worker-base:latest -f container-worker/Dockerfile .'
+```
+
+Image tag `oc-worker-base:latest` — build-once semantics; the image persists
+across runs (232 MB on cashew, node:22-slim base).
+
+### Run (guarded — container up = machine awake)
+
+cashew idle-suspends ~15 min after every resume (mechanism below), so the
+run holds a systemd sleep inhibitor tied to the container's lifetime.
+Headless `systemd-inhibit` over ssh is REFUSED by polkit ("interactive
+authentication has not been enabled"), but via `systemd-run --user` it is
+accepted — the guard runs as a transient user unit:
+
+```sh
+ssh cashew '
+INHIBIT=$(command -v systemd-inhibit)
+systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
+  --what=sleep --mode=block --who=oc-worker --why="cashew-ctr job window" \
+  /bin/sh -c "cat /home/margey/.config/opencode/seeds/cashew-ctr |
+    podman run -i --rm --name oc-worker-cashew-ctr \
+      -e HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link \
+      -e HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA \
+      oc-worker-base"'
+```
+
+- `podman run -i` (attached): `podman run -di` (detached) does NOT forward
+  piped stdin — the entrypoint's seed read blocks forever (observed).
+- Guard semantics: unit up = inhibitor held = machine guarded awake;
+  `systemctl --user stop oc-worker-ctr` = container stopped + guard
+  released = free to idle-sleep (or explicit sleepy). Matches
+  suspend-on-done. Stopping the unit does NOT always reap the container
+  (killing the podman CLI leaves it orphaned) — follow with
+  `podman rm -f oc-worker-cashew-ctr` if `podman ps -a` still lists it.
+- Verify registration: `/run/systemd/inhibit/<n>` files (WHO=oc-worker,
+  MODE=block, PID = unit main) — `loginctl list-inhibitors` over ssh printed
+  empty even while registered; check the dir.
+
+### cashew sleep mechanism + guard verification (2026-12-18)
+
+- Mechanism: s2idle suspend ~15 min after every resume (journal: `Reached
+  target sleep.target` + `PM: suspend entry (s2idle)`; e.g. 17:58:34 resume
+  → 18:13:36 suspend = 15:02 later, despite continuous ssh activity — the
+  idle detector is seat-based; ssh does not reset it). NOT
+  gnome-settings-daemon (not installed on cashew — schema absent, so the
+  gsettings fallback is unavailable here), NOT logind `IdleAction` (unset);
+  the initiator is not visible in the journal (seat session: sddm →
+  `gamescope-session-plus` on a NUC13RNGi9; `steamos-powerbuttond` runs but
+  only debounces wake events).
+- Guard: `systemd-inhibit --what=sleep --mode=block` via `systemd-run --user`
+  (registered in `/run/systemd/inhibit/`, PID = unit main process).
+- Empirical verification: guard started 18:41:34; the unguarded cycle
+  predicts suspend ~18:56:01 (last resume 18:40:59 + 15:02); at 18:58:04 —
+  2 min past prediction — ZERO suspend entries since guard start and the
+  machine was still ssh-able. The inhibitor blocks the mechanism.
+- Mid-run timeline evidence (same day): wakes/resumes 17:58:34, 18:23:59
+  (WoL), 18:40:59; suspends 17:51:14, 18:13:36 — the machine sleeps between
+  job windows unless guarded.
+
+### Operational caveats (cashew host)
+
+- **igc NIC resets**: cashew's Intel I225 (`igc`, enp5s0) periodically drops
+  the link (`Timeout reading IGC_PTM_STAT register` → renegotiation;
+  observed 17:04, 17:36, 17:58, 18:24, 18:40) — kills worker TCP links and
+  makes ssh unreachable ("No route to host"). Workers self-heal (3 s
+  reconnect after the close event) when the link returns; while asleep,
+  dials fail until wake-api WoL (~10 s). Owner-level hardware/driver issue —
+  not fixed here.
+- **Zombie links after harsh flaps**: a worker whose TCP dies without a
+  close event stays ESTAB-but-dead (home sees offline; the worker never
+  notices — by design there is no recv timeout). Recovery: restart the
+  worker (`systemctl --user restart opencode-machine-worker.service`) or
+  re-run the container unit.
+- **Home-side workdir-creation bug (v2.5.1)**: a machine shell job whose
+  workdir does NOT exist on the machine (`<machine>:/tmp/new-dir`) drops the
+  worker link ("Lost connection to <machine>") — reproduced 5/5 on both
+  cashew and cashew-ctr; the workdir is never created. Jobs with an EXISTING
+  workdir work on both machines. File tools (read/write) via machine paths
+  work. Workaround — OWNER-APPROVED convention (2026-12-18): existing dir +
+  `mkdir -p` inside the command; do not pass nonexistent workdirs (mirrored
+  in AGENTS.md → Work allocation). Upstream issue candidate.
+
+### Suspend-on-done (the loop end)
+
+1. `systemctl --user stop oc-worker-ctr` + `podman rm -f oc-worker-cashew-ctr`
+   (container gone via --rm, guard released).
+2. Explicit sleep: `POST http://localhost:8086/sleep/cashew` (wake-api) —
+   **blocked, two owner-side pieces** (as of 2026-12-18 21:47):
+   - the wake-api container cannot ssh to cashew: its identity file
+     `/data/id_ed25519_wakeapi` is missing inside the container →
+     `Permission denied (publickey…)` → honest 502 `sleep-failed` (WoL wake
+     works without ssh, which is why wake is unaffected);
+   - behind that, cashew's sudoers NOPASSWD line for
+     `/usr/bin/systemctl suspend` is still pending (`sudo -n true` demands a
+     password).
+   Until both land the machine is left UP: the guard keeps it awake while
+   the container runs; after the container stops it idle-sleeps on its own
+   ~15 min later. Do not fake the sleep.
+
+### First loop proof (2026-12-18)
+
+- Pairing: `WELCOME cashew-ctr` (identity `94BQ97qT…Jg`, 32-byte seed on
+  cashew). Re-pairing never needed across container restarts.
+- Both workers online simultaneously, no flap: `cashew` (bare, bun, systemd
+  --user) + `cashew-ctr` (container, node 22, podman rootless) —
+  `machine list` → both `online linux/x64 v0.2.0 websocket`.
+- Work through machine paths: shell job `cashew-ctr:/tmp` ran INSIDE the
+  container (`uname -a` = container id `f9ee2ae53687` + Bazzite kernel
+  7.3.6-ogc4.1.fc45); file write+read round trip
+  `cashew-ctr:/tmp/oc-worker-probe.txt`; bare `cashew:/tmp` control job OK.
+- Loop end: container stopped + guard released + sleepy attempt (honest 502,
+  two owner-side blockers above) — machine left UP, bare worker undisturbed.
+
+### Next increments (not in v1)
+
+- Per-project base images (build-once semantics per project, not one
+  global image).
+- Deploy key for clone auth (v1 is build/test only; pushes stay on the host).
+- Idle-backstop timer (stop the container when no jobs for N minutes).
+- lib.sh automation (provision seed/image/unit per fleet box; the guard +
+  the sleepy sudoers line + the wake-api ssh identity ride the same
+  owner-setup pass).
+- Root-level guard once sudoers exists (sudo inhibit/mask), replacing the
+  user-unit workaround.
+- Upstream: home-side workdir-creation link drop (repro above).

@@ -148,6 +148,11 @@ Entry conventions:
 - Machine-path tool calls (`<machine>:/path`, shell workdir) name paired
   machines; if a named roster host is offline → `wake <alias>` (wake-api on
   Pistachio, `docs/wake.md`) then retry — best effort, capped, honest.
+- Machine shell jobs: never pass a NON-EXISTING machine path as the shell
+  workdir — home-side bug (v2.5.1) drops the worker link ("Lost connection
+  to <machine>", repro 5/5). Owner-approved pattern (2026-12-18): existing
+  workdir + `mkdir -p` inside the command; file tools via machine paths are
+  unaffected.
 - element-win-strata (Basalt) failures are MODEL-HOST conditions — the
   fleet-attrib plugin labels them; don't debug local resources for them.
 

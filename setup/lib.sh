@@ -2118,6 +2118,121 @@ app_kitty() {
     curl -L https://sw.kovidgoyal.net/kitty/installer.sh | sh /dev/stdin
 }
 
+# --- Review toolchain (appdev loop; server hosts) ---
+# Mechanical pre-gates for the review stage (docs/opencode-appdev.md). They run
+# on the orchestrator/server host as part of the server profile (install_server
+# below) — NOT on the mac build targets (D17). Release downloads reuse
+# resolve_asset_url() (latest GitHub release asset matching a regex).
+
+# gitleaks: secret scanning (CLI, no license key). GitHub release tarball ->
+# ~/.local/bin, the dir init_apps.zsh puts on PATH.
+app_gitleaks() {
+    step "gitleaks"
+    if pkg_exists gitleaks || [ -x "$HOME/.local/bin/gitleaks" ]; then
+        return
+    fi
+    case "$FAMILY" in
+        ubuntu)
+            local arch url tmp
+            case "$(uname -m)" in
+                x86_64)  arch="x64" ;;
+                aarch64) arch="arm64" ;;
+                *) echo "WARN: gitleaks: no release asset for $(uname -m); skipping"; return 0 ;;
+            esac
+            url="$(resolve_asset_url gitleaks/gitleaks "gitleaks_[0-9.]+_linux_${arch}\.tar\.gz$")"
+            [ -n "$url" ] || { echo "WARN: no gitleaks linux_${arch} asset; skipping"; return 0; }
+            tmp="$(mktemp -d)"
+            curl -fsSL "$url" | tar xz -C "$tmp"
+            mkdir -p "$HOME/.local/bin"
+            install -m 0755 "$tmp/gitleaks" "$HOME/.local/bin/gitleaks"
+            rm -rf "$tmp"
+            ;;
+        # Honest no-op (install audit F8b): review tooling is server-host only.
+        mac) echo "skip gitleaks on mac (review tooling is server-host only)" ;;
+    esac
+}
+
+# zizmor: GitHub Actions static analyzer (pipx venv; needs python >= 3.11, the
+# system python on Ubuntu satisfies it). Idempotency keys off pipx's own list —
+# the injected binary (~/.local/bin) may be off PATH in a non-login shell.
+app_zizmor() {
+    step "zizmor"
+    pkg_exists zizmor && return
+    case "$FAMILY" in
+        ubuntu)
+            pkg_exists pipx || sudo apt install -y pipx
+            pipx list --short 2>/dev/null | grep -q '^zizmor ' || pipx install zizmor
+            ;;
+        mac) echo "skip zizmor on mac (review tooling is server-host only)" ;;
+    esac
+}
+
+# markdownlint-cli: markdown linting for the doc-audit tooling. npm global
+# install — user-writable prefix on both nvm and linuxbrew nodes, so no sudo.
+# npm comes from the deps tier (nvm installs node; a brew node also qualifies).
+app_markdownlint() {
+    step "markdownlint"
+    pkg_exists markdownlint && return
+    case "$FAMILY" in
+        ubuntu)
+            if ! pkg_exists npm; then
+                [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" || true
+            fi
+            # Re-check after sourcing nvm: its bin dir may now be on PATH.
+            pkg_exists markdownlint && return
+            pkg_exists npm || { echo "WARN: npm not found; skipping markdownlint"; return 0; }
+            npm install -g markdownlint-cli
+            ;;
+        mac) echo "skip markdownlint on mac (review tooling is server-host only)" ;;
+    esac
+}
+
+# oasdiff: OpenAPI breaking-change detector. NOT a default profile step — the
+# design doc scopes it to repos that actually carry OpenAPI specs, so this is a
+# guarded helper: run with OASDIFF_INSTALL=yes to opt in (recipe: brew formula
+# on mac, GitHub release tarball on linux — one binary, no config).
+app_oasdiff() {
+    step "oasdiff (opt-in)"
+    if [ "${OASDIFF_INSTALL:-}" != "yes" ]; then
+        echo "skip oasdiff (opt-in tool; set OASDIFF_INSTALL=yes to install)"
+        return 0
+    fi
+    pkg_exists oasdiff && return
+    case "$FAMILY" in
+        mac)
+            brew install oasdiff
+            ;;
+        ubuntu)
+            local arch url tmp
+            case "$(uname -m)" in
+                x86_64)  arch="amd64" ;;
+                aarch64) arch="arm64" ;;
+                *) echo "WARN: oasdiff: no release asset for $(uname -m); skipping"; return 0 ;;
+            esac
+            url="$(resolve_asset_url oasdiff/oasdiff "oasdiff_[0-9.]+_linux_${arch}\.tar\.gz$")"
+            [ -n "$url" ] || { echo "WARN: no oasdiff linux_${arch} asset; skipping"; return 0; }
+            tmp="$(mktemp -d)"
+            curl -fsSL "$url" | tar xz -C "$tmp"
+            mkdir -p "$HOME/.local/bin"
+            install -m 0755 "$tmp/oasdiff" "$HOME/.local/bin/oasdiff"
+            rm -rf "$tmp"
+            ;;
+    esac
+}
+
+# Rust toolchain presence for the macOS build hosts (D17: mac boxes are the
+# native build/test target; D9: Rust for everything possible). macOS-only
+# guard — a no-op elsewhere (Linux hosts get rustup via app_cargo in the same
+# deps tier). Idempotent: verifies cargo AND rustc (app_cargo only checks
+# cargo), installs via rustup when missing or partial.
+app_rust_macos() {
+    step "rust toolchain (mac build host)"
+    [[ "$FAMILY" == "mac" ]] || return 0
+    pkg_exists cargo && pkg_exists rustc && return
+    curl https://sh.rustup.rs -sSf | sh -s -- -y
+    source "$HOME/.cargo/env"
+}
+
 # ---------- 8. Profiles (ordered app lists) ----------
 
 # Shared dependency set for every profile, including dotfiles-only. Ordered so
@@ -2134,6 +2249,7 @@ install_deps() {
         fzf \
         nvim \
         cargo \
+        rust_macos \
         luarocks \
         starship \
         zellij \
@@ -2162,7 +2278,8 @@ install_server() {
     # units/AppArmor/mounts, BEFORE docker starts (docker.service requires the
     # NFS mount units).
     install_apps server \
-        cron nfs busybox just sdkman vbox system_host_config kubectl gh aws speedtest docker openssh
+        cron nfs busybox just sdkman vbox system_host_config kubectl gh aws speedtest docker openssh \
+        gitleaks zizmor markdownlint
 }
 
 # Disney = work Mac profile. Only runs its apps when work-profiled.

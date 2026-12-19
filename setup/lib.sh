@@ -1074,6 +1074,23 @@ sync_forbidden_terms() {
     fi
 }
 
+# Activate the fleet pre-push hook (Art. 7 gate + convergence trigger,
+# setup/hooks/pre-push) in THIS checkout. Idempotent: only writes when the
+# value differs. Non-fatal: a failed config write is reported, never aborts
+# the install/converge (the gate simply stays inactive until re-run).
+ensure_git_hooks() {
+    local current
+    current="$(git -C "$PROJECT_DIR" config --local core.hooksPath 2>/dev/null || true)"
+    if [ "$current" = "setup/hooks" ]; then
+        return 0
+    fi
+    if git -C "$PROJECT_DIR" config --local core.hooksPath setup/hooks; then
+        step "hooks: core.hooksPath -> setup/hooks (pre-push gate active)"
+    else
+        echo "WARNING: could not set core.hooksPath — pre-push gate NOT active" >&2
+    fi
+}
+
 # Make a fleet WSL box dialable from the LAN -- and so is its Windows host.
 # Two networking modes:
 #   * mirrored (.wslconfig networkingMode=mirrored): the distro sits directly on
@@ -2506,6 +2523,9 @@ dotfiles_update() {
     # server's canonical forbidden-terms so the pre-push gate has it.
     sync_forbidden_terms
 
+    # ...and activate the hook that RUNS the gate in this checkout.
+    ensure_git_hooks
+
     # The Bazzite HOST is brew-only; the apt toolchain lives in the Distrobox,
     # which converges through the in-box re-run (provision_update), like the
     # profile dispatch does.
@@ -2958,6 +2978,7 @@ dotfile_setup() {
     step "dotfiles: dependencies"
     install_deps
     dotfile_config
+    ensure_git_hooks
 }
 
 # ---------- 10. Snap removal (ubuntu only) ----------

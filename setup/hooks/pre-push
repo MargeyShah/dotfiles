@@ -1,48 +1,119 @@
 #!/usr/bin/env bash
-# setup/hooks/pre-push — client-side fleet convergence trigger (docs/ansible-fleet.md).
+# setup/hooks/pre-push — client-side fleet hygiene gate + convergence trigger
+# (docs/ansible-fleet.md).
 #
-# FIRING: pre-push runs on the PUSHING machine, right BEFORE git contacts the
-# remote — convergence uses the local working tree, exactly what is being
-# pushed. If the push later fails, converge already ran on identical
-# content; logs live on the pushing machine either way.
+# TWO PHASES, in order:
 #
-# CONTRACT: a pre-push non-zero exit REJECTS the push — convergence must
-# never do that. So when a pushed ref updates refs/heads/main,
-# setup/converge is spawned DETACHED (setsid nohup, output appended to
-# ${XDG_STATE_HOME:-$HOME/.local/state}/fleet-converge.log) and the hook
-# exits 0 ALWAYS. Nothing interactive, ever. A converge failure is logged
-# visibly there (header + exit code) and cannot affect the push.
+# 1. HYGIENE GATE (Art. 7) — MAY reject the push. Every pushed ref line is
+#    scanned with dotfiles/fleet/forbidden-gate.sh --commits <range> (commit
+#    messages + added diff lines). Exact range <remote_sha>..<local_sha>; a
+#    NEW remote ref (no remote baseline) falls back to the tip commit's
+#    range — branch pushes here are squashed/singleton in practice, and the
+#    main-ff range is the exact path. Deletions (zero local sha) are skipped
+#    (nothing is added). A gate failure blocks the push: a hit (exit 1) or a
+#    fail-closed condition (exit 2+ — list missing/empty, perl absent; the
+#    list is gitignored and synced by sync_forbidden_terms on dotfilesup).
+#    Never a silent pass.
 #
-# INSTALL (per checkout — documented, not run by this file):
+# 2. CONVERGE TRIGGER — must NEVER reject. pre-push runs on the PUSHING
+#    machine, right BEFORE git contacts the remote — convergence uses the
+#    local working tree, exactly what is being pushed. If the push later
+#    fails, converge already ran on identical content; logs live on the
+#    pushing machine either way. So when a pushed ref updates
+#    refs/heads/main (and the gate passed), setup/converge is spawned
+#    DETACHED (setsid nohup, output appended to
+#    ${XDG_STATE_HOME:-$HOME/.local/state}/fleet-converge.log) and the hook
+#    exits 0 ALWAYS. Nothing interactive, ever. A converge failure is
+#    logged visibly there (header + exit code) and cannot affect the push.
+#
+# INSTALL (idempotent, run by setup/lib.sh ensure_git_hooks on fresh install
+# and dotfilesup; manual equivalent):
 #   git config core.hooksPath setup/hooks
-# (The installer step in setup/lib.sh is deferred to integration time.)
 #
 # stdin: ONE LINE PER PUSHED REF, four fields:
 #   <local_ref> <local_sha> <remote_ref> <remote_sha>
 # Converge fires ONCE if ANY line targets refs/heads/main with a non-zero
 # local_sha (zero local sha = deletion -> skip).
 #
-# Testability: CONVERGE_SCRIPT overrides the converge path (smoke tests
-# point it at a stub).
+# Testability: CONVERGE_SCRIPT overrides the converge path and GATE_SCRIPT
+# the gate path (smoke tests point them at stubs / the real gate).
 set -uo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null \
     || (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd))"
 
+GATE_SCRIPT="${GATE_SCRIPT:-$REPO_ROOT/dotfiles/fleet/forbidden-gate.sh}"
 CONVERGE_SCRIPT="${CONVERGE_SCRIPT:-$REPO_ROOT/setup/converge}"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 LOG_FILE="$LOG_DIR/fleet-converge.log"
+ZERO="0000000000000000000000000000000000000000"
 
-# Manual invocation without piped ref lines: nothing to converge (never
-# block on a tty — "nothing interactive").
+# Manual invocation without piped ref lines: nothing to gate, nothing to
+# converge (never block on a tty — "nothing interactive").
 [[ -t 0 ]] && exit 0
 
-# One line per pushed ref: <local_ref> <local_sha> <remote_ref> <remote_sha>.
-main_update=0
+# --- Phase 1: slurp the pushed-ref lines (stdin is consumed once) ---------
+ref_lines=()
 while read -r _local_ref _local_sha _remote_ref _remote_sha; do
     [[ -n "$_remote_ref" ]] || continue
+    ref_lines+=("$_local_ref $_local_sha $_remote_ref $_remote_sha")
+done
+
+# No ref lines: both phases are no-ops. (${#ref_lines[@]} is safe on bash 3.2
+# under set -u; "${ref_lines[@]}" expansion of an EMPTY array is not.)
+(( ${#ref_lines[@]} )) || exit 0
+
+# --- Phase 2: hygiene gate (Art. 7) — the only phase that may reject ------
+# Resolve the term list: it is GITIGNORED, so only the MAIN checkout's working
+# tree holds a copy — a linked worktree (coding lane) has none. Fall back to
+# the main worktree's copy; if neither exists, leave the variable unset and
+# the gate fails closed on its own. An explicit FORBIDDEN_TERMS_LIST from the
+# environment is always honored (test override).
+if [[ -z "${FORBIDDEN_TERMS_LIST:-}" ]]; then
+    if [[ -f "$REPO_ROOT/dotfiles/fleet/forbidden-terms" ]]; then
+        export FORBIDDEN_TERMS_LIST="$REPO_ROOT/dotfiles/fleet/forbidden-terms"
+    else
+        _main_wt="$(git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null \
+            | awk '/^worktree /{print $2; exit}')"
+        if [[ -n "$_main_wt" && -f "$_main_wt/dotfiles/fleet/forbidden-terms" ]]; then
+            export FORBIDDEN_TERMS_LIST="$_main_wt/dotfiles/fleet/forbidden-terms"
+        fi
+    fi
+fi
+
+if [[ ! -x "$GATE_SCRIPT" ]]; then
+    echo "pre-push: gate script missing ($GATE_SCRIPT) — FAIL CLOSED (Art. 7)" >&2
+    exit 1
+fi
+
+for line in "${ref_lines[@]}"; do
+    read -r _local_ref _local_sha _remote_ref _remote_sha <<<"$line"
+    [[ "$_local_sha" != "$ZERO" ]] || continue   # deletion: nothing added
+    if [[ "$_remote_sha" == "$ZERO" ]]; then
+        # New remote ref: no baseline on the remote — scan the tip commit.
+        git -C "$REPO_ROOT" rev-parse -q --verify "${_local_sha}^" >/dev/null 2>&1 \
+            || continue                           # root commit: nothing to scan
+        range="${_local_sha}^..${_local_sha}"
+    else
+        range="${_remote_sha}..${_local_sha}"
+    fi
+    (cd "$REPO_ROOT" && "$GATE_SCRIPT" --commits "$range")
+    rc=$?
+    if (( rc == 1 )); then
+        echo "pre-push: FORBIDDEN TERM(S) in ${_remote_ref} push range ${range} — push blocked (Art. 7). Scrub, amend, re-push." >&2
+        exit 1
+    elif (( rc != 0 )); then
+        echo "pre-push: gate failed closed (exit ${rc} — term list missing/empty or perl absent); refusing to pass silently (Art. 7). Sync the list via 'dotfilesup'." >&2
+        exit 1
+    fi
+done
+
+# --- Phase 3: converge trigger — never rejects -----------------------------
+main_update=0
+for line in "${ref_lines[@]}"; do
+    read -r _local_ref _local_sha _remote_ref _remote_sha <<<"$line"
     if [[ "$_remote_ref" == "refs/heads/main" \
-        && "$_local_sha" != "0000000000000000000000000000000000000000" ]]; then
+        && "$_local_sha" != "$ZERO" ]]; then
         main_update=1
     fi
 done

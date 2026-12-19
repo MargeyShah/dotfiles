@@ -32,7 +32,7 @@ ansible/
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
   hooks/
-    pre-push               client-side convergence trigger (install: core.hooksPath per checkout)
+    pre-push               client-side hygiene gate + convergence trigger (installed by lib.sh ensure_git_hooks)
 examples/
   inventory-hosts.example  static inventory shape reference (commented)
 docs/
@@ -92,6 +92,8 @@ setup/converge --limit Pistachio --check --diff   # args pass through
 
 ```
 git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
+                  ->  Art. 7 hygiene gate (forbidden-gate.sh over the pushed
+                      range; a hit or a fail-closed condition REJECTS)
                   ->  detached setup/converge (setsid nohup)
                   ->  ansible-playbook -i ansible/inventory/fleet.py ansible/setup.yml
                   ->  log: ~/.local/state/fleet-converge.log (on the pushing machine)
@@ -101,11 +103,21 @@ git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
   Converge uses the local working tree — exactly what is being pushed; if the
   push later fails, converge already ran on identical content. Logs live on
   the pushing machine.
-- **Install — per checkout** (documented, not run by the hook):
-  `git config core.hooksPath setup/hooks`. The planned installer step in
-  `setup/lib.sh` is DEFERRED to integration time (not wired yet).
-- **Contract: convergence must never reject a push.** A pre-push non-zero exit
-  REJECTS the push, so the hook exits 0 ALWAYS: when any pushed ref line
+- **Install — per checkout**, idempotent, by `setup/lib.sh`
+  `ensure_git_hooks()` (fresh `dotfile_setup` + `dotfilesup` update path):
+  `git config --local core.hooksPath setup/hooks`. A failed write is
+  reported, never fatal.
+- **Hygiene gate phase (Art. 7) — the only phase that may reject.** Every
+  pushed ref line is scanned with `dotfiles/fleet/forbidden-gate.sh
+  --commits <range>` (commit messages + added diff lines) over the exact
+  `<remote_sha>..<local_sha>`; a NEW remote ref falls back to the tip
+  commit's range. A term hit (exit 1) or a fail-closed condition (exit 2+:
+  gitignored term list missing/empty, perl absent) blocks the push — never
+  a silent pass. The list converges via `sync_forbidden_terms` on
+  `dotfilesup`. Deletions (zero local sha) are skipped.
+- **Contract: convergence must never reject a push.** The gate above is a
+  different contract — a gate hit REJECTS on purpose. So the CONVERGE phase
+  exits 0 ALWAYS: when any pushed ref line
   (`<local_ref> <local_sha> <remote_ref> <remote_sha>`) targets
   `refs/heads/main` with a non-zero local sha, it spawns `setup/converge`
   DETACHED (setsid nohup), appends its output to the log, and exits. A zero
@@ -115,8 +127,9 @@ git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
   decision) — no public-edge hop, no public exposure of the control plane.
 - The detached converge runs the DEFAULT (common only). Waking the fleet in
   the same run is the invoker's choice: `setup/converge --tags wake,common`.
-- Testability: `CONVERGE_SCRIPT` overrides the converge script path (the hook
-  smoke test points it at a stub).
+- Testability: `CONVERGE_SCRIPT` overrides the converge script path and
+  `GATE_SCRIPT` the gate path (the hook smoke test points them at a stub /
+  the real gate).
 - History: earlier drafts ran convergence from a server-side relay
   (pre-receive on a bare repo); the trigger moved client-side by owner
   decision.

@@ -28,6 +28,80 @@
           local copy exists; pre-push gate fails closed until synced.
   tags: hygiene
 
+# Heals ledger — the SAME server-inventory path as the forbidden-terms list
+# (old-path parity: lib.sh sync_heals_ledger in the dotfiles_update chain —
+# the ansible surface stays 1:1 with the old path until retirement).
+# UNION-preserving: the server copy flows in; local-only entries (filed
+# here, not yet on the server) are kept VERBATIM under the same marker the
+# old path writes. Fail-open: server unreachable or empty -> local copy
+# untouched. Gate: known hosts only (is_known_host parity).
+
+- name: heals ledger — slurp the server inventory copy (fail-open)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/docs/opencode-heals.md"
+  delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
+  run_once: true
+  register: heals_server_slurp
+  failed_when: false
+  when: fleet_is_known | bool
+  tags: hygiene
+
+- name: heals ledger — slurp the local copy
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/docs/opencode-heals.md"
+  register: heals_local_slurp
+  failed_when: false
+  when: fleet_is_known | bool
+  tags: hygiene
+
+# Merge = lib.sh sync_heals_ledger's algorithm 1:1 (comm -23 on the
+# '^## [HEAL-' headers + awk section extract + the same marker line) — the
+# shell form also sidesteps jinja string escapes (jinja2 does NOT process
+# backslash-n inside string literals; only the surrounding YAML quoting
+# does — verified empirically).
+- name: heals ledger — merge (server content + local-only entries, union)
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      file="{{ fleet_repo_dir }}/docs/opencode-heals.md"
+      tmp_s="$(mktemp)"; tmp_m="$(mktemp)"; tmp_h="$(mktemp)"; tmp_o="$(mktemp)"
+      trap 'rm -f "$tmp_s" "$tmp_m" "$tmp_h" "$tmp_o"' EXIT
+      cat > "$tmp_s"
+      cat "$tmp_s" > "$tmp_o"
+      missing=""
+      if [ -s "$file" ]; then
+        grep '^## \[HEAL-' "$file" | sort > "$tmp_m"
+        grep '^## \[HEAL-' "$tmp_s" | sort > "$tmp_h"
+        missing="$(comm -23 "$tmp_m" "$tmp_h" || true)"
+      fi
+      if [ -n "$missing" ]; then
+        printf '\n--- local-only entries (filed here, not yet on the server inventory):\n' >> "$tmp_o"
+        while IFS= read -r hdr; do
+          awk -v h="$hdr" '
+            index($0, h) == 1 { p = 1 }
+            p && /^## \[HEAL-/ && index($0, h) != 1 { p = 0 }
+            p { print }
+          ' "$file" >> "$tmp_o"
+        done <<< "$missing"
+      fi
+      if [ -s "$file" ] && cmp -s "$file" "$tmp_o"; then
+        echo OK
+      else
+        tmp_w="$(mktemp "$(dirname "$file")/.heals-merge.XXXXXX")"
+        cat "$tmp_o" > "$tmp_w"
+        chmod 0644 "$tmp_w"
+        mv -f "$tmp_w" "$file"
+        echo CHANGED
+      fi
+    stdin: "{{ heals_server_slurp.content | default('') | b64decode }}"
+  register: heals_merge
+  changed_when: "'CHANGED' in heals_merge.stdout"
+  when:
+    - fleet_is_known | bool
+    - heals_server_slurp.content | default('') | b64decode | trim | length > 0
+  tags: hygiene
+
 - name: pre-push hook activation (core.hooksPath -> setup/hooks, idempotent)
   community.general.git_config:
     repo: "{{ fleet_repo_dir }}"

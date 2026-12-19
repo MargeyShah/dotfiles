@@ -40,7 +40,7 @@ ansible/
     base/ shell/ editor/   deps lane: packages, toolchains, zsh ecosystem, nvim
     dotfiles/              managed-link table (defaults/main.yml) + snippets
     ssh/                   mesh identity, authorized_keys, signing, allowed_signers
-    hygiene/               forbidden-terms sync + pre-push hook activation
+    hygiene/               forbidden-terms + heals-ledger sync + pre-push hook activation
     opencode/              CLI + systemd-user/launchd service
     server/ desktop/ disney/   profile lanes (fleet_profile)
     family_ubuntu/ family_bazzite/ family_wsl/ family_mac/   family lanes
@@ -199,7 +199,7 @@ UNCOMMITTED overlay).
 | editor | neovim + handroll mirror link | app_nvim + nvim_handroll |
 | dotfiles | managed-link table, zsh snippets, cache clear, legacy removal | managed_dotfile_links + dotfile_config |
 | ssh | mesh key (openssh_keypair), authorized_keys mesh, signing config, allowed_signers | app_ssh (non-interactive parts) |
-| hygiene | forbidden-terms sync (fail-open) + core.hooksPath | sync_forbidden_terms + ensure_git_hooks |
+| hygiene | forbidden-terms sync + heals-ledger sync (both fail-open, server inventory) + core.hooksPath | sync_forbidden_terms + sync_heals_ledger + ensure_git_hooks |
 | opencode | CLI + systemd-user/launchd service | app_opencode + app_opencode_service (unit level) |
 | server | fstab, crontabs, sysctl, units/apparmor, docker (order: mounts BEFORE docker), virtualbox, openssh-server, speedtest, L5 toolchain | install_server |
 | desktop | rsync, neofetch, element, vscode (GUI apps skip in-container) | install_desktop |

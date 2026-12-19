@@ -595,11 +595,10 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   BACKSTOP_* env vars, verified; §Files). Per-host wiring: cashew =
   §Run example carries the env vars (applies at the next run — the
   idle self-stop releases the unit → guard releases → cashew free to
-  sleep); pine = DEFERRED (KeepAlive=true would restart after the idle
-  stop → churn; launchd restart-on-failure semantics — KeepAlive
-  SuccessfulExit — need a semantics test first; Pine sleeps by design
-  so an idle container costs ~1GB, low urgency); pistachio-ctr = at
-  build time.
+  sleep); pine = DONE (wired 2026-12-19: KeepAlive dict
+  {SuccessfulExit=false} — throwaway-plist-verified: exit 0 does not
+  restart, non-zero does; BACKSTOP_IDLE_MINUTES=15; §pine-ctr);
+  pistachio-ctr = at build time.
 - lib.sh automation (provision seed/image/unit per fleet box; the guard +
   the sleepy sudoers line + the wake-api ssh identity ride the same
   owner-setup pass).
@@ -642,12 +641,17 @@ Verified specifics:
   RunAtLoad + KeepAlive; log ~/Library/Logs/oc-worker-pine-ctr.log.
   NO sleep guard — Pine sleeps by design (WoL wake on demand); the
   container VM suspends with the host and the worker re-dials on wake
-  (machine-worker reconnect logic). The plist deliberately carries NO
-  BACKSTOP_* env vars yet: KeepAlive=true would restart the container
-  right after an idle self-stop (churn) — resolve the launchd
-  restart-on-failure semantics first (§Next increments). Image note:
-  rebuilt 2026-12-19 with the backstop-capable worker (digest
-  b9dcdf278d73); rebuild after any kit change (build-once semantics).
+  (machine-worker reconnect logic). Backstop WIRED 2026-12-19: the
+  wrapper carries `-e BACKSTOP_TOUCH=/tmp/oc-activity
+  -e BACKSTOP_IDLE_MINUTES=15`, and KeepAlive is the dict
+  `{SuccessfulExit = false}` — semantics verified with throwaway
+  plists: exit 0 → one run, unit ends (idle self-stop, no churn);
+  non-zero exit → throttled restart (crash recovery). On-demand
+  restart after an idle stop:
+  `launchctl kickstart gui/$(id -u)/com.margeyshah.opencode-machine-worker-ctr`
+  (bootstrap the plist if the unit has ended). Image note: rebuilt
+  2026-12-19 with the FINAL kit — job-aware reaping (digest
+  d7372744e3af); rebuild after any kit change (build-once semantics).
 - Loop proof 2026-12-19: machine list shows `pine-ctr online
   (linux/arm64 v0.2.0 websocket)` alongside native `pine
   (darwin/arm64)`; shell job ran IN the container (hostname

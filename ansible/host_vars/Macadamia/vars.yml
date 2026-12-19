@@ -1,0 +1,7 @@
+---
+# host_vars/Macadamia/vars.yml — Macadamia is KNOWN-BAD for ansible today:
+# it runs Python 3.8, below the ansible-core 2.20 floor (3.9+; roles/common
+# asserts this with a clear message). Opting it out keeps a fleet converge
+# fully green instead of failing on this one host. REMOVE this override once
+# the host's python3 is upgraded (owner-side).
+fleet_provision: false

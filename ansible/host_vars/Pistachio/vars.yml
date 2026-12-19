@@ -1,0 +1,10 @@
+---
+# host_vars/Pistachio/vars.yml — per-host config surface (matrix_config
+# pattern: one vars.yml per host under host_vars/<host>/). Anything here
+# overrides group_vars/<group>.yml and group_vars/all.yml for THIS host only.
+# Pistachio: the server — the group default (profile: server) already fits;
+# this file exists as the worked example of the surface.
+#
+# fleet_profile: server          # (group default — restated here to show the pattern)
+# fleet_packages_extra: [...]    # host-only packages
+# fleet_gaming_extras: false     # any flag from group_vars/all.yml

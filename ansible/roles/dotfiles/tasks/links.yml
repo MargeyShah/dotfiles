@@ -1,0 +1,39 @@
+---
+# One managed link entry (loop variable: `link`) — gating happens in
+# main.yml (static per-include-loop whens); entries here are pre-gated.
+- name: stat destination {{ link.dst }}
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/{{ link.dst }}"
+  register: link_dst
+
+- name: back up existing non-link destination {{ link.dst }}
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ ansible_user_dir }}/{{ link.dst }}"
+    dest: "{{ fleet_dotfile_backup }}/{{ link.dst | replace('/', '_') }}"
+    mode: preserve
+  when:
+    - link_dst.stat.exists
+    - not link_dst.stat.islnk
+
+- name: replace non-link destination {{ link.dst }} (force-takeover entries)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/{{ link.dst }}"
+    state: absent
+  when:
+    - link.force | default(false)
+    - link_dst.stat.exists
+    - not link_dst.stat.islnk
+
+- name: parent dir for {{ link.dst }}
+  ansible.builtin.file:
+    path: "{{ (ansible_user_dir ~ '/' ~ link.dst) | dirname }}"
+    state: directory
+    mode: "0755"
+
+- name: link {{ link.dst }}
+  ansible.builtin.file:
+    src: "{{ fleet_repo_dir }}/{{ link.src }}"
+    dest: "{{ ansible_user_dir }}/{{ link.dst }}"
+    state: link
+    force: true

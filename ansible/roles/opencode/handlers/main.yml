@@ -1,0 +1,8 @@
+---
+- name: reload user systemd
+  ansible.builtin.systemd:
+    scope: user
+    name: opencode-serve
+    state: restarted
+    daemon_reload: true
+  failed_when: false

@@ -1,0 +1,113 @@
+---
+# roles/opencode — CLI + background service, native. Gates: fleet hosts only
+# (fleet_is_known), never LLM hosts (group-level fleet_provision=false covers
+# the whole role), never inside a Distrobox (config-only there — it
+# auto-connects when used). The service.json / serve-env / worker-daemon
+# pieces touch secret material (basic-auth password from the docker secret) —
+# Phase 2 secrets (bw lookup) scope; documented gap, unit-level convergence
+# lands here now.
+
+- name: opencode installer fetched
+  ansible.builtin.get_url:
+    url: https://opencode.ai/install
+    dest: /tmp/opencode-install.sh
+    mode: "0755"
+  when: fleet_is_known | bool
+  tags: opencode
+
+- name: opencode CLI installed (idempotent via creates)
+  ansible.builtin.command:
+    cmd: bash /tmp/opencode-install.sh
+    creates: "{{ ansible_user_dir }}/.opencode/bin/opencode"
+  when: fleet_is_known | bool
+  tags: opencode
+
+# ---------- Linux/WSL host: user systemd unit ----------
+
+- name: user systemd available?
+  ansible.builtin.command:
+    cmd: systemctl --user show-environment
+  register: user_systemd
+  changed_when: false
+  failed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family != 'mac'
+    - not fleet_in_container
+  tags: opencode
+
+- name: lingering enabled (systemctl --user over ssh)
+  ansible.builtin.command:
+    cmd: loginctl enable-linger "{{ ansible_user_id }}"
+  become: true
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family != 'mac'
+    - not fleet_in_container
+    - user_systemd.rc == 0
+  tags: opencode
+
+- name: opencode-serve unit installed
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/systemd/user/opencode-serve.service"
+    dest: "{{ ansible_user_dir }}/.config/systemd/user/opencode-serve.service"
+    mode: "0644"
+  notify: reload user systemd
+  when:
+    - fleet_is_known | bool
+    - fleet_family != 'mac'
+    - not fleet_in_container
+    - user_systemd.rc == 0
+  tags: opencode
+
+# failed_when false: service.json/serve-env convergence is a documented
+# Phase-2 gap (secret material) — until then the unit may fail to start for
+# missing config; that is a known gap, not a lane failure. Re-tighten when
+# the secrets lane lands.
+- name: opencode-serve enabled + started
+  ansible.builtin.systemd:
+    scope: user
+    name: opencode-serve
+    enabled: true
+    state: started
+    daemon_reload: true
+  failed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family != 'mac'
+    - not fleet_in_container
+    - user_systemd.rc == 0
+  tags: opencode
+
+# ---------- mac: launchd agent ----------
+
+- name: launchd plist installed (mac)
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/launchd/com.margeyshah.opencode-serve.plist"
+    dest: "{{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+    mode: "0644"
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
+- name: launchd agent (re)bootstrapped (mac; bootout-then-bootstrap, non-fatal)
+  ansible.builtin.command:
+    cmd: "launchctl {{ item }}"
+  loop:
+    - "bootout gui/{{ ansible_user_uid | default('501') }}/com.margeyshah.opencode-serve"
+    - "bootstrap gui/{{ ansible_user_uid | default('501') }} {{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+  failed_when: false
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
+# Review finding 6: installer temp cleaned.
+- name: installer temp cleaned
+  ansible.builtin.file:
+    path: /tmp/opencode-install.sh
+    state: absent
+  tags: [opencode]

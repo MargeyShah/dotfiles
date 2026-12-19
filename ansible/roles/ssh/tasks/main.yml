@@ -1,0 +1,157 @@
+---
+# roles/ssh — fleet mesh identity + authorized_keys + commit signing, native:
+# community.crypto.openssh_keypair (mesh generation), ansible.builtin.
+# authorized_key (mesh sync), community.general.gitconfig (signing config),
+# template (allowed_signers). gh registration is tagged `sshkeys` (opt-in
+# lane — it mutates GitHub state). Report-only identity audit + extra-account
+# wiring (machine-local overlays) are documented gaps (docs/ansible-fleet.md).
+
+- name: ~/.ssh directory (0700)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.ssh"
+    state: directory
+    mode: "0700"
+  tags: ssh
+
+- name: mesh key present?
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/.ssh/id_ed25519_mesh"
+  register: mesh_key
+  tags: ssh
+
+- name: legacy generic identity present?
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/.ssh/id_ed25519"
+  register: legacy_key
+  tags: ssh
+
+- name: legacy mesh key rename (key material preserved; fleet standard name)
+  ansible.builtin.command:
+    cmd: mv "{{ ansible_user_dir }}/.ssh/id_ed25519" "{{ ansible_user_dir }}/.ssh/id_ed25519_mesh"
+  when:
+    - not mesh_key.stat.exists
+    - legacy_key.stat.exists
+  changed_when: true
+  tags: ssh
+
+- name: legacy mesh pubkey rename
+  ansible.builtin.command:
+    cmd: mv "{{ ansible_user_dir }}/.ssh/id_ed25519.pub" "{{ ansible_user_dir }}/.ssh/id_ed25519_mesh.pub"
+  when:
+    - not mesh_key.stat.exists
+    - legacy_key.stat.exists
+  failed_when: false
+  changed_when: true
+  tags: ssh
+
+- name: mesh identity generated (community.crypto.openssh_keypair — idempotent)
+  community.crypto.openssh_keypair:
+    path: "{{ ansible_user_dir }}/.ssh/id_ed25519_mesh"
+    type: ed25519
+    comment: "{{ ansible_user_id }}@{{ ansible_hostname }}"
+  when: not mesh_key.stat.exists
+  tags: ssh
+
+- name: mesh key permissions
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.ssh/id_ed25519_mesh{{ '.pub' if item else '' }}"
+    mode: "{{ '0644' if item else '0600' }}"
+  loop: [false, true]
+  failed_when: false
+  tags: ssh
+
+# ---------- fleet mesh -> authorized_keys (append-only; local entries kept) --
+
+- name: fleet mesh pubkeys (committed repo file — identical on every checkout)
+  ansible.builtin.set_fact:
+    fleet_mesh_keys: >-
+      {{ lookup('ansible.builtin.file', fleet_repo_root ~ '/dotfiles/ssh/authorized_keys')
+            .split('\n') | map('trim') | reject('match', '^#') | reject('equalto', '') | list }}
+  when: fleet_is_known | bool
+  tags: ssh
+
+- name: authorized_keys — append mesh keys (exclusive=false keeps local entries)
+  ansible.builtin.authorized_key:
+    user: "{{ ansible_user_id }}"
+    key: "{{ item }}"
+    state: present
+  loop: "{{ fleet_mesh_keys | default([]) }}"
+  when: fleet_is_known | bool
+  tags: ssh
+
+- name: authorized_keys mode 0600
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.ssh/authorized_keys"
+    mode: "0600"
+  when: fleet_is_known | bool
+  tags: ssh
+
+# ---------- commit signing (fleet convention: ONE git key per box) ----------
+
+- name: git identity keys found (id_ed25519_<site>_<account>)
+  ansible.builtin.find:
+    paths: "{{ ansible_user_dir }}/.ssh"
+    patterns: "id_ed25519_*_*"
+  register: git_keys
+  tags: ssh
+
+- name: git signing keys (ALL .pub found, sorted — deterministic)
+  ansible.builtin.set_fact:
+    fleet_git_pubs: >-
+      {{ git_keys.files | map(attribute='path') | select('search', '\.pub$') | sort | list }}
+    fleet_git_pub: >-
+      {{ (git_keys.files | map(attribute='path') | select('search', '\.pub$') | sort | list | first) | default('', true) }}
+  tags: ssh
+
+- name: existing global commit email (never assumed on unknown hosts)
+  ansible.builtin.command:
+    cmd: git -C "{{ ansible_user_dir }}" config --global --get user.email
+  register: git_email
+  changed_when: false
+  failed_when: false
+  tags: ssh
+
+- name: signing pubkey contents (every git key — merge semantics)
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ fleet_git_pubs }}"
+  register: git_pubs_content
+  when: fleet_git_pubs | length > 0
+  tags: ssh
+
+- name: signing config (gitconfig module)
+  community.general.git_config:
+    repo: "{{ ansible_user_dir }}"
+    scope: global
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+  loop:
+    - { name: gpg.format, value: ssh }
+    - { name: user.signingkey, value: "{{ fleet_git_pub }}" }
+    - { name: commit.gpgsign, value: "true" }
+    - { name: user.email, value: "{{ fleet_git_email }}" }
+    - { name: gpg.ssh.allowedSignersFile, value: "{{ ansible_user_dir }}/.ssh/allowed_signers" }
+  loop_control:
+    label: "{{ item.name }}"
+  when: fleet_git_pub | length > 0
+  tags: ssh
+
+# Merge semantics (old-path parity): lineinfile per key — an existing line
+# with the same blob gets its email repointed (drift), a missing key is
+# appended; local-only entries are NEVER touched.
+- name: allowed_signers (one line per git key; blob-matched repoint, else append)
+  ansible.builtin.lineinfile:
+    path: "{{ ansible_user_dir }}/.ssh/allowed_signers"
+    create: true
+    mode: "0644"
+    line: >-
+      {{ (fleet_git_email if fleet_is_known else (git_email.stdout | default('', true))) }}
+      {{ (item.content | b64decode | trim).split(' ')[0] }}
+      {{ (item.content | b64decode | trim).split(' ')[1] }}
+      {{ item.source | basename }}
+    regexp: "^\\S+ \\S+ {{ (item.content | b64decode | trim).split(' ')[1] | regex_escape }} "
+  loop: "{{ git_pubs_content.results | default([], true) }}"
+  loop_control:
+    label: "{{ item.source | basename }}"
+  when: fleet_git_pubs | length > 0
+  tags: ssh

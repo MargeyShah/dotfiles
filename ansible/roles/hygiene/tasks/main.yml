@@ -1,0 +1,37 @@
+---
+# roles/hygiene — Art. 7 enforcement surface, native:
+#   - forbidden-terms list: gitignored Tier-2; the server holds the canonical
+#     copy. Slurped from the server host and written to this box; FAIL-OPEN
+#     (unreachable server -> keep local copy / leave absent; the pre-push gate
+#     fails closed later — hygiene must never abort a converge).
+#   - core.hooksPath: community.general.gitconfig (local scope).
+
+- name: canonical forbidden-terms list from the server (fail-open)
+  block:
+    - name: slurp the list on the server host
+      ansible.builtin.slurp:
+        src: "{{ fleet_repo_dir }}/dotfiles/fleet/forbidden-terms"
+      delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
+      run_once: true
+      register: forbidden_slurp
+
+    - name: write the list to this host
+      ansible.builtin.copy:
+        dest: "{{ fleet_repo_dir }}/dotfiles/fleet/forbidden-terms"
+        content: "{{ forbidden_slurp.content | b64decode }}"
+        mode: "0644"
+  rescue:
+    - name: server unreachable — keep local copy (gate fails closed later)
+      ansible.builtin.debug:
+        msg: >-
+          hygiene: forbidden-terms server unreachable — keeping whatever
+          local copy exists; pre-push gate fails closed until synced.
+  tags: hygiene
+
+- name: pre-push hook activation (core.hooksPath -> setup/hooks, idempotent)
+  community.general.git_config:
+    repo: "{{ fleet_repo_dir }}"
+    scope: local
+    name: core.hooksPath
+    value: setup/hooks
+  tags: hygiene

@@ -1,0 +1,381 @@
+---
+# roles/server — the server profile lane (fleet_profile == server). ORDER IS
+# THE CONTRACT (old-path parity): fstab + units + mounts BEFORE docker
+# (docker.service requires the NFS mount units), then the remaining app set.
+
+- name: fstab convergence
+  ansible.builtin.include_tasks: ../../../tasks/fstab-sync.yml
+  tags: server
+
+- name: cron package
+  ansible.builtin.apt:
+    name: cron
+    state: present
+  become: true
+  tags: server
+
+- name: repo crontab sources (target-side)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/setup/cron/{{ item }}"
+  loop: [root, margey]
+  register: cron_files
+  tags: server
+
+- name: current crontabs (root + self)
+  ansible.builtin.command:
+    cmd: crontab {{ '-u root' if item == 'root' else '' }} -l
+  loop: [root, margey]
+  register: cron_current
+  changed_when: false
+  failed_when: false
+  become: "{{ item == 'root' }}"
+  tags: server
+
+# NOTE: one set_fact (not a loop) — set_fact inside a loop OVERWRITES the
+# variable each iteration; per-index dicts were the trap. results[0] = root,
+# results[1] = self (both source loops run [root, margey] in order).
+- name: merged crontabs (repo lines appended when missing — order preserved)
+  ansible.builtin.set_fact:
+    cron_merged_root: >-
+      {{ ((cron_current.results[0].stdout | default('', true)).split('\n') | select | list)
+         + ((cron_files.results[0].content | b64decode).split('\n') | select
+            | reject('in', (cron_current.results[0].stdout | default('', true)).split('\n')) | list) }}
+    cron_merged_user: >-
+      {{ ((cron_current.results[1].stdout | default('', true)).split('\n') | select | list)
+         + ((cron_files.results[1].content | b64decode).split('\n') | select
+            | reject('in', (cron_current.results[1].stdout | default('', true)).split('\n')) | list) }}
+  tags: server
+
+- name: merged crontabs written (0600 — review finding 5)
+  ansible.builtin.copy:
+    dest: "/tmp/fleet-crontab-{{ item }}"
+    content: "{{ (cron_merged_root if item == 'root' else cron_merged_user) | join('\n') }}\n"
+    mode: "0600"
+  loop: [root, margey]
+  tags: server
+
+- name: crontabs installed
+  ansible.builtin.command:
+    cmd: crontab {{ '-u root ' if item == 'root' else '' }}/tmp/fleet-crontab-{{ item }}
+  loop: [root, margey]
+  become: true
+  changed_when: true
+  tags: server
+
+- name: sysctl.d fragments
+  ansible.builtin.find:
+    paths: "{{ fleet_repo_dir }}/setup/etc/sysctl.d"
+    patterns: "*.conf"
+  register: sysctl_files
+  tags: server
+
+- name: crontab temps cleaned
+  ansible.builtin.file:
+    path: "/tmp/fleet-crontab-{{ item }}"
+    state: absent
+  loop: [root, margey]
+  tags: server
+
+- name: sysctl fragments installed
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ item.path }}"
+    dest: "/etc/sysctl.d/{{ item.path | basename }}"
+    mode: "0644"
+  loop: "{{ sysctl_files.files }}"
+  become: true
+  tags: server
+
+- name: sysctl applied
+  ansible.builtin.command:
+    cmd: sysctl --system
+  become: true
+  changed_when: false
+  tags: server
+
+- name: docker service override (mount ordering)
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/systemd/docker.service.d/override.conf"
+    dest: /etc/systemd/system/docker.service.d/override.conf
+    mode: "0644"
+  become: true
+  notify: reload systemd
+  tags: server
+
+- name: HA VM autostart unit
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/systemd/HOMEASSISTANTVM.service"
+    dest: /etc/systemd/system/HOMEASSISTANTVM.service
+    mode: "0644"
+  become: true
+  notify: reload systemd
+  tags: server
+
+# daemon_reload inline: notify handlers fire AFTER the play — too late for a
+# just-copied unit.
+- name: HA VM unit enabled
+  ansible.builtin.systemd:
+    name: HOMEASSISTANTVM.service
+    enabled: true
+    daemon_reload: true
+  become: true
+  tags: server
+
+- name: apparmor local override (fusermount3)
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/apparmor/fusermount3"
+    dest: /etc/apparmor.d/local/fusermount3
+    mode: "0644"
+  become: true
+  tags: server
+
+- name: apparmor profile reloaded (best effort)
+  ansible.builtin.command:
+    cmd: apparmor_parser -r /etc/apparmor.d/fusermount3
+  become: true
+  failed_when: false
+  changed_when: false
+  tags: server
+
+- name: NIC offload unit (pistachio only)
+  block:
+    - ansible.builtin.copy:
+        src: "{{ fleet_repo_dir }}/setup/systemd/disable-nic-offload-eno1.service"
+        dest: /etc/systemd/system/disable-nic-offload-eno1.service
+        mode: "0644"
+      become: true
+      notify: reload systemd
+    - ansible.builtin.systemd:
+        name: disable-nic-offload-eno1.service
+        enabled: true
+        daemon_reload: true
+      become: true
+  when: "'pistachio' in groups.get('pistachio', []) | map('lower') or inventory_hostname | lower == 'pistachio'"
+  tags: server
+
+- name: mounts armed BEFORE docker (order contract)
+  ansible.builtin.command:
+    cmd: mount -a
+  become: true
+  failed_when: false
+  changed_when: false
+  tags: server
+
+- name: ubuntu codename
+  ansible.builtin.command:
+    cmd: lsb_release -sc
+  register: ubuntu_codename
+  changed_when: false
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+# Docker engine — native apt-repo pattern (keyring + deb822 source + apt).
+# community.docker has no docker_host installer module in 5.x; the repo route
+# is the documented upstream pattern and matches the old path's package set.
+- name: docker apt keyring
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: docker apt source (deb822)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/docker.sources
+    content: |
+      Types: deb
+      URIs: https://download.docker.com/linux/ubuntu
+      Suites: {{ ubuntu_codename.stdout }}
+      Components: stable
+      Architectures: {{ fleet_dpkg_arch_cmd.stdout }}
+      Signed-By: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: docker engine installed
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: docker cask present? (mac)
+  ansible.builtin.command:
+    cmd: brew list --cask docker
+  register: docker_cask_check
+  changed_when: false
+  failed_when: false
+  when: fleet_family == 'mac'
+  tags: server
+
+- name: docker cask installed (mac — old path carried a TODO; cask closes it)
+  ansible.builtin.command:
+    cmd: brew install --cask docker
+  when:
+    - fleet_family == 'mac'
+    - docker_cask_check.rc != 0
+  changed_when: true
+  tags: server
+
+- name: virtualbox keyring dearmored
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      wget -qO- https://www.virtualbox.org/download/oracle_vbox_2016.asc \
+        | gpg --yes --dearmor -o /usr/share/keyrings/oracle-virtualbox-2016.gpg
+    creates: /usr/share/keyrings/oracle-virtualbox-2016.gpg
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: virtualbox apt source
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/virtualbox.list
+    content: "deb [arch=amd64 signed-by=/usr/share/keyrings/oracle-virtualbox-2016.gpg] https://download.virtualbox.org/virtualbox/debian {{ ubuntu_codename.stdout }} contrib\n"
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: virtualbox kernel headers + dkms
+  ansible.builtin.apt:
+    name: ["linux-headers-{{ ansible_kernel }}", dkms]
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: virtualbox module-compilation preseed
+  ansible.builtin.command:
+    cmd: bash -c 'echo "virtualbox virtualbox/module-compilation-allowed boolean true" | debconf-set-selections'
+  become: true
+  changed_when: false
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: virtualbox installed
+  ansible.builtin.apt:
+    name: virtualbox
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: openssh-server installed + enabled
+  block:
+    - ansible.builtin.apt:
+        name: openssh-server
+        state: present
+      become: true
+    - ansible.builtin.systemd:
+        name: ssh
+        enabled: true
+        state: started
+      become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: speedtest fetched (linux tarball)
+  ansible.builtin.get_url:
+    url: https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz
+    dest: /tmp/ookla-speedtest.tgz
+    mode: "0644"
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: speedtest installed
+  ansible.builtin.command:
+    cmd: bash -c 'tar xzf /tmp/ookla-speedtest.tgz -C /tmp && install -m 0755 /tmp/speedtest /usr/local/bin/speedtest'
+    creates: /usr/local/bin/speedtest
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: speedtest-cli (mac)
+  community.general.homebrew:
+    name: speedtest-cli
+    state: present
+  when: fleet_family == 'mac'
+  tags: server
+
+# ---------- L5 review toolchain (server-host only; mac = honest no-op) ------
+
+- name: gitleaks latest release asset (linux)
+  ansible.builtin.command:
+    cmd: bash -c 'curl -s https://api.github.com/repos/gitleaks/gitleaks/releases/latest | grep -oE "https://[^\"]+linux_[^\"]+\\.tar\\.gz" | head -1'
+  register: gitleaks_url
+  changed_when: false
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+# Review finding 7: no network-fetched URL interpolated into a shell string —
+# get_url downloads it; install runs from a private mktemp dir.
+- name: gitleaks tarball fetched
+  ansible.builtin.get_url:
+    url: "{{ gitleaks_url.stdout }}"
+    dest: /tmp/gitleaks-latest.tar.gz
+    mode: "0644"
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    - gitleaks_url.stdout | length > 0
+  tags: server
+
+- name: gitleaks installed (~/.local/bin)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      tmp="$(mktemp -d)"
+      tar xzf /tmp/gitleaks-latest.tar.gz -C "$tmp"
+      install -m 0755 "$tmp/gitleaks" "$HOME/.local/bin/gitleaks"
+      rm -rf "$tmp"
+    creates: "{{ ansible_user_dir }}/.local/bin/gitleaks"
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    - gitleaks_url.stdout | length > 0
+  tags: server
+
+- name: gitleaks tarball cleaned
+  ansible.builtin.file:
+    path: /tmp/gitleaks-latest.tar.gz
+    state: absent
+  tags: server
+
+- name: pipx present (zizmor host)
+  ansible.builtin.apt:
+    name: pipx
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: zizmor installed via pipx
+  ansible.builtin.command:
+    cmd: pipx install zizmor
+    creates: "{{ ansible_user_dir }}/.local/bin/zizmor"
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: markdownlint present?
+  ansible.builtin.command:
+    cmd: bash -lc 'command -v markdownlint'
+  register: markdownlint_check
+  changed_when: false
+  failed_when: false
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: server
+
+- name: markdownlint-cli installed via npm (nvm on PATH)
+  ansible.builtin.command:
+    cmd: bash -lc '[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"; npm install -g markdownlint-cli'
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    - markdownlint_check.rc != 0
+  changed_when: true
+  tags: server

@@ -1,0 +1,16 @@
+---
+# roles/family_wsl — WSL distro lane. STATUS: skeleton by design — the only
+# WSL roster host today is an LLM host (never allocated; group-level
+# fleet_provision=false excludes it), so there is no eligible target yet.
+# The old path's Windows-side provisioning (inbound sshd + netsh portproxy
+# with UAC, outbound mesh/git/opencode to the Windows node) needs elevation
+# on the Windows host and a two-host play shape — it returns as a native
+# ansible.windows lane when a non-LLM WSL box joins the fleet (docs gap note).
+
+- name: WSL lane status
+  ansible.builtin.debug:
+    msg: >-
+      family_wsl: WSL family detected on {{ inventory_hostname }} — Windows-
+      side provisioning is a documented gap pending a non-LLM WSL target;
+      distro-side lanes (base/shell/dotfiles/ssh/hygiene) converge normally.
+  tags: family_wsl

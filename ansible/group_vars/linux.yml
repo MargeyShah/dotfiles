@@ -1,0 +1,6 @@
+---
+# group_vars/linux.yml — HOSTS_LINUX roster group (non-server Linux boxes).
+# Desktop profile where the host is a desktop (zellij link + desktop apps
+# gate on the linux-desktop condition, role/dotfiles + role/desktop); the
+# bazzite/ubuntu family roles adapt per distribution facts.
+fleet_profile: desktop

@@ -1,0 +1,84 @@
+---
+# roles/desktop — the desktop profile lane (fleet_profile == desktop). GUI
+# apps are HOST apps: the whole lane is gated on `not fleet_in_container` at
+# the play level (setup.yml role entry — old-path GUI_APPS semantics; the
+# dead fleet_gui_apps_in_container flag was dropped, review finding 8).
+# mac = honest no-op parity (the old path skipped element/vscode on mac:
+# unverified cask names).
+
+# rsync + neofetch: desktop-profile packages (old-path install_desktop parity;
+# NOT in the global deps map — servers don't get them).
+- name: rsync + neofetch (desktop profile)
+  ansible.builtin.apt:
+    name: [rsync, neofetch]
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: element-io keyring
+  ansible.builtin.get_url:
+    url: https://packages.element.io/debian/element-io-archive-keyring.gpg
+    dest: /usr/share/keyrings/element-io-archive-keyring.gpg
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: element apt source
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/element-io.list
+    content: "deb [signed-by=/usr/share/keyrings/element-io-archive-keyring.gpg] https://packages.element.io/debian/ default main\n"
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: element-desktop installed
+  ansible.builtin.apt:
+    name: element-desktop
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: microsoft key dearmored (vscode)
+  ansible.builtin.command:
+    cmd: bash -c 'wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft.gpg'
+    creates: /usr/share/keyrings/microsoft.gpg
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: vscode apt source
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/vscode.sources
+    content: |
+      Types: deb
+      URIs: https://packages.microsoft.com/repos/code
+      Suites: stable
+      Components: main
+      Architectures: amd64,arm64,armhf
+      Signed-By: /usr/share/keyrings/microsoft.gpg
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: vscode installed
+  ansible.builtin.apt:
+    name: code
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: desktop
+
+- name: mac note (honest no-op parity)
+  ansible.builtin.debug:
+    msg: >-
+      desktop: element/vscode skipped on mac — cask names unverified
+      (old-path audit F8b parity); add them via host_vars overlay when confirmed.
+  when: fleet_family == 'mac'
+  tags: desktop

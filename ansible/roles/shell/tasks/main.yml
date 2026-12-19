@@ -1,0 +1,79 @@
+---
+# roles/shell — zsh ecosystem, native: git module for zinit, homebrew/cargo
+# for starship/zellij, user-level chsh with a getent guard.
+
+- name: zinit snippets dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/share/zinit/snippets"
+    state: directory
+    mode: "0755"
+  tags: shell
+
+- name: zinit (git module — idempotent, skips when the clone exists)
+  ansible.builtin.git:
+    repo: "{{ fleet_zinit_repo }}"
+    dest: "{{ ansible_user_dir }}/.local/share/zinit/zinit.git"
+    depth: 1
+    version: master
+  tags: shell
+
+- name: starship installer fetched (non-mac)
+  ansible.builtin.get_url:
+    url: https://starship.rs/install.sh
+    dest: /tmp/starship-install.sh
+    mode: "0755"
+  when: fleet_family != 'mac'
+  tags: shell
+
+- name: starship installed (pinned to ~/.local/bin; idempotent via creates)
+  ansible.builtin.command:
+    cmd: bash /tmp/starship-install.sh -y --bin-dir {{ ansible_user_dir }}/.local/bin
+    creates: "{{ ansible_user_dir }}/.local/bin/starship"
+  when: fleet_family != 'mac'
+  tags: shell
+
+- name: starship (mac)
+  community.general.homebrew:
+    name: starship
+    state: present
+  when: fleet_family == 'mac'
+  tags: shell
+
+- name: zellij installed (interactive multiplexer — never on the server profile)
+  block:
+    - name: zellij via cargo (non-mac)
+      ansible.builtin.command:
+        cmd: cargo install zellij
+        creates: "{{ ansible_user_dir }}/.cargo/bin/zellij"
+      when: fleet_family != 'mac'
+    - name: zellij via homebrew (mac)
+      community.general.homebrew:
+        name: zellij
+        state: present
+      when: fleet_family == 'mac'
+  when: fleet_profile != 'server'
+  tags: shell
+
+- name: current login shell of the converge user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_user_id }}"
+  register: shell_user
+  tags: shell
+
+- name: default shell -> zsh (non-fatal; mirrors the old tail behaviour)
+  ansible.builtin.command:
+    cmd: chsh -s "$(command -v zsh)"
+  when:
+    - shell_user.ansible_facts.getent_passwd[ansible_user_id][4] is defined
+    - '"zsh" not in shell_user.ansible_facts.getent_passwd[ansible_user_id][4]'
+  changed_when: true
+  failed_when: false
+  tags: shell
+
+# Review finding 6: installer temp cleaned.
+- name: installer temp cleaned
+  ansible.builtin.file:
+    path: /tmp/starship-install.sh
+    state: absent
+  tags: [shell]

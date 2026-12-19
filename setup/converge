@@ -3,9 +3,14 @@
 #
 #   setup/converge [ansible-playbook args...]
 #
-#   (no args)                  -> common only (the wake pass is opt-in)
+#   (no args)                  -> steady state: common + every applicable
+#                                 provisioning lane (the fresh_install
+#                                 conversion — hosts with fleet_provision
+#                                 false, e.g. LLM/opted-out boxes, are
+#                                 skipped; wake and restore stay opt-in)
 #   --tags wake                -> wake the fleet first (WoL + wait)
-#   --tags wake,common         -> wake, then configure
+#   --tags wake,provisioning   -> wake, then converge every lane
+#   --tags <lane>              -> one lane (base, shell, dotfiles, ssh, ...)
 #   --limit / --check / ...    -> passed straight through to ansible-playbook
 #
 # Secrets: single source = self-hosted Vaultwarden via the bw CLI (Bitwarden).

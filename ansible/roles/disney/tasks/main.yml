@@ -1,0 +1,39 @@
+---
+# roles/disney — the work-Mac profile lane (fleet_profile == disney).
+# Art. 7: the devx taps carry business identifiers — fleet assets (this
+# PUBLIC repo) never name them. fleet_devx_taps defaults to [] and the owner
+# supplies taps via an UNCOMMITTED overlay (host_vars/<host>/vars.local.yml
+# or -e). Nothing here ever names a business.
+
+- name: poetry (work-Mac toolchain)
+  community.general.homebrew:
+    name: poetry
+    state: present
+  tags: disney
+
+- name: kitty installer fetched
+  ansible.builtin.get_url:
+    url: https://sw.kovidgoyal.net/kitty/installer.sh
+    dest: /tmp/kitty-installer.sh
+    mode: "0755"
+  tags: disney
+
+- name: kitty installed (idempotent via creates)
+  ansible.builtin.command:
+    cmd: bash /tmp/kitty-installer.sh
+    creates: "{{ ansible_user_dir }}/.local/kitty.app/bin/kitty"
+  tags: disney
+
+- name: devx taps (owner-supplied, uncommitted overlay; default empty)
+  community.general.homebrew:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ fleet_devx_taps }}"
+  tags: disney
+
+# Review finding 6: installer temp cleaned.
+- name: installer temp cleaned
+  ansible.builtin.file:
+    path: /tmp/kitty-installer.sh
+    state: absent
+  tags: [disney]

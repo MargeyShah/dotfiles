@@ -1,0 +1,6 @@
+---
+# group_vars/server.yml — HOSTS_SERVER roster group (Pistachio et al.).
+# The authoritative box: server profile apps + the nvim/opencode config it
+# owns itself (managed_dotfile_links excludes the server from the shared
+# opencode.json takeover — role/dotfiles mirrors that gate).
+fleet_profile: server

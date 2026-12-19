@@ -1,0 +1,8 @@
+---
+# group_vars/wsl.yml — HOSTS_WSL roster group (WSL distros).
+# WSL distros idle-stop by design: converge reaches them only when their
+# Windows host is up (WoL cannot reach a distro — docs/wsl-ssh.md). When up,
+# the wsl family role converges the outbound ssh/opencode provisioning; the
+# Windows-side inbound path needs elevation (UAC) and is a documented manual
+# bridge, never a silent step.
+fleet_profile: dotfiles

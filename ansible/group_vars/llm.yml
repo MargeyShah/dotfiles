@@ -1,0 +1,6 @@
+---
+# group_vars/llm.yml — HOSTS_LLM roster group (Basalt-only boxes).
+# Owner rule (AGENTS.md "Work allocation"): LLM hosts are NEVER allocated
+# work — no provisioning, no converge, no opencode service re-provision.
+# They stay ssh-able and sleepable; that is all ansible does with them.
+fleet_provision: false

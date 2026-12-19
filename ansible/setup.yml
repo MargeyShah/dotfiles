@@ -7,6 +7,18 @@
 #   setup/converge --tags restore --limit <host>
 #                                      restore route (NAS backup -> host;
 #                                      dry-run by default, see roles/restore)
+#   setup/converge --tags <lane>      one provisioning lane (base, shell,
+#                                      editor, dotfiles, ssh, hygiene,
+#                                      opencode, server, desktop, disney,
+#                                      family_*)
+#
+# The PROVISIONING play is the fresh_install conversion (owner directive
+# 2026-19: fully ansible-native, no shell-lib bridges; the old path stays
+# working in parallel). A default run (no --tags) converges every applicable
+# lane on every host with fleet_provision true — steady state across the
+# fleet. LLM hosts (group llm: fleet_provision false) and opted-out hosts
+# (host_vars overlay, e.g. Macadamia until its python upgrade) are skipped
+# entirely. docs/ansible-fleet.md "Provisioning lanes" is the reference.
 #
 # The generated inventory (ansible/inventory/fleet.py) never includes the
 # control node, so `hosts: all` IS the fleet — no localhost guard needed.
@@ -57,8 +69,100 @@
     # gathers facts itself via an explicit setup task, inheriting the `common`
     # tag like every other task in the role.
     - role: common
+      when: fleet_provision | bool
       tags:
         - common
+
+# The provisioning pre_tasks carry the FULL lane tag list (inlined twice — a
+# top-level YAML anchor doesn't fit a sequence-rooted playbook file): the
+# facts they compute are needed by EVERY provisioning lane, but NOT by
+# wake/restore-only runs — those must never dial a down host (same invariant
+# the common play keeps with gather_facts: false).
+
+- name: Provisioning lanes — steady-state convergence (fresh_install conversion)
+  hosts: all
+  gather_facts: false
+
+  # Family/context facts: gathered EXPLICITLY here (not at play level, so a
+  # lane-filtered run only dials what it needs), tagged with the lane set so
+  # every lane can gate on them.
+  pre_tasks:
+    - name: Gather facts (provisioning lanes only)
+      ansible.builtin.setup:
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+
+    - name: Detect fleet family + context facts (from ansible facts, never env.zsh)
+      ansible.builtin.set_fact:
+        fleet_family: >-
+          {{ 'mac' if ansible_os_family == 'Darwin'
+             else 'bazzite' if ansible_distribution == 'Bazzite'
+             else 'wsl' if 'microsoft' in (ansible_kernel | lower)
+             else 'ubuntu' }}
+        fleet_in_container: "{{ 'CONTAINER_ID' in ansible_facts.env }}"
+        fleet_is_known: "{{ inventory_hostname in groups.get('rostered', []) }}"
+        fleet_is_server: "{{ inventory_hostname in groups.get('server', []) }}"
+        fleet_linux_desktop: >-
+          { inventory_hostname in groups.get('linux', [])
+             and inventory_hostname not in groups.get('server', []) }
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+
+    # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
+    # 3): apt arch lines must match dpkg, or gh/docker-ce become uninstallable.
+    - name: dpkg architecture (non-mac)
+      ansible.builtin.command:
+        cmd: dpkg --print-architecture
+      register: fleet_dpkg_arch_cmd
+      changed_when: false
+      when: fleet_family != 'mac'
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+
+  roles:
+    # --- always-on lanes (every converged host) ---
+    - role: base
+      when: fleet_provision | bool
+      tags: [base, provisioning]
+    - role: shell
+      when: fleet_provision | bool
+      tags: [shell, provisioning]
+    - role: editor
+      when: fleet_provision | bool
+      tags: [editor, provisioning]
+    - role: dotfiles
+      when: fleet_provision | bool
+      tags: [dotfiles, provisioning]
+    - role: ssh
+      when: fleet_provision | bool
+      tags: [ssh, provisioning]
+    - role: hygiene
+      when: fleet_provision | bool
+      tags: [hygiene, provisioning]
+    - role: opencode
+      when: fleet_provision | bool
+      tags: [opencode, provisioning]
+    # --- profile lanes (fleet_profile; group defaults + host_vars overrides) ---
+    - role: server
+      when: fleet_provision | bool and (fleet_profile == 'server')
+      tags: [server, provisioning]
+    - role: desktop
+      # GUI apps are host apps — never inside a Distrobox (GUI_APPS parity).
+      when: fleet_provision | bool and (fleet_profile == 'desktop') and not fleet_in_container
+      tags: [desktop, provisioning]
+    - role: disney
+      when: fleet_provision | bool and (fleet_profile == 'disney')
+      tags: [disney, provisioning]
+    # --- family lanes (ansible facts) ---
+    - role: family_ubuntu
+      when: fleet_provision | bool and (fleet_family == 'ubuntu')
+      tags: [family_ubuntu, provisioning]
+    - role: family_bazzite
+      when: fleet_provision | bool and (fleet_family == 'bazzite')
+      tags: [family_bazzite, provisioning]
+    - role: family_wsl
+      when: fleet_provision | bool and (fleet_family == 'wsl')
+      tags: [family_wsl, provisioning]
+    - role: family_mac
+      when: fleet_provision | bool and (fleet_family == 'mac')
+      tags: [family_mac, provisioning]
 
 - name: Restore pass — pull the NAS backup home (opt-in via --tags restore)
   hosts: all

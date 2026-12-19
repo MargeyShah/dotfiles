@@ -1,0 +1,137 @@
+---
+# roles/family_bazzite — the image-based host lane. Host work first (so the
+# box can be created), then the container. Distrobox shares $HOME, so the
+# dotfile links the in-box run writes are the host's. The extras tier
+# (AppImage integration + Decky store) is owner-image-specific and stays
+# opt-in (fleet_bazzite_extras, default false — docs gap note).
+
+- name: host brew reachable (Bazzite ships it under linuxbrew)
+  ansible.builtin.command:
+    cmd: bash -lc 'command -v brew || [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && echo ok'
+  register: bazzite_brew
+  changed_when: false
+  failed_when: false
+  tags: family_bazzite
+
+- name: host zsh installed via brew (login shell stays bash — ssh parity note)
+  ansible.builtin.command:
+    cmd: bash -lc 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)" 2>/dev/null || eval "$(command -v brew shellenv 2>/dev/null)" 2>/dev/null || true; brew list zsh >/dev/null 2>&1 || brew install zsh'
+  when: bazzite_brew.rc == 0
+  changed_when: false
+  failed_when: false
+  tags: family_bazzite
+
+- name: docker CLI present (podman-docker shim baked into the image)
+  ansible.builtin.command:
+    cmd: command -v docker
+  register: bazzite_docker
+  changed_when: false
+  failed_when: false
+  tags: family_bazzite
+
+- name: podman-docker repair note (image-level; manual rpm-ostree step)
+  ansible.builtin.debug:
+    msg: >-
+      family_bazzite: 'docker' CLI not found — it is baked into the custom
+      image via podman-docker. Manual repair:
+      sudo rpm-ostree install podman-docker && systemctl reboot
+  when: bazzite_docker.rc != 0
+  tags: family_bazzite
+
+- name: flatpak present (flameshot portal prerequisite)
+  ansible.builtin.command:
+    cmd: command -v flatpak
+  register: bazzite_flatpak
+  changed_when: false
+  failed_when: false
+  tags: family_bazzite
+
+- name: flameshot screenshot portal granted (best effort)
+  ansible.builtin.command:
+    cmd: flatpak permission-set screenshot screenshot org.flameshot.Flameshot yes
+  when: bazzite_flatpak.rc == 0
+  failed_when: false
+  changed_when: false
+  tags: family_bazzite
+
+- name: fstab convergence (bazzite variant)
+  ansible.builtin.include_tasks: ../../../tasks/fstab-sync.yml
+  tags: family_bazzite
+
+- name: distrobox container present?
+  ansible.builtin.command:
+    cmd: distrobox list
+  register: distrobox_list
+  changed_when: false
+  failed_when: false
+  tags: family_bazzite
+
+- name: distrobox ini present?
+  ansible.builtin.stat:
+    path: "{{ fleet_repo_dir }}/setup/bazzite/distrobox.ini"
+  register: distrobox_ini
+  tags: family_bazzite
+
+- name: container created from the repo ini (assemble)
+  ansible.builtin.command:
+    cmd: distrobox assemble create --file {{ fleet_repo_dir }}/setup/bazzite/distrobox.ini
+  when:
+    - distrobox_list.rc == 0
+    - "'{{ fleet_bazzite_container }}' not in distrobox_list.stdout"
+    - distrobox_ini.stat.exists
+  changed_when: true
+  tags: family_bazzite
+
+- name: container created (plain fallback)
+  ansible.builtin.command:
+    cmd: distrobox create --name {{ fleet_bazzite_container }} --image ubuntu:24.04 --yes
+  when:
+    - distrobox_list.rc == 0
+    - "'{{ fleet_bazzite_container }}' not in distrobox_list.stdout"
+    - not distrobox_ini.stat.exists
+  changed_when: true
+  tags: family_bazzite
+
+- name: in-box convergence note (shares $HOME; run the same playbook in-box)
+  ansible.builtin.debug:
+    msg: >-
+      family_bazzite: container ready — enter with 'distrobox enter
+      {{ fleet_bazzite_container }}' (or 'box'); the same converged playbook
+      runs in-box for the toolchain (host GUI apps skip themselves there).
+  tags: family_bazzite
+
+# ---------- extras tier (opt-in: fleet_bazzite_extras) ----------
+
+- name: ujust present?
+  ansible.builtin.command:
+    cmd: command -v ujust
+  register: bazzite_ujust
+  changed_when: false
+  failed_when: false
+  when: fleet_bazzite_extras
+  tags: family_bazzite
+
+- name: ujust extras (wol, boot-to-windows, virtualization, input group)
+  ansible.builtin.command:
+    cmd: ujust {{ item }}
+  loop:
+    - wol enable
+    - setup-boot-windows-steam
+    - setup-virtualization virt-on
+    - add-user-to-input-group add
+  when:
+    - fleet_bazzite_extras
+    - bazzite_ujust.rc == 0
+  failed_when: false
+  changed_when: true
+  tags: family_bazzite
+
+- name: extras tier gap note (AppImages + Decky store not yet migrated)
+  ansible.builtin.debug:
+    msg: >-
+      family_bazzite: extras tier (AppImage integration + Decky plugin
+      store) is NOT migrated to ansible yet — owner-image-specific and
+      interactive-adjacent; see docs/ansible-fleet.md "Provisioning lanes
+      — gaps". fleet_bazzite_extras={{ fleet_bazzite_extras }}
+  when: fleet_bazzite_extras
+  tags: family_bazzite

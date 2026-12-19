@@ -1,0 +1,96 @@
+---
+# roles/dotfiles — the managed-link lane, native. Entries are grouped by
+# GATE (named in the table) and each include loop carries one static boolean
+# when — ansible 2.20 rejects string-valued per-item conditionals. Existing
+# non-link targets are backed up to a state dir before replacement (old-path
+# take-over semantics, without the temp-dir churn). zsh snippets link from
+# the repo's dotfiles/zsh and the compiled-cache subdirs are cleared (zinit
+# recompiles on next shell).
+
+- name: backup root (per-run dir under XDG state)
+  ansible.builtin.set_fact:
+    fleet_dotfile_backup: "{{ ansible_user_dir }}/.local/state/fleet-converge/dotfile-backups/{{ ansible_date_time.epoch | default('manual') }}"
+  tags: [dotfiles, provisioning]
+
+- name: managed links — always
+  ansible.builtin.include_tasks: links.yml
+  loop: "{{ fleet_dotfile_links | selectattr('gate', 'equalto', 'always') | list }}"
+  loop_control:
+    loop_var: link
+    label: "{{ link.dst }}{{ ' (force)' if link.force | default(false) else '' }}"
+  tags: [dotfiles, provisioning]
+
+- name: managed links — linux desktop
+  ansible.builtin.include_tasks: links.yml
+  loop: "{{ fleet_dotfile_links | selectattr('gate', 'equalto', 'linux_desktop') | list }}"
+  loop_control:
+    loop_var: link
+    label: "{{ link.dst }}"
+  when: fleet_linux_desktop | bool
+  tags: [dotfiles, provisioning]
+
+- name: managed links — fleet hosts
+  ansible.builtin.include_tasks: links.yml
+  loop: "{{ fleet_dotfile_links | selectattr('gate', 'equalto', 'known') | list }}"
+  loop_control:
+    loop_var: link
+    label: "{{ link.dst }}{{ ' (force)' if link.force | default(false) else '' }}"
+  when: fleet_is_known | bool
+  tags: [dotfiles, provisioning]
+
+- name: managed links — fleet hosts, not server
+  ansible.builtin.include_tasks: links.yml
+  loop: "{{ fleet_dotfile_links | selectattr('gate', 'equalto', 'known_not_server') | list }}"
+  loop_control:
+    loop_var: link
+    label: "{{ link.dst }} (force)"
+  when: (fleet_is_known | bool) and not (fleet_is_server | bool)
+  tags: [dotfiles, provisioning]
+
+- name: repo zsh snippet files (target-side find)
+  ansible.builtin.find:
+    paths: "{{ fleet_repo_dir }}/dotfiles/zsh"
+    file_type: file
+    hidden: true
+  register: zsh_snippet_files
+  tags: dotfiles
+
+- name: zsh snippets -> zinit snippets dir links
+  ansible.builtin.file:
+    src: "{{ item.path }}"
+    dest: "{{ ansible_user_dir }}/.local/share/zinit/snippets/{{ item.path | basename }}"
+    state: link
+    force: true
+  loop: "{{ zsh_snippet_files.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  tags: dotfiles
+
+- name: compiled zinit snippet cache subdirs (pre-link clear; zinit recompiles)
+  ansible.builtin.find:
+    paths: "{{ ansible_user_dir }}/.local/share/zinit/snippets"
+    file_type: directory
+    depth: 1
+  register: zinit_cache
+  tags: dotfiles
+
+- name: clear compiled snippet cache
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ zinit_cache.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  tags: dotfiles
+
+- name: legacy ~/.zprofile removal (superseded; old-path parity)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.zprofile"
+    state: absent
+  tags: dotfiles
+
+- name: legacy ~/.ssh/.config misnamed file removal (old-path parity)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.ssh/.config"
+    state: absent
+  tags: dotfiles

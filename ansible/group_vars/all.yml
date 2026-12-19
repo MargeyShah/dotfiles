@@ -1,12 +1,104 @@
 ---
-# ansible/group_vars/all.yml — fleet-wide NON-SECRET facts (MDAD lesson:
-# group_vars/all.yml is the fleet-wide default layer; per-group facts go in
-# group_vars/<group>.yml, per-host overrides in host_vars/<host>.yml — and
-# secrets NEVER go in any of them; they are fetched at runtime from
-# Vaultwarden via the bw CLI, see docs/ansible-fleet.md).
+# ansible/group_vars/all.yml — fleet-wide configuration surface (the global
+# layer). Precedence (low -> high): group_vars/all.yml < group_vars/<group>.yml
+# < host_vars/<host>/vars.yml — so a per-host vars.yml always wins, and the
+# global defaults below stay the single place fleet-wide behavior is defined.
+#
+# This is the ansible counterpart of setup/fresh_install.sh + setup/lib.sh
+# (OLD PATH — kept working in parallel; docs/ansible-fleet.md "Provisioning
+# lanes" maps the two). Steady state is one command: `setup/converge` (no
+# tags) converges every applicable lane on every host that says it should
+# converge; wake and restore remain opt-in (--tags).
 #
 # Host lists are NOT restated here: the inventory derives them from
 # dotfiles/ssh/config + dotfiles/zsh/env.zsh at runtime (DRY — AGENTS.md).
+# Secrets NEVER go in any vars layer — they are fetched at runtime from
+# Vaultwarden via the bw CLI (docs/ansible-fleet.md).
 
 # Repo root on the control node (playbook lives at <root>/ansible/setup.yml).
 fleet_repo_root: "{{ playbook_dir | dirname }}"
+
+# Repo dir ON THE TARGET (fleet convention: every box keeps the repo at
+# ~/.scripts; dotfile links, snippet links and bridges resolve from here).
+fleet_repo_dir: "{{ ansible_user_dir }}/.scripts"
+
+# ---------- Lane model -----------------------------------------------------
+# fleet_provision: master switch for the provisioning lanes. False = the host
+# is never touched by a converge run (LLM hosts: NEVER allocated — owner rule;
+# known-bad targets until fixed: see host_vars/Macadamia).
+fleet_provision: true
+
+# fleet_profile: which profile-role set applies (fresh_install semantics:
+# every profile runs the dotfiles/shell/base lanes first, then its own app
+# set). One of: server | desktop | disney | dotfiles. Group defaults set the
+# sensible value per roster group; host_vars/<host>/vars.yml overrides.
+fleet_profile: dotfiles
+
+# ---------- Package map (resolve_pkg semantics, v2 native shape) ----------
+# Logical name -> per-family package spec. A missing key for a family = not
+# installed there. Fields:
+#   apt:  apt package name (ubuntu/wsl/bazzite families)
+#   brew: homebrew formula/cask name (mac family)
+#   cargo: crate installed on EVERY family (binary defaults to `name`)
+#   cargo_bin: override for the cargo-installed binary name
+#   ubuntu_cargo: crate installed on ubuntu-family only (e.g. xh/dog)
+# Family comes from ansible facts (setup.yml family-detection task), never
+# from env.zsh (DRY).
+fleet_packages:
+  # --- simple registry wrappers (same package name unless noted) ---
+  - { name: git }
+  - { name: curl }
+  - { name: zsh, apt: zsh }
+  - { name: fzf,        apt: fzf,        brew: fzf }
+  - { name: zoxide,     apt: zoxide,     brew: zoxide }
+  - { name: fd,         apt: fd-find,    brew: fd }
+  - { name: ripgrep,    apt: ripgrep,    brew: ripgrep }
+  - { name: luarocks,   apt: luarocks,   brew: luarocks }
+  - { name: nfs,        apt: nfs-common }
+  - { name: busybox,    apt: busybox-static }
+  - { name: duf,        apt: duf,        brew: duf }
+  - { name: xh,         brew: xh,         ubuntu_cargo: xh }
+  - { name: dog,        brew: doggo,      ubuntu_cargo: doggo }
+  - { name: tree-sitter, cargo: tree-sitter-cli }
+  - { name: procs,      cargo: procs }
+  - { name: dust,       cargo: du-dust }
+  - { name: gping,      cargo: gping }
+  - { name: lsd,        cargo: lsd }
+
+# ---------- Constants (moved out of the old shell lib — single source now) --
+fleet_zinit_repo: "https://github.com/zdharma-continuum/zinit"
+fleet_pyenv_repo: "https://github.com/pyenv/pyenv.git"
+fleet_nvm_version: "v0.40.1"
+fleet_nvim_handroll_repo: "https://github.com/joermo/dotfiles"
+fleet_kubectl_version: "v1.37"
+# Fleet commit email — a GitHub no-reply address, NEVER a real one (AGENTS.md).
+# Only applied on known hosts (is_known_host gate in the ssh role).
+fleet_git_email: "101950039+MargeyShah@users.noreply.github.com"
+
+# ---------- Feature flags ----------------------------------------------------
+# (GUI-apps-in-container is enforced at the play level: the desktop role
+# entry gates on `not fleet_in_container` — review finding 8 dropped the
+# dead flag.)
+
+# L5 review toolchain (server profile; owner 9e46b9d — opt-in per host via
+# fleet_profile server; not a default step elsewhere).
+fleet_l5_toolchain: true
+
+# Bazzite gaming extras (EmuDeck/Decky/ujust) — fresh_install --no-gaming
+# equivalent; desktop profile on bazzite only.
+fleet_gaming_extras: true
+
+# Work-Mac devx taps (disney profile). The tap URLs carry business
+# identifiers — Art. 7 forbids them in fleet assets (this repo is PUBLIC),
+# so the default is EMPTY and the owner supplies taps via an UNCOMMITTED
+# overlay (host_vars/<host>/vars.local.yml or -e fleet_devx_taps=...).
+# The disney role loops this list; nothing here ever names a business.
+fleet_devx_taps: []
+
+# Bazzite container name (old-path CONTAINER_NAME constant).
+fleet_bazzite_container: bazzite-ubuntu
+
+# Bazzite extras tier (AppImage integration + Decky plugin store). Owner-
+# image-specific and interactive-adjacent; kept OUT of the default converged
+# set until migrated (docs/ansible-fleet.md "Provisioning lanes" — gaps).
+fleet_bazzite_extras: false

@@ -10,9 +10,14 @@
 # lookup (Phase 2 secrets) requires community.general >= 5.4.0.
 
 collections:
-  # Future phases (synchronize and friends); unused by Phase 1.
+  # ansible.posix: mount (fstab convergence), synchronize (Phase 2+).
   - name: ansible.posix
     version: ">=1.5.1"
-  # wakeonlan module (wake tag) + bitwarden lookup (Phase 2 secrets, >= 5.4.0).
+  # community.general: wakeonlan (wake tag), bitwarden lookup (Phase 2
+  # secrets, >= 5.4.0), homebrew (every mac app lane — formulae AND casks),
+  # gitconfig (signing + hooks config).
   - name: community.general
     version: ">=5.4.0"
+  # community.crypto: openssh_keypair (fleet mesh identity generation).
+  - name: community.crypto
+    version: ">=2.0.0"

@@ -1,0 +1,460 @@
+---
+# roles/base — the fresh_install `deps` lane, FULLY ansible-native (owner
+# directive 2026-19: no lib.sh; community/official collections where they
+# exist). Prerequisite: passwordless sudo on the target for the apt/become
+# tasks. Family facts (fleet_family) come from the untagged play-level task
+# in setup.yml. mac package management = community.general.homebrew;
+# docker/vbox/speedtest/L5 live in roles/server (install-order: mounts and
+# units BEFORE docker — the server lane owns that sequence).
+
+- name: Base packages — apt bootstrap set (non-mac)
+  ansible.builtin.apt:
+    name:
+      - build-essential
+      - procps
+      - curl
+      - file
+      - gzip
+      - unzip
+      - wget
+      - cpio
+      - ca-certificates
+      - zsh
+      - apt-transport-https
+      - gnupg
+      - git
+      - gettext
+      - ninja-build
+      - cmake
+      - gpg
+      - libclang-dev
+      - python3
+    update_cache: true
+  become: true
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: Homebrew presence check (mac)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /opt/homebrew/bin/brew
+    - /usr/local/bin/brew
+  register: brew_bins
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: Homebrew install (mac; official installer, non-interactive)
+  ansible.builtin.command:
+    cmd: >-
+      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    environment:
+      NONINTERACTIVE: "1"
+  when:
+    - fleet_family == 'mac'
+    - brew_bins.results | rejectattr('stat.exists') | list | length == 2
+  changed_when: true
+  tags: base
+
+# ---------- package map loops (fleet_packages, v2 native shape) ----------
+
+- name: Package map — apt entries (non-mac families)
+  ansible.builtin.apt:
+    name: "{{ item.apt }}"
+    state: present
+  loop: "{{ fleet_packages }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - fleet_family != 'mac'
+    - item.apt is defined
+  become: true
+  tags: base
+
+- name: Package map — homebrew entries (mac)
+  community.general.homebrew:
+    name: "{{ item.brew }}"
+    state: present
+  loop: "{{ fleet_packages }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: fleet_family == 'mac' and item.brew is defined
+  tags: base
+
+- name: Package map — cargo entries (every family)
+  ansible.builtin.command:
+    cmd: cargo install {{ item.cargo }}
+    creates: "{{ ansible_user_dir }}/.cargo/bin/{{ item.cargo_bin | default(item.name) }}"
+  loop: "{{ fleet_packages }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.cargo is defined
+  tags: base
+
+- name: Package map — ubuntu-family cargo entries (xh/dog)
+  ansible.builtin.command:
+    cmd: cargo install {{ item.ubuntu_cargo }}
+    creates: "{{ ansible_user_dir }}/.cargo/bin/{{ item.name }}"
+  loop: "{{ fleet_packages }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    - item.ubuntu_cargo is defined
+  tags: base
+
+# ---------- language/runtime toolchains ----------
+
+- name: rustup installer fetched
+  ansible.builtin.get_url:
+    url: https://sh.rustup.rs
+    dest: /tmp/rustup-init.sh
+    mode: "0755"
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: rust toolchain (rustup -y; idempotent via creates)
+  ansible.builtin.command:
+    cmd: /tmp/rustup-init.sh -y
+    creates: "{{ ansible_user_dir }}/.cargo/bin/cargo"
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: pyenv build deps (ubuntu family; installer parity with the old path)
+  ansible.builtin.apt:
+    name:
+      - make
+      - libssl-dev
+      - zlib1g-dev
+      - libbz2-dev
+      - libreadline-dev
+      - libsqlite3-dev
+      - wget
+      - llvm
+      - libncursesw5-dev
+      - xz-utils
+      - tk-dev
+      - libxml2-dev
+      - libxmlsec1-dev
+      - libffi-dev
+      - liblzma-dev
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: pyenv (git install; mac uses the homebrew formulae instead)
+  ansible.builtin.git:
+    repo: "{{ fleet_pyenv_repo }}"
+    dest: "{{ ansible_user_dir }}/.pyenv"
+    depth: 1
+    version: master
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: pyenv + virtualenv (mac)
+  community.general.homebrew:
+    name: [pyenv, pyenv-virtualenv]
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: nvm dir (ubuntu family; installer aborts when NVM_DIR is set but absent)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.nvm"
+    state: directory
+    mode: "0755"
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: nvm (git install, pinned)
+  ansible.builtin.git:
+    repo: https://github.com/nvm-sh/nvm.git
+    dest: "{{ ansible_user_dir }}/.nvm"
+    version: "{{ fleet_nvm_version }}"
+    depth: 1
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: nvm (mac homebrew)
+  community.general.homebrew:
+    name: nvm
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: nvm keg prefix (mac)
+  ansible.builtin.command:
+    cmd: brew --prefix nvm
+  register: brew_prefix_nvm
+  changed_when: false
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: nvm dir (mac)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.nvm"
+    state: directory
+    mode: "0755"
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: nvm.sh keg symlink (mac; .zshrc looks for ~/.nvm/nvm.sh)
+  ansible.builtin.file:
+    src: "{{ brew_prefix_nvm.stdout }}/nvm.sh"
+    dest: "{{ ansible_user_dir }}/.nvm/nvm.sh"
+    state: link
+    force: true
+  when:
+    - fleet_family == 'mac'
+    - brew_prefix_nvm.rc == 0
+  tags: base
+
+- name: node present?
+  ansible.builtin.command:
+    cmd: command -v node
+  register: node_check
+  changed_when: false
+  failed_when: false
+  tags: base
+
+- name: node LTS via nvm (ubuntu family; nvm internals are non-fatal)
+  ansible.builtin.command:
+    cmd: bash -lc 'export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"; nvm install --lts; nvm alias default "lts/*"'
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    - node_check.rc != 0
+  changed_when: true
+  tags: base
+
+- name: nerd fonts — UbuntuMono (linux; unarchive instead of curl|unzip)
+  ansible.builtin.get_url:
+    url: https://github.com/ryanoasis/nerd-fonts/releases/latest/download/UbuntuMono.zip
+    dest: /tmp/UbuntuMono.zip
+    mode: "0644"
+  register: nerd_fonts_zip
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: nerd fonts dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/share/fonts"
+    state: directory
+    mode: "0755"
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: nerd fonts — extract (skip when a font file already landed)
+  ansible.builtin.unarchive:
+    src: /tmp/UbuntuMono.zip
+    dest: "{{ ansible_user_dir }}/.local/share/fonts"
+    remote_src: true
+    creates: "{{ ansible_user_dir }}/.local/share/fonts/UbuntuMonoNerdFont-Regular.ttf"
+  when:
+    - fleet_family != 'mac'
+    - not ansible_check_mode
+  tags: base
+
+- name: nerd fonts — symbols only (mac; ~/Library/Fonts)
+  ansible.builtin.get_url:
+    url: https://github.com/ryanoasis/nerd-fonts/releases/latest/download/NerdFontsSymbolsOnly.zip
+    dest: /tmp/NerdFontsSymbolsOnly.zip
+    mode: "0644"
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: nerd fonts — symbols extract (mac)
+  ansible.builtin.unarchive:
+    src: /tmp/NerdFontsSymbolsOnly.zip
+    dest: "{{ ansible_user_dir }}/Library/Fonts"
+    remote_src: true
+    creates: "{{ ansible_user_dir }}/Library/Fonts/SymbolsNerdFont-Regular.ttf"
+  when:
+    - fleet_family == 'mac'
+    - not ansible_check_mode
+  tags: base
+
+- name: bun installer fetched
+  ansible.builtin.get_url:
+    url: https://bun.sh/install
+    dest: /tmp/bun-install.sh
+    mode: "0755"
+  tags: base
+
+- name: bun installed (idempotent via creates)
+  ansible.builtin.command:
+    cmd: bash /tmp/bun-install.sh
+    creates: "{{ ansible_user_dir }}/.bun/bin/bun"
+  tags: base
+
+# Review finding 2: a predictable /tmp path turns the creates-guard into
+# root-exec bait (pre-create /tmp/aws/install -> unarchive skips -> root runs
+# it). Stage in a private mktemp dir instead.
+- name: awscli — ubuntu family (official zip + installer, private temp dir)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      tmp="$(mktemp -d)"
+      curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$tmp/awscliv2.zip"
+      unzip -q "$tmp/awscliv2.zip" -d "$tmp"
+      "$tmp/aws/install"
+      rm -rf "$tmp"
+    creates: /usr/local/bin/aws
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: awscli (mac)
+  community.general.homebrew:
+    name: awscli
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: sdkman installer fetched
+  ansible.builtin.get_url:
+    url: https://get.sdkman.io
+    dest: /tmp/sdkman-install.sh
+    mode: "0755"
+  tags: base
+
+- name: sdkman installed (idempotent via creates)
+  ansible.builtin.command:
+    cmd: bash /tmp/sdkman-install.sh
+    creates: "{{ ansible_user_dir }}/.sdkman/bin/sdkman-init.sh"
+  tags: base
+
+- name: android platform tools (ubuntu family)
+  ansible.builtin.apt:
+    name: [android-tools-adb, android-tools-fastboot]
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: android platform tools cask present? (mac)
+  ansible.builtin.command:
+    cmd: brew list --cask android-platform-tools
+  register: android_cask_check
+  changed_when: false
+  failed_when: false
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: android platform tools cask installed (mac)
+  ansible.builtin.command:
+    cmd: brew install --cask android-platform-tools
+  when:
+    - fleet_family == 'mac'
+    - android_cask_check.rc != 0
+  changed_when: true
+  tags: base
+
+# ---------- CLI tools needing upstream repos (apt-native keyring pattern) ----
+
+- name: gh keyring (ubuntu family)
+  ansible.builtin.get_url:
+    url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+    dest: /etc/apt/keyrings/githubcli-archive-keyring.gpg
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: gh apt source (ubuntu family)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/github-cli.list
+    content: "deb [arch={{ fleet_dpkg_arch_cmd.stdout }} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n"
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: gh installed (ubuntu family)
+  ansible.builtin.apt:
+    name: gh
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: gh (mac)
+  community.general.homebrew:
+    name: gh
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: kubectl keyring dearmored (ubuntu family)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      install -d /etc/apt/keyrings
+      curl -fsSL "https://pkgs.k8s.io/core:/stable:/{{ fleet_kubectl_version }}/deb/Release.key" \
+        | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+      chmod 0644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: kubectl apt source (ubuntu family)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ fleet_kubectl_version }}/deb/ /\n"
+    mode: "0644"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: kubectl installed (ubuntu family)
+  ansible.builtin.apt:
+    name: kubectl
+    state: present
+    update_cache: true
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: kubectl (mac)
+  community.general.homebrew:
+    name: kubectl
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: just installed (apt first; cargo fallback documented)
+  ansible.builtin.apt:
+    name: just
+    state: present
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  tags: base
+
+- name: just (mac)
+  community.general.homebrew:
+    name: just
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+- name: coreutils (mac)
+  community.general.homebrew:
+    name: coreutils
+    state: present
+  when: fleet_family == 'mac'
+  tags: base
+
+# Review finding 6: installer temps cleaned (predictability + litter).
+- name: installer temp files cleaned
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/rustup-init.sh
+    - /tmp/bun-install.sh
+    - /tmp/sdkman-install.sh
+    - /tmp/UbuntuMono.zip
+    - /tmp/NerdFontsSymbolsOnly.zip
+  tags: base

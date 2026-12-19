@@ -1,0 +1,4 @@
+---
+# group_vars/mac.yml — HOSTS_MAC roster group (non-work Macs, e.g. Pine).
+# Desktop profile on the base lanes; brew is the package manager (family_mac).
+fleet_profile: desktop

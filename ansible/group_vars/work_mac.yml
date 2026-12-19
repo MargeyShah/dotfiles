@@ -1,0 +1,6 @@
+---
+# group_vars/work_mac.yml — HOSTS_WORK_MAC roster group. Disney = the work-Mac
+# profile (fresh_install install_disney): poetry/devx/kitty on top of the
+# base lanes. Work-specific identity wiring is per-host (host_vars/<host>/
+# vars.yml) — machine-local only, never committed elsewhere (AGENTS.md Git).
+fleet_profile: disney

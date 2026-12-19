@@ -15,20 +15,36 @@ group_vars/host_vars split, examples committed / instance state gitignored.
 ```
 ansible/
   ansible.cfg              pipelining on, retry files off, inventory pointer
-  requirements.yml         pinned: ansible.posix, community.general (>= 5.4.0)
-  setup.yml                orchestrator: `wake` + `common` + `restore` passes
+  requirements.yml         pinned: ansible.posix, community.general,
+                           community.crypto (openssh_keypair)
+  setup.yml                orchestrator: `wake` + `common` + PROVISIONING
+                           LANES + `restore` passes
+  tasks/
+    fstab-sync.yml         shared fstab convergence (server + bazzite lanes)
   inventory/
     fleet.py               dynamic inventory DERIVED from the single sources
   group_vars/
-    all.yml                fleet-wide non-secret facts (placeholder)
+    all.yml                GLOBAL CONFIG SURFACE: lane/profile model, package
+                           map, constants, feature flags (see "Provisioning
+                           lanes")
+    server.yml             group defaults: fleet_profile server
+    work_mac.yml           group defaults: fleet_profile disney
+    llm.yml                fleet_provision false — LLM hosts NEVER allocated
+    wsl.yml / mac.yml / linux.yml   group defaults per roster group
+  host_vars/
+    Pistachio/vars.yml     per-host config surface (matrix_config pattern —
+                           worked example; one vars.yml per host)
+    Macadamia/vars.yml     known-bad opt-out (python 3.8 < ansible floor)
   roles/
-    common/
-      defaults/main.yml    fleet_marker_dir / fleet_marker_file
-      tasks/main.yml       Python >= 3.9 assert + managed marker file
-      templates/ansible-facts.j2
-    restore/
-      defaults/main.yml    NAS backup source/dest + safety defaults
-      tasks/main.yml       rsync pull — dry-run default, --delete opt-in
+    common/                Python >= 3.9 assert + managed marker file
+    base/ shell/ editor/   deps lane: packages, toolchains, zsh ecosystem, nvim
+    dotfiles/              managed-link table (defaults/main.yml) + snippets
+    ssh/                   mesh identity, authorized_keys, signing, allowed_signers
+    hygiene/               forbidden-terms sync + pre-push hook activation
+    opencode/              CLI + systemd-user/launchd service
+    server/ desktop/ disney/   profile lanes (fleet_profile)
+    family_ubuntu/ family_bazzite/ family_wsl/ family_mac/   family lanes
+    restore/               NAS backup pull — dry-run default, --delete opt-in
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
   hooks/
@@ -134,7 +150,110 @@ git push (main)  ->  pre-push hook (CLIENT-SIDE, on the pushing machine)
   (pre-receive on a bare repo); the trigger moved client-side by owner
   decision.
 
-## Wake flow
+## Provisioning lanes (fresh_install conversion)
+
+The fresh_install lanes (profiles `server|desktop|disney|dotfiles|sshkeys`;
+families `mac|ubuntu|wsl|bazzite`; in-container/distrobox cases) are being
+converted to ansible, FULLY NATIVE (owner directive 2026-19: no shell-lib
+bridges; community/official collections and standard provisioning patterns
+where they exist). The old path (`setup/fresh_install.sh` + `setup/lib.sh`)
+STAYS WORKING in parallel until the owner retires it — nothing switches over
+automatically.
+
+### Steady state — one command
+
+```
+setup/converge                     # no tags: common + EVERY applicable lane
+setup/converge --tags wake         # wake first, then the default converge
+setup/converge --tags dotfiles     # one lane
+setup/converge --tags provisioning # every lane (umbrella tag)
+```
+
+A default run converges every lane on every host with `fleet_provision true`.
+Opted-out hosts (LLM group default false; `host_vars/<host>/vars.yml`
+overlay) are skipped entirely — no connection attempt for their tasks.
+
+### Config surface (matrix_config pattern)
+
+Precedence (low -> high): `group_vars/all.yml` < `group_vars/<group>.yml` <
+`host_vars/<host>/vars.yml`. Per-host: one `vars.yml` per host under
+`host_vars/<host>/` — set `fleet_profile` (server|desktop|disney|dotfiles),
+override any flag, add host-only package entries. The owner's per-host
+"configure your stuff" layer is exactly that file.
+
+`group_vars/all.yml` carries: the lane/profile model, the package map
+(`fleet_packages` — apt/brew/cargo per family, resolve_pkg semantics), the
+constants moved out of the old shell lib (zinit/pyenv/nvm/nvim-handroll repos,
+kubectl version, fleet git email, bazzite container name), and feature flags
+(`fleet_gui_apps_in_container`, `fleet_gaming_extras`, `fleet_bazzite_extras`,
+`fleet_devx_taps` — the last defaults EMPTY: devx taps carry business
+identifiers, Art. 7 keeps them out of this PUBLIC repo; supply them via an
+UNCOMMITTED overlay).
+
+### Lanes
+
+| Lane | Converges | Old-path counterpart |
+|---|---|---|
+| base | apt/brew/cargo package map, rust, pyenv, nvm, nerd fonts, bun, aws, sdkman, android, gh, kubectl, just, coreutils | `install_deps` families |
+| shell | zinit, snippets dir, starship, zellij (not server), chsh | app_zinit/starship/zellij + tail chsh |
+| editor | neovim + handroll mirror link | app_nvim + nvim_handroll |
+| dotfiles | managed-link table, zsh snippets, cache clear, legacy removal | managed_dotfile_links + dotfile_config |
+| ssh | mesh key (openssh_keypair), authorized_keys mesh, signing config, allowed_signers | app_ssh (non-interactive parts) |
+| hygiene | forbidden-terms sync (fail-open) + core.hooksPath | sync_forbidden_terms + ensure_git_hooks |
+| opencode | CLI + systemd-user/launchd service | app_opencode + app_opencode_service (unit level) |
+| server | fstab, crontabs, sysctl, units/apparmor, docker (order: mounts BEFORE docker), virtualbox, openssh-server, speedtest, L5 toolchain | install_server |
+| desktop | rsync, neofetch, element, vscode (GUI apps skip in-container) | install_desktop |
+| disney | poetry, kitty, devx taps (overlay) | install_disney |
+| family_ubuntu | snap removal | remove_snap |
+| family_bazzite | host zsh, podman check, flameshot portal, fstab, distrobox container | bazzite_core |
+| family_wsl | SKELETON — see gaps | wsl_* functions |
+| family_mac | brew sanity | app_brew tail |
+
+Profile lanes gate on `fleet_profile` (group defaults: server->server,
+work_mac->disney, mac/linux->desktop, wsl/llm->dotfiles); family lanes gate
+on ansible FACTS (os_family/distribution/kernel microsoft//run/.containerenv),
+never on env.zsh (DRY).
+
+### Prerequisites
+
+- **Passwordless sudo on the target** — converge runs as the user over ssh;
+  every `become` task (apt/systemd/fstab/docker) needs NOPASSWD. A sudo
+  password prompt FAILS the lane (no tty in converge context). Verified NOT
+  the case on the control node as of 2026-19 — provision NOPASSWD (or run
+  those lanes from a box that has it) before a full-fleet converge.
+- The repo checked out at `~/.scripts` on the target (fleet convention;
+  `fleet_repo_dir`).
+- Python 3.9+ on the target (ansible-core 2.20 floor).
+- Collections installed on the control node:
+  `ansible-galaxy collection install -r ansible/requirements.yml`.
+
+### Gaps (honest — not migrated, by decision)
+
+- **WSL Windows-side provisioning** (inbound sshd + netsh portproxy with
+  UAC, outbound mesh/git/opencode to the Windows node): needs elevation on
+  the Windows host + a two-host play shape. The only WSL roster host today
+  is an LLM host (never allocated) — no eligible target exists; the lane
+  returns as an `ansible.windows`-based native lane when a non-LLM WSL box
+  joins. `roles/family_wsl` is a documented skeleton.
+- **Bazzite extras tier** (AppImage integration + Decky plugin store):
+  owner-image-specific, interactive-adjacent; `fleet_bazzite_extras` default
+  false. The ujust system extras (wol/boot-windows/virtualization/input
+  group) ARE migrated (opt-in via the same flag).
+- **ssh identity audit** (`ssh_audit_identities`) + extra-account wiring:
+  report-only/machine-local today; native port pending.
+- **opencode service.json / serve-env / worker daemon**: touch secret
+  material (basic-auth from the docker secret) — Phase 2 secrets scope (bw
+  lookup). Unit-level convergence lands now.
+- **gh key registration**: tagged `sshkeys` (opt-in lane — mutates GitHub
+  state; the old path ran it every pass).
+- **oasdiff**: opt-in in the old path too — not a default step anywhere.
+- **mac lane PATH refresh**: the brew bootstrap installs brew, but homebrew-
+  module/brew-command tasks assume brew is already on PATH — a FIRST run on a
+  freshly-bootstrapped mac needs a new shell (or the module `path` param)
+  before the mac lanes converge. Fleet macs already carry brew via the old
+  path, so steady state is unaffected; flagged for the first fresh-mac run.
+
+
 
 Wake logic lives in the **wake-api container on Pistachio** (192.168.0.2:8086;
 docs/wake.md v4) — the per-host `setup/wake` script is retired, and `wake
@@ -217,6 +336,11 @@ override `restore_src_dir` in `host_vars` rather than editing the role.
   incrementally (one family per change; container-tested per AGENTS.md before
   live runs); secrets via the bitwarden lookup; group_vars/host_vars split per
   MDAD as per-host needs appear.
+- **Provisioning lanes (2026-19)**: the fresh_install conversion landed as
+  native roles + the vars config surface (owner directive: fully ansible
+  native, no shell-lib bridges). Old path kept working in parallel; retirement
+  is an owner decision after a live-fleet soak. Gaps are itemized under
+  "Provisioning lanes" above.
 - **Windows strategy**: keep the `wsl.exe` bootstrap (fresh_install targets
   mac|ubuntu|wsl|bazzite; the Windows host is provisioned FROM the distro —
   docs/wsl-ssh.md). WinRM / `microsoft.wsl` as ansible transport is a later
@@ -226,7 +350,12 @@ override `restore_src_dir` in `host_vars` rather than editing the role.
 
 - **Python 3.9+ on targets** (ansible-core 2.20). Macadamia runs 3.8 —
   `roles/common` asserts with a clear failure message instead of an obscure
-  interpreter error, until its python3 is upgraded.
+  interpreter error, until its python3 is upgraded. Interim: a
+  `host_vars/Macadamia/vars.yml` opt-out (`fleet_provision: false`) keeps a
+  fleet converge green — remove it when the host's python3 is upgraded.
+- **Passwordless sudo required on targets** for the provisioning lanes'
+  `become` tasks (converge has no tty — a sudo prompt fails the lane). See
+  "Provisioning lanes — Prerequisites".
 - **Roster drift warnings**: inventory stderr notes role-list members (and
   registry entries) without a roster block — informational; convergence
   continues with what is rostered. Consequence: such members stay in their

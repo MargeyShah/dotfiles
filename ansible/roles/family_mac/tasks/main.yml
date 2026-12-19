@@ -1,0 +1,19 @@
+---
+# roles/family_mac — brew sanity (bootstrap + package management live in
+# roles/base; this role keeps the shellenv contract honest).
+
+- name: brew reachable (shellenv contract)
+  ansible.builtin.command:
+    cmd: brew --prefix
+  register: brew_prefix
+  changed_when: false
+  failed_when: false
+  tags: family_mac
+
+- name: brew warning (repair path)
+  ansible.builtin.debug:
+    msg: >-
+      family_mac: brew not reachable — Homebrew bootstrap (roles/base) may
+      need a re-run, or shellenv repair via ujust/brew.
+  when: brew_prefix.rc != 0
+  tags: family_mac

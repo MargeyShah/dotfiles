@@ -1,0 +1,55 @@
+---
+# Shared fstab convergence (roles/server + roles/family_bazzite include this).
+# Family file (setup/etc/fstab.<family>) REPLACES the base file when present
+# (Bazzite's ostree root is read-only — its mounts live under /var/mnt).
+# Mirrors the old sync_fstab semantics: drop deprecated lines, append missing
+# lines, create mount points, reload the generator, arm mounts (best effort).
+
+- name: family fstab file present?
+  ansible.builtin.stat:
+    path: "{{ fleet_repo_dir }}/setup/etc/fstab.{{ fleet_family }}"
+  register: fstab_family_file
+
+- name: fstab source (family file wins)
+  ansible.builtin.set_fact:
+    fstab_src: >-
+      {{ fstab_family_file.stat.path
+         if fstab_family_file.stat.exists
+         else fleet_repo_dir ~ '/setup/etc/fstab' }}
+
+- name: read fstab source
+  ansible.builtin.slurp:
+    src: "{{ fstab_src }}"
+  register: fstab_content
+
+- name: drop deprecated mount lines (renamed mount points)
+  ansible.builtin.command:
+    cmd: sed -i '/\/disks\/pistachio\//d' /etc/fstab
+  become: true
+  changed_when: false
+
+- name: append missing fstab lines + create mount points
+  ansible.builtin.command:
+    cmd: >-
+      bash -c 'while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        grep -qxF "$line" /etc/fstab || printf "%s\n" "$line" >> /etc/fstab
+        mnt="$(printf "%s" "$line" | awk "{print \$3}")"
+        case "$mnt" in /*) mkdir -p "$mnt" ;; esac
+      done'
+    stdin: "{{ fstab_content.content | b64decode }}"
+  become: true
+  changed_when: true
+
+- name: reload systemd generator
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  changed_when: false
+
+- name: arm fstab mounts (best effort — unit semantics decide timing)
+  ansible.builtin.command:
+    cmd: mount -a
+  become: true
+  failed_when: false
+  changed_when: false

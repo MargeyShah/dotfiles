@@ -1,0 +1,34 @@
+---
+# roles/editor — nvim package + the handroll mirror as native git/file tasks
+# (the repo URL lives in group_vars/all.yml: fleet_nvim_handroll_repo).
+
+- name: nvim package (apt/brew)
+  ansible.builtin.package:
+    name: neovim
+    state: present
+  become: "{{ fleet_family != 'mac' }}"
+  tags: editor
+
+- name: nvim-handroll mirror (shallow clone; git module is idempotent)
+  ansible.builtin.git:
+    repo: "{{ fleet_nvim_handroll_repo }}"
+    dest: "{{ ansible_user_dir }}/.local/share/nvim-handroll"
+    depth: 1
+    version: main
+    force: true
+  tags: editor
+
+- name: ~/.config dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.config"
+    state: directory
+    mode: "0755"
+  tags: editor
+
+- name: ~/.config/nvim -> handroll mirror link
+  ansible.builtin.file:
+    src: "{{ ansible_user_dir }}/.local/share/nvim-handroll/nvim-handroll"
+    dest: "{{ ansible_user_dir }}/.config/nvim"
+    state: link
+    force: true
+  tags: editor

@@ -103,12 +103,17 @@ Agent-asset propagation (verify per host after changes):
 ## The SSH roster — q() / fzf
 
 `dotfiles/ssh/config` is the **only** place fleet hosts are listed. `q()`
-(`dotfiles/zsh/config.zsh`) parses `Host` aliases at runtime from
-`~/.ssh/config` + `config.local`, resolves each entry's user with `ssh -G`,
-and filters the current machine (case-insensitive, including the hostname's
-first segment, so `element` is hidden on `Element-Windows`). The picker keeps
-the config's order (no sort), so the first `Host` block — Pistachio — lists
-first; do not re-sort.
+(`dotfiles/zsh/config.zsh`) parses `Host` blocks at runtime from
+`~/.ssh/config` + `config.local`: **fleet blocks only** (a block pins an IP
+`HostName` per the convention below — DNS-resolved service endpoints stay
+out), one canonical (first) spelling per machine, config order (no sort — do
+not re-sort); Pistachio is hoisted to first for every other box regardless of
+roster order (owner rule — it is the wake-api/ansible anchor). The current
+machine's **whole block** is hidden when ANY of its aliases matches
+(case-insensitive, both directions, plus the hostname's first segment, so
+`element` is hidden on `Element-Windows`) — its LAN-IP/service aliases go with
+it. An unreachable pick is **woken first** (`wake <alias>`, wake-api on
+Pistachio: probe-first + capped wait server-side) before ssh dials it.
 
 **Adding a host to q() on every box = add a Host block to `dotfiles/ssh/config`,
 commit, push.** Each box picks it up at its next shell start (lazy-pull prompt)

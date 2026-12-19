@@ -619,7 +619,15 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   python-v1 clear error (base is node-only). cashew deferred (asleep).
   Open: usage model (which project gets which worker) + full design
   write-up — owner.
-- Deploy key for clone auth (v1 is build/test only; pushes stay on the host).
+- Deploy key for clone auth — DESIGN DONE 2026-12-19 (section
+  "Deploy keys for container workers"; security-reviewed 2026-12-19,
+  all findings incorporated): per-(worker,repo) ed25519 keys (GitHub
+  deploy keys are single-repo), machine-verified read-only
+  registration, binary-safe versioned blob injection, pinned GitHub
+  host keys, honest in-container exfil boundary, zero-downtime
+  rotation. Implementation = v2 increment, triggered by the first
+  private-clone job. v1 stays build/test-only; pushes stay on the
+  host.
 - Idle-backstop timer — KIT DONE 2026-12-19 (machine-worker.mjs
   BACKSTOP_* env vars, verified; §Files). Per-host wiring: cashew =
   §Run example carries the env vars (applies at the next run — the
@@ -696,3 +704,179 @@ Verified specifics:
   (source unknown); launchd KeepAlive self-recovered and the link
   re-dialed within ~1 min — the zombie-link kickstart was NOT needed
   this time.
+
+## Deploy keys for container workers — DESIGN (v2 increment, NOT implemented)
+
+v1 container workers are BUILD/TEST only with NO clone auth; pushes and
+signing stay on the host. This section is the design for the increment
+that adds READ-ONLY clone auth for build/test repos. Implementation
+trigger: the first build/test job that must clone a private repo. Zero
+key material lives in this repo or doc (Art. 7).
+
+Security review 2026-12-19 (security-expert, live GitHub docs): 2 major
++ 3 minor + 2 nit — ALL incorporated below (per-(worker,repo) key
+model, explicit in-container exfil boundary, pinned host keys, binary-
+safe blob framing spec, machine-verified read-only registration,
+reordered zero-downtime rotation).
+
+### Key model — one keypair per (worker, repo)
+
+- GitHub constraint (live docs, 2026): a deploy key grants access to a
+  SINGLE repository — "You can't reuse a deploy key for multiple
+  repositories." The one-key-per-worker model therefore CANNOT cover a
+  worker that clones more than one private repo. PRE-IMPLEMENTATION
+  CHECK (do not trust the doc sentence alone): create a test key on
+  repo A, attempt registration on repo B, observe the rejection.
+- ONE fresh ed25519 keypair per (worker, repo) pair — unique per pair,
+  never shared across workers or repos (the fleet "one key per
+  identity" convention, extended to (worker, repo) identities). NOT the
+  mesh key, NOT the host GIT key.
+- Host path: `~/.config/opencode/deploy-keys/<worker>/<repo-slug>`
+  (dirs 700, files 600 — the seed convention's sibling; deliberately
+  NOT under `~/.ssh`: runtime-injected container credentials, not host
+  ssh identities). FILE FORMAT: OpenSSH private key text — `ssh-keygen
+  -t ed25519 -f <path> -N "" -C "oc-deploy <worker>/<repo-slug> <date>"`
+  (`ssh -i` requires the OpenSSH format; the raw-32B seed format does
+  NOT apply here).
+- NEVER registered as an account SSH key or a signing key; never used
+  for commit signing. `IdentitiesOnly yes` is mandatory wherever the
+  key is offered (fleet-crypto rule — without it the agent offers other
+  keys and auth lands on the wrong identity).
+
+### Registration — read-only is machine-verified, not a checkbox
+
+- Create via the REST API: `POST /repos/{owner}/{repo}/keys` with
+  `read_only: true` set EXPLICITLY (the UI checkbox is not a control;
+  a write deploy key "can perform the same actions as admin access").
+- VERIFY every registration: `GET /repos/{owner}/{repo}/keys/{id}` →
+  assert `read_only: true`. Any `read_only: false` is a provisioning
+  bug: alert + delete + recreate. The read-only guarantee is
+  machine-checkable, never assumed.
+
+### Runtime injection — versioned stdin blob (fully specified)
+
+The container is `--rm`, no volumes — keys cannot persist inside it.
+Options weighed:
+
+- **A (chosen): versioned stdin blob.** The unit wrapper pipes one
+  stdin stream; the entrypoint parses:
+  - MAGIC: the exact 18-byte ASCII `#oc-worker-blob-v2` at offset 0 —
+    checked BEFORE the v1 size/base64 logic (v1 accepts raw 32B *or*
+    base64, not just raw). Magic collision with a random 32B seed is
+    ~2^-144 — negligible; the offset-0 exact-match ordering is what
+    makes it safe.
+  - RECORDS (after magic): SELF-DELIMITING — no length prefixes, no
+    framing tool. Record 1 = the worker seed: exactly the next 32
+    bytes (fixed size = zero ambiguity even though the bytes are
+    arbitrary binary, incl `\n`/`#`). Records 2..N+1 = the deploy
+    keys: OpenSSH private-key TEXT, self-delimiting via their
+    `-----BEGIN/END OPENSSH PRIVATE KEY-----` markers, one per repo
+    the worker clones. The producer stays pure POSIX (no binary
+    escapes, no python/node guarantee on the host PATH) — length-
+    prefixed framing was rejected exactly because its producer needs
+    binary arithmetic the fleet hosts cannot reliably run.
+  - PARSE SIDE: entrypoint v2 (sh reads the magic + the fixed 32B
+    seed via head/dd — binary-safe; the remainder goes to a node
+    parser — node is in-image — for the BEGIN/END key scan).
+  - FAIL-CLOSED: truncated blob, seed short of 32 bytes, a malformed
+    or unclosed key block, or trailing garbage after the last END →
+    exit 1. Never stage a partial key.
+  - Backward compatible: no magic → the v1 path unchanged (existing
+    units keep working). UPGRADE ORDER: rebuild the image (v2
+    entrypoint) BEFORE upgrading the wrapper — a v2 blob into a v1
+    entrypoint fails closed at the 32B check, but under
+    `Restart=on-failure` that is a throttled restart loop.
+- Wrapper composition: the producer is a subshell —
+  `( printf '%s' '#oc-worker-blob-v2'; cat "$SEED" "$DEPLOYKEY_1"
+  ... "$DEPLOYKEY_N"; ) | runtime run -i` — printf emits the literal
+  magic, cat streams the raw records; NOTHING else touches the stream.
+  Traps named: a naive `cat $SEED | cat $DEPLOYKEY | run` DROPS THE
+  SEED (the second cat ignores stdin), and a BARE `cat $SEED $KEYS`
+  emits an unframed concatenation (no magic → the v2 entrypoint falls
+  through to the v1 path → base64 garbage → fail-closed exit →
+  restart loop) — the literal command above is the ONLY correct
+  composition for this format. Three render surfaces must stay in
+  sync when implemented: `provision.sh run_cmd_str`,
+  `oc-worker.service.template` (`__SEED__` placeholder),
+  `oc-worker.plist.template` (currently hardcodes the seed path —
+  unify it onto a `__SEED__` placeholder).
+- B (rejected): env var carrying the base64 key — env is readable via
+  `/proc/<pid>/environ`; the seed channel deliberately keeps PRIVATE
+  material out of env (HOME_KEY is a PUBLIC key — fine).
+- C (rejected): per-job injection via the job frame's env — same /proc
+  exposure plus a protocol change for no gain.
+
+Staged inside the container exactly like the seed: 600 temp files —
+`KEY_FILE` (v1 pattern) plus one `DEPLOY_KEY_FILE_<repo-slug>` per key
+(PATHS in env, material in the files; gone with `--rm`).
+
+### Job-side usage — pinned GitHub host keys (no TOFU)
+
+- Only JOBS use the keys (the worker process itself never does). A job
+  that clones runs git with:
+  `GIT_SSH_COMMAND="ssh -i <keyfile> -o IdentitiesOnly=yes
+  -o UserKnownHostsFile=/worker/known_hosts.github
+  -o StrictHostKeyChecking=yes"`.
+- `/worker/known_hosts.github` = GitHub's PUBLISHED SSH host keys
+  (public, stable), baked into the image at the v2 build — no
+  `accept-new` TOFU (an egress MITM could otherwise serve a malicious
+  repo whose build code then runs in the container).
+- ROTATION FAILURE MODE (by design): GitHub's host keys rotate/add
+  over time — a stale baked file makes clones FAIL LOUDLY (correct)
+  until the image is rebuilt with refreshed keys (fetch `ssh_keys`
+  from `api.github.com/meta`). NEVER "fix" clone failures by
+  re-enabling `accept-new` — that silently regresses this control.
+
+### Threat model — honest boundaries
+
+- Worker-host compromise hands the attacker the seed + every deploy key
+  of that worker. Blast radius: READ access to the registered
+  build/test repos only — no push, no signing, no account scope. The
+  seed already carries the same host-compromise exposure; this
+  increment adds read-only repo access to an existing boundary.
+- IN-CONTAINER CODE EXECUTION (the boundary v1 already had, stated
+  explicitly): every job — including third-party build/test code or a
+  poisoned dependency from the repo being built — runs as ROOT in the
+  same container as the staged secrets (no `USER` drop; the base is
+  `node:22-slim`), inherits `KEY_FILE`/`DEPLOY_KEY_FILE_*` via env
+  (jobs spawn with `{...process.env, ...msg.env}`), can read the
+  staged files (mode 600 protects nothing against a same-uid reader),
+  and can EXFILTRATE them over the container's network egress. A key
+  that leaves the container persists in the attacker's hands — the
+  container-FS "never persists past --rm" guarantee does NOT cover
+  exfil. Mitigations: keys are read-only + repo-scoped (limits what an
+  exfil enables); GitHub-side deploy-key deletion invalidates any
+  exfiltrated copy globally (the public key is killed), so revocation
+  remains effective after exfil. Optional hardening (noted, not
+  v2-required): run jobs as a non-root uid; scrub `KEY_FILE`/
+  `DEPLOY_KEY_FILE_*` from the job env (pass paths only to clone jobs
+  via `msg.env`).
+- Repo-scope discipline: keys go ONLY on build/test repos;
+  production/deploy repos never carry a worker deploy key.
+- Container-FS guarantees that DO hold: the key never enters the image
+  (Dockerfile copies only the worker kit); staging temps die with
+  `--rm`; nothing is committed (this section carries zero key
+  material — design text only).
+
+### Revocation + rotation (zero-downtime order)
+
+- Revocation: GitHub per repo (keys are per-repo): Settings → Deploy
+  keys → delete, or `gh api DELETE /repos/{owner}/{repo}/keys/{id}`
+  with a repo-admin token — deploy keys are repo-scoped; the fleet
+  rule "register AS the account, never via the main gh token" applies
+  when the repo belongs to another account. Host: remove
+  `deploy-keys/<worker>/<repo-slug>`. The container never persists the
+  key (modulo the exfil boundary above — GitHub-side deletion is what
+  covers exfil).
+- Rotation (re-inject BEFORE delete — the old order left a live
+  container unable to clone between "delete old" and "next run"):
+  1. generate the fresh keypair; 2. register it (read_only:true +
+  verify); 3. restart the worker (re-injects the new key); 4. verify a
+  clone with the new key; 5. THEN delete the old key on GitHub + host.
+
+### Explicit non-goals
+
+Push from workers; signing from workers; deploy-key sharing across
+workers OR repos (now also a GitHub constraint); `~/.ssh` placement;
+fine-grained PATs (token lifecycle + scope sprawl vs the fleet's
+SSH-key convention).

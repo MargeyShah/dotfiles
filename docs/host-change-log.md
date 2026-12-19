@@ -111,14 +111,22 @@ remove after).
   chmod 440 /etc/sudoers.d/wake-api-suspend
   visudo -c    # must report no errors
   ```
-- Until fixed: `sleepy cashew` fails (registry sleep cmd = `sudo -n
-  systemctl suspend`).
+- **RESOLVED 2026-12-19** (owner console fix; verified: 0 syntax errors,
+  suspend rule present). Sleepy end-to-end TESTED after the fix:
+  `POST /sleep/cashew` -> `{"status": "asleep", "elapsed_s": 13.3}`
+  (wake-api key -> ssh -> `sudo -n systemctl suspend` -> probe-inverted
+  confirm; the delay-mode guard yielded to the explicit suspend as
+  designed). Cashew repo converged same day (backup branch
+  `backup/pre-convergence-20261219` preserves the 9 stale commits).
 
-### Note — repo divergence (owner decision, NOT touched — D14)
-cashew `~/.scripts`: 9 ahead / 42 behind origin/main — the local commits
-are content-duplicates of squash-merged lane work (different SHAs).
-Convergence is the owner's call (`git rebase origin/main` drops
-duplicates when patch-ids match; inspect first).
+### Note — repo divergence (RESOLVED 2026-12-19, owner-approved)
+cashew `~/.scripts` was 9 ahead / 42 behind origin/main — the local
+commits were content-duplicates of squash-merged lane work (different
+SHAs). Converged owner-approved: the 9 commits are preserved on branch
+`backup/pre-convergence-20261219` (zero loss), main reset to
+origin/main (ee44130), kit files present, gitignored forbidden-terms
+survived. Pine was already up to date (0/0). The backup branch can be
+deleted once the duplicates are confirmed by inspection.
 
 ## element-windows
 

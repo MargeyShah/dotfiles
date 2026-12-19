@@ -96,8 +96,8 @@ Naming — ONE UNIQUE key per host, never shared (site + account in the name):
   PLACE — key material preserved, so mesh trust never changed). NEVER
   registered with GitHub.
 - GIT identity: `~/.ssh/id_ed25519_<site>_<account>` (e.g.
-  `id_ed25519_github_margeyshah`, `id_ed25519_github_thecarrotstick`) —
-  clone/push + commit signing. Comment: `-C "<account> <host> <date>"`.
+  `id_ed25519_github_margeyshah`) — clone/push + commit signing. Comment:
+  `-C "<account> <host> <date>"`.
 - On OpenSSH ≥ 10.6 the PQ-signature type is `id_mldsa44_ed25519_<site>_<account>`.
 
 Setup is ONE shared path (never hand-roll it): `fresh_install.sh --profile

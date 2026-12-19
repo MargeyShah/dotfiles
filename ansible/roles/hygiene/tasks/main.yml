@@ -13,6 +13,11 @@
         src: "{{ fleet_repo_dir }}/dotfiles/fleet/forbidden-terms"
       delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
       run_once: true
+      # rescue does NOT catch UNREACHABLE (the host drops out of the play —
+      # container-caught 2026-19: server unreachable killed the converge,
+      # rescued=0). ignore_unreachable keeps the host alive so the rescue
+      # below actually runs — the fail-open this block exists for.
+      ignore_unreachable: true
       register: forbidden_slurp
 
     - name: write the list to this host

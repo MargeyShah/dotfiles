@@ -1,0 +1,16 @@
+---
+# roles/deprovision defaults — FIXED-PATH artifacts with constant destinations
+# (non-markable: binary keyrings, constant-path service/agent names).
+# List-driven artifacts are found by marker scan instead — no duplication
+# there. If a role starts creating a new non-markable artifact at a constant
+# path, add it here (single list, this file).
+fleet_deprovision_fixed_paths_linux:
+  - /etc/apt/keyrings/docker.asc                    # server role (docker apt source)
+  - /etc/apt/keyrings/githubcli-archive-keyring.gpg # base role (gh apt source)
+  - /usr/share/keyrings/oracle-virtualbox-2016.gpg  # server role (virtualbox keyring)
+
+fleet_deprovision_services_user:
+  - opencode-serve
+
+fleet_deprovision_launchd_agents:
+  - com.margeyshah.opencode-serve

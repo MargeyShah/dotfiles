@@ -48,10 +48,24 @@
     - user_systemd.rc == 0
   tags: opencode
 
-- name: opencode-serve unit installed
-  ansible.builtin.copy:
+# Single-writer pattern (see the server role's sysctl note): slurp the repo
+# source, write marker+source as one deterministic content — a separate
+# lineinfile marker task after a copy FLAPS forever.
+- name: opencode-serve unit source (slurped from the repo)
+  ansible.builtin.slurp:
     src: "{{ fleet_repo_dir }}/setup/systemd/user/opencode-serve.service"
+  register: opencode_unit_src
+  when:
+    - fleet_is_known | bool
+    - fleet_family != 'mac'
+    - not fleet_in_container
+    - user_systemd.rc == 0
+  tags: opencode
+
+- name: opencode-serve unit installed (marker in content — single writer)
+  ansible.builtin.copy:
     dest: "{{ ansible_user_dir }}/.config/systemd/user/opencode-serve.service"
+    content: "{{ fleet_managed_marker }}\n{{ opencode_unit_src.content | b64decode }}"
     mode: "0644"
   notify: reload user systemd
   when:

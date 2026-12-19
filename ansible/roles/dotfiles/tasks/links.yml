@@ -6,6 +6,20 @@
     path: "{{ ansible_user_dir }}/{{ link.dst }}"
   register: link_dst
 
+# The per-run backup dir is only a set_fact — the copy module does NOT
+# create parent dest dirs (container-caught 2026-19: fresh host, first
+# non-link destination). Created lazily, only when there is something to
+# back up — no empty per-run dirs accumulate, and re-runs skip (the dest
+# is a symlink by then).
+- name: backup dir for {{ link.dst }}
+  ansible.builtin.file:
+    path: "{{ fleet_dotfile_backup }}"
+    state: directory
+    mode: "0755"
+  when:
+    - link_dst.stat.exists
+    - not link_dst.stat.islnk
+
 - name: back up existing non-link destination {{ link.dst }}
   ansible.builtin.copy:
     remote_src: true
@@ -29,7 +43,10 @@
   ansible.builtin.file:
     path: "{{ (ansible_user_dir ~ '/' ~ link.dst) | dirname }}"
     state: directory
-    mode: "0755"
+  # No explicit mode: new parents get the umask default (0755). Forcing one
+  # here would FLAP against lanes that own a stricter mode on the same dir
+  # (the ssh role enforces 0700 on ~/.ssh — two spurious changes per
+  # converge; container-caught 2026-19).
 
 - name: link {{ link.dst }}
   ansible.builtin.file:

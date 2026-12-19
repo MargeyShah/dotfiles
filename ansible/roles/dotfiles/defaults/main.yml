@@ -1,33 +1,6 @@
 ---
-# fleet_dotfile_links — the managed (src, dst) pair table, mirroring the old
-# path's managed_dotfile_links (single source: THIS table now — the shell lib
-# is retired, owner directive 2026-19).
-#   src: repo-relative path under fleet_repo_dir
-#   dst: target path relative to the user home
-#   force: true -> take over an existing real file/dir (backup happens first)
-#   gate: one of —
-#     always           every converged host
-#     linux_desktop    fleet_linux_desktop fact (linux group, not server)
-#     known            fleet_is_known fact (rostered fleet device)
-#     known_not_server fleet_is_known and not fleet_is_server
-# Gates are STATIC per include loop (main.yml) — ansible 2.20 rejects
-# string-valued per-item conditionals, so the table names the gate and each
-# loop carries the boolean expression.
-fleet_dotfile_links:
-  - { src: "dotfiles/.config/kitty",                     dst: ".config/kitty",                     gate: always }
-  - { src: "dotfiles/.config/zellij",                    dst: ".config/zellij",                    gate: linux_desktop }
-  - { src: "dotfiles/.config/starship.toml",             dst: ".config/starship.toml",             gate: always }
-  # Shared opencode config (no secrets), fleet hosts only, server excluded
-  # (the server is authoritative and keeps its own config) — force takeover.
-  - { src: "dotfiles/.config/opencode/opencode.json",    dst: ".config/opencode/opencode.json",
-      gate: known_not_server, force: true }
-  # Generalized agent pattern (owner decision 2026-12-11): top-level assets,
-  # ALL known hosts INCLUDING the server (separate additive file).
-  - { src: "dotfiles/.config/opencode/oh-my-opencode-slim.json", dst: ".config/opencode/oh-my-opencode-slim.json", gate: known }
-  - { src: "dotfiles/.config/opencode/commands",         dst: ".config/opencode/commands",         gate: known, force: true }
-  - { src: "dotfiles/.config/opencode/skills",           dst: ".config/opencode/skills",           gate: known, force: true }
-  - { src: "dotfiles/.config/opencode/oh-my-opencode-slim", dst: ".config/opencode/oh-my-opencode-slim", gate: known }
-  - { src: "dotfiles/.config/opencode/AGENTS.md",        dst: ".config/opencode/AGENTS.md",        gate: known }
-  - { src: "dotfiles/.config/opencode/plugins",          dst: ".config/opencode/plugins",          gate: known, force: true }
-  - { src: "dotfiles/.zshrc",                            dst: ".zshrc",                            gate: always }
-  - { src: "dotfiles/ssh/config",                        dst: ".ssh/config",                       gate: always }
+# fleet_dotfile_links MOVED to group_vars/all.yml (owner CRUD directive
+# 2026-19): the table is fleet-level config — the dotfiles role writes the
+# links, the deprovision role removes them, and role-scoped defaults are
+# invisible across roles. Entry + gate semantics are documented next to the
+# table in all.yml.

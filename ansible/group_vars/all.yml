@@ -58,7 +58,7 @@ fleet_packages:
   - { name: busybox,    apt: busybox-static }
   - { name: duf,        apt: duf,        brew: duf }
   - { name: xh,         brew: xh,         ubuntu_cargo: xh }
-  - { name: dog,        brew: doggo,      ubuntu_cargo: doggo }
+  - { name: dog,        brew: doggo,      ubuntu_cargo: doggo, cargo_bin: doggo }
   - { name: tree-sitter, cargo: tree-sitter-cli }
   - { name: procs,      cargo: procs }
   - { name: dust,       cargo: du-dust }
@@ -102,3 +102,82 @@ fleet_bazzite_container: bazzite-ubuntu
 # image-specific and interactive-adjacent; kept OUT of the default converged
 # set until migrated (docs/ansible-fleet.md "Provisioning lanes" — gaps).
 fleet_bazzite_extras: false
+
+# ---------- Managed link table (fleet-level config: the dotfiles role writes
+# the links, the deprovision role removes them — role-scoped defaults are
+# invisible across roles, so the table lives HERE; host_vars/<host>/vars.yml
+# can override per-host via normal precedence) --------------------------------
+# dotfiles role writes the links, the deprovision role removes them).
+#   src: repo-relative path under fleet_repo_dir
+#   dst: target path relative to the user home
+#   force: true -> take over an existing real file/dir (backup happens first)
+#   gate: one of —
+#     always           every converged host
+#     linux_desktop    fleet_linux_desktop fact (linux group, not server)
+#     known            fleet_is_known fact (rostered fleet device)
+#     known_not_server fleet_is_known and not fleet_is_server
+# Gates are STATIC per include loop (main.yml) — ansible 2.20 rejects
+# string-valued per-item conditionals, so the table names the gate and each
+# loop carries the boolean expression.
+fleet_dotfile_links:
+  - { src: "dotfiles/.config/kitty",                     dst: ".config/kitty",                     gate: always }
+  - { src: "dotfiles/.config/zellij",                    dst: ".config/zellij",                    gate: linux_desktop }
+  - { src: "dotfiles/.config/starship.toml",             dst: ".config/starship.toml",             gate: always }
+  # Shared opencode config (no secrets), fleet hosts only, server excluded
+  # (the server is authoritative and keeps its own config) — force takeover.
+  - { src: "dotfiles/.config/opencode/opencode.json",    dst: ".config/opencode/opencode.json",
+      gate: known_not_server, force: true }
+  # Generalized agent pattern (owner decision 2026-12-11): top-level assets,
+  # ALL known hosts INCLUDING the server (separate additive file).
+  - { src: "dotfiles/.config/opencode/oh-my-opencode-slim.json", dst: ".config/opencode/oh-my-opencode-slim.json", gate: known }
+  - { src: "dotfiles/.config/opencode/commands",         dst: ".config/opencode/commands",         gate: known, force: true }
+  - { src: "dotfiles/.config/opencode/skills",           dst: ".config/opencode/skills",           gate: known, force: true }
+  - { src: "dotfiles/.config/opencode/oh-my-opencode-slim", dst: ".config/opencode/oh-my-opencode-slim", gate: known }
+  - { src: "dotfiles/.config/opencode/AGENTS.md",        dst: ".config/opencode/AGENTS.md",        gate: known }
+  - { src: "dotfiles/.config/opencode/plugins",          dst: ".config/opencode/plugins",          gate: known, force: true }
+  - { src: "dotfiles/.zshrc",                            dst: ".zshrc",                            gate: always }
+  - { src: "dotfiles/ssh/config",                        dst: ".ssh/config",                       gate: always }
+
+# ---------- CRUD / removal semantics (owner directive 2026-19) --------------
+# Full CRUD: everything the fleet ADDS must be removable. Two levels:
+#
+# 1. FEATURE level — converge is additive for user config, but inverts the
+#    fleet-managed set on every run:
+#      - line files (crontab, fstab): repo lines live in a
+#        "# BEGIN/END fleet-managed (ansible)" block, regenerated from the
+#        repo lists each converge — a line removed from the repo file leaves
+#        the block; foreign lines are never touched.
+#      - managed links: links the fleet creates are recorded in
+#        ~/.local/state/fleet/managed-links; a link removed from the
+#        fleet_dotfile_links table is unlinked on the next converge (only
+#        while it is still a symlink). zsh snippet links are derived from
+#        the repo listing — stale ones go the same way.
+#      - unit/source files the ansible path writes carry the marker line
+#        below; their removal happens in the DEPROVISION pass (converge
+#        stays additive for file artifacts).
+#
+# 2. MACHINE level — `setup/converge --tags deprovision`. A machine that
+#    leaves the supported list leaves the generated inventory (the roster
+#    IS the inventory source), so the play builds ad-hoc entries from
+#    fleet_deprovision_hosts and dials them over mesh ssh — every fleet
+#    artifact is removed: blocks, marked files, links, services, hooks,
+#    hygiene copy. Destructive classes are gated off by default (owner's
+#    explicit call).
+#
+# Entry shape (dict; a bare name needs ssh-config/DNS to still resolve):
+#   fleet_deprovision_hosts:
+#     - name: oldbox
+#       ansible_host: 192.168.0.42   # optional; default = name
+#       ansible_user: margey         # optional; default = control user
+#       ansible_connection: local   # optional; default = ssh (test smokes)
+fleet_deprovision_hosts: []
+
+# Gated destructive classes (deprovision only; default false):
+fleet_deprovision_keys: false        # delete mesh key material + signing config
+fleet_deprovision_packages: false    # uninstall fleet-installed packages
+
+# Marker conventions (single source — provisioning roles write them,
+# deprovision scans for them).
+fleet_managed_marker: "# fleet-managed (ansible)"
+fleet_managed_block_begin: "# BEGIN fleet-managed (ansible)"
+fleet_managed_block_end: "# END fleet-managed (ansible)"

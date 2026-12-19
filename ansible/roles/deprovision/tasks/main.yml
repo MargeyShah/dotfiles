@@ -1,0 +1,308 @@
+---
+# roles/deprovision — MACHINE-LEVEL removal (CRUD, owner directive 2026-19).
+# Runs on the target: an ad-hoc host built by setup.yml's deprovision play
+# from fleet_deprovision_hosts (a machine that leaves the supported list
+# leaves the roster, and the roster IS the inventory source — so it cannot be
+# targeted by name; the play dials it over mesh ssh instead).
+#
+# Contract: remove every artifact the fleet added; user-created config is
+# NEVER touched. Destructive classes are gated in group_vars (keys,
+# packages — default false). Feature-level removal (a single line/unit/link
+# leaving a list) is converge-time for blocks/links/snippets and
+# deprovision-time for marked file artifacts — see docs/ansible-fleet.md.
+
+# ---------- services first (stop before files go) ---------------------------
+- name: user services stopped + disabled
+  ansible.builtin.systemd:
+    scope: user
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ fleet_deprovision_services_user }}"
+  failed_when: false
+  when: fleet_family != 'mac'
+
+- name: launchd agents booted out (mac)
+  ansible.builtin.command:
+    cmd: >-
+      launchctl bootout
+      gui/{{ ansible_user_uid | default('501') }}/{{ ansible_user_dir }}/Library/LaunchAgents/{{ item }}
+  loop: "{{ fleet_deprovision_launchd_agents }}"
+  failed_when: false
+  when: fleet_family == 'mac'
+
+# ---------- marked-file scan (the ansible path marks what it writes) --------
+- name: marked files under /etc (systemd units/drop-ins, apparmor, sysctl, apt)
+  ansible.builtin.find:
+    paths: "{{ item }}"
+    patterns: ["*"]
+    file_type: file
+    # find's `contains` is a REGEX — the marker's literal parens must be
+    # escaped, else `(ansible)` is a capture group and the scan silently
+    # matches nothing (container-caught 2026-19: removal loop came back
+    # empty, every marked file survived deprovision).
+    contains: "{{ fleet_managed_marker | regex_escape }}"
+    recurse: true
+  loop:
+    - /etc/systemd/system
+    - /etc/apparmor.d
+    - /etc/sysctl.d
+    - /etc/apt/sources.list.d
+  register: marked_etc
+  failed_when: false
+
+- name: marked user units
+  ansible.builtin.find:
+    paths: "{{ ansible_user_dir }}/.config/systemd/user"
+    patterns: ["*"]
+    file_type: file
+    contains: "{{ fleet_managed_marker | regex_escape }}"
+  register: marked_user
+  failed_when: false
+
+- name: marked system UNIT files (extension filter — drop-ins are not units)
+  ansible.builtin.set_fact:
+    fleet_marked_units: >-
+      {{ (marked_etc.results[0].files | default([], true) | map(attribute='path') | list)
+         | select('search', '\\.(service|timer|mount|path|socket|automount|target)$') | list }}
+
+- name: marked system units stopped + disabled (best effort)
+  ansible.builtin.systemd:
+    name: "{{ item | basename }}"
+    state: stopped
+    enabled: false
+  loop: "{{ fleet_marked_units }}"
+  become: true
+  failed_when: false
+
+- name: marked files removed (system scope — units, drop-ins, apparmor, sysctl, apt sources)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ marked_etc.results | default([], true) | selectattr('files', 'defined')
+       | map(attribute='files') | flatten | map(attribute='path') | list }}
+  become: true
+
+- name: daemon-reload after marked removal
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+  changed_when: false
+
+- name: marked user units stopped + disabled (best effort)
+  ansible.builtin.systemd:
+    scope: user
+    name: "{{ item.path | basename }}"
+    state: stopped
+    enabled: false
+  loop: "{{ marked_user.files | default([], true) }}"
+  failed_when: false
+
+- name: marked user unit files removed
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ marked_user.files | default([], true) }}"
+
+- name: user systemd reloaded after marked removal
+  ansible.builtin.systemd:
+    scope: user
+    daemon_reload: true
+  failed_when: false
+  changed_when: false
+
+- name: launchd agent plists removed (mac)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/Library/LaunchAgents/{{ item }}"
+    state: absent
+  loop: "{{ fleet_deprovision_launchd_agents }}"
+  when: fleet_family == 'mac'
+
+# ---------- fixed-path artifacts (non-markable) ------------------------------
+- name: fixed-path artifacts removed (keyrings)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ fleet_deprovision_fixed_paths_linux }}"
+  become: true
+  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+
+# ---------- line files: marker blocks ----------------------------------------
+- name: crontab blocks removed (root + fleet user)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      B='{{ fleet_managed_block_begin }}'
+      E='{{ fleet_managed_block_end }}'
+      user_flag="{{ '-u root ' if item == 'root' else '' }}"
+      cur="$(crontab $user_flag -l 2>/dev/null || true)"
+      new="$(printf '%s\n' "$cur" | awk -v b="$B" -v e="$E" '
+        $0 == b { inblk = 1; next }
+        $0 == e { inblk = 0; next }
+        !inblk { print }
+      ')"
+      if [ -n "$new" ]; then
+        printf '%s\n' "$new" | crontab $user_flag -
+      else
+        crontab $user_flag -r 2>/dev/null || true
+      fi
+      newer="$(crontab $user_flag -l 2>/dev/null || true)"
+      [ "$cur" = "$newer" ] && echo OK || echo CHANGED
+  loop: [root, margey]
+  become: "{{ item == 'root' }}"
+  # Self-register reference (same 2.20.1 empirical as the server role's
+  # crontab task: item.stdout is the loop item; the register var IS in
+  # changed_when scope).
+  register: cron_strip
+  changed_when: "'CHANGED' in cron_strip.stdout"
+
+# Stat gate (review minor 1): /etc/fstab is absent on mac targets and some
+# minimal images — an unguarded md5sum would abort the role mid-run, leaving
+# a half-deprovisioned host that fails identically on re-run.
+- name: /etc/fstab present?
+  ansible.builtin.stat:
+    path: /etc/fstab
+  register: deprovision_fstab_stat
+
+- name: fstab block removed (+ mount points unmounted, best effort)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      B='{{ fleet_managed_block_begin }}'
+      E='{{ fleet_managed_block_end }}'
+      tmp_o="$(mktemp)"; tmp_mnt="$(mktemp)"
+      trap 'rm -f "$tmp_o" "$tmp_mnt"' EXIT
+      before="$(md5sum /etc/fstab | cut -d' ' -f1)"
+      awk -v b="$B" -v e="$E" -v mf="$tmp_mnt" '
+        $0 == b { inblk = 1; next }
+        $0 == e { inblk = 0; next }
+        inblk { print > mf; next }
+        { print }
+      ' /etc/fstab > "$tmp_o"
+      # Atomic rewrite (review nit): sibling temp + rename — a kill mid-write
+      # can never truncate the boot-critical file.
+      tmp_f="/etc/.fstab-fleet.$$"
+      trap 'rm -f "$tmp_o" "$tmp_mnt" "$tmp_f"' EXIT
+      cat "$tmp_o" > "$tmp_f"
+      chmod 0644 "$tmp_f"
+      mv -f "$tmp_f" /etc/fstab
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        mnt="$(printf '%s' "$line" | awk '{print $3}')"
+        case "$mnt" in
+          /*) umount "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true ;;
+        esac
+      done < "$tmp_mnt"
+      systemctl daemon-reload 2>/dev/null || true
+      after="$(md5sum /etc/fstab | cut -d' ' -f1)"
+      [ "$before" = "$after" ] && echo OK || echo CHANGED
+  become: true
+  register: fstab_removal
+  changed_when: "'CHANGED' in fstab_removal.stdout"
+  when: deprovision_fstab_stat.stat.exists
+
+# ---------- hygiene + hooks ---------------------------------------------------
+- name: forbidden-terms copy removed
+  ansible.builtin.file:
+    path: "{{ fleet_repo_dir }}/dotfiles/fleet/forbidden-terms"
+    state: absent
+
+- name: repo present for hook cleanup?
+  ansible.builtin.stat:
+    path: "{{ fleet_repo_dir }}/.git"
+  register: deprovision_repo_stat
+
+- name: core.hooksPath removed
+  community.general.git_config:
+    repo: "{{ fleet_repo_dir }}"
+    scope: local
+    name: core.hooksPath
+    state: absent
+  when: deprovision_repo_stat.stat.exists
+
+# ---------- links -------------------------------------------------------------
+# Deprovision removes ALL fleet links: every dst in the table (any gate — the
+# machine is leaving) plus anything recorded in the link-state file, only
+# while still a symlink. User files are never touched.
+- name: fleet links removed (table dsts ∪ recorded state)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      tmp_d="$(mktemp)"
+      trap 'rm -f "$tmp_d"' EXIT
+      cat > "$tmp_d"
+      state="$HOME/.local/state/fleet/managed-links"
+      [ -f "$state" ] && cat "$state" >> "$tmp_d"
+      # for-loop, NOT `| while` — a pipeline runs the body in a SUBSHELL
+      # and a removal counter would die with it.
+      removed=0
+      for dst in $(sort -u "$tmp_d"); do
+        [ -n "$dst" ] || continue
+        if [ -L "$HOME/$dst" ]; then rm -f "$HOME/$dst"; removed=$((removed + 1)); fi
+      done
+      echo "REMOVED=$removed"
+    stdin: "{{ fleet_dotfile_links | map(attribute='dst') | join('\n') }}\n"
+  register: link_strip
+  # shell module defaults to changed-when-ran; a removal pass over an
+  # already-clean host must report ok (container-caught 2026-19: the idem
+  # re-run showed changed=2 from this task and the snippet task below).
+  changed_when: "'REMOVED=0' not in link_strip.stdout"
+
+- name: link-state file removed (fleet state — the machine is leaving)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/state/fleet/managed-links"
+    state: absent
+
+- name: zsh snippet links into the repo removed
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      dir="$HOME/.local/share/zinit/snippets"
+      if [ ! -d "$dir" ]; then echo "REMOVED=0"; exit 0; fi
+      # for-loop, NOT `| while` (subshell counter — see the links task).
+      removed=0
+      for l in $(find "$dir" -maxdepth 1 -type l); do
+        t="$(readlink "$l")"
+        case "$t" in
+          "{{ fleet_repo_dir }}/dotfiles/zsh/"*) rm -f "$l"; removed=$((removed + 1)) ;;
+        esac
+      done
+      echo "REMOVED=$removed"
+  register: snippet_strip
+  changed_when: "'REMOVED=0' not in snippet_strip.stdout"
+
+# ---------- gated destructive classes (default false) -------------------------
+- name: mesh key material + allowed_signers removed (gated — fleet_deprovision_keys)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.ssh/{{ item }}"
+    state: absent
+  loop:
+    - id_ed25519_mesh
+    - id_ed25519_mesh.pub
+    - allowed_signers
+  when: fleet_deprovision_keys | bool
+
+- name: signing git config removed (gated — fleet_deprovision_keys)
+  community.general.git_config:
+    scope: global
+    name: "{{ item }}"
+    state: absent
+  loop:
+    - gpg.format
+    - user.signingkey
+    - commit.gpgsign
+    - gpg.ssh.allowedSignersFile
+  when: fleet_deprovision_keys | bool
+
+# Package removal: ONLY the fleet_packages map (the single source). Role-
+# internal packages (docker-ce, gh, virtualbox) are not in the map — extend
+# the map or remove by hand if a decommission needs them gone (docs).
+- name: fleet packages uninstalled (gated — fleet_deprovision_packages)
+  ansible.builtin.apt:
+    name: "{{ fleet_packages | selectattr('apt', 'defined') | map(attribute='apt') | list }}"
+    state: absent
+  become: true
+  when:
+    - fleet_deprovision_packages | bool
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']

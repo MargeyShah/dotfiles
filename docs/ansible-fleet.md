@@ -287,6 +287,92 @@ Nuances (see AGENTS.md + docs/wake.md):
   has no registry entry; its lifecycle follows the host VM, not magic
   packets).
 
+- **ansible-core 2.24 fact-injection migration**: the codebase reads
+  top-level facts (`ansible_user_dir`, `ansible_env`, `ansible_os_family`…)
+  throughout; 2.24 removes the auto-injection (`INJECT_FACTS_AS_VARS`
+  deprecation warnings are noisy but harmless on 2.20/2.22). One
+  mechanical pass (`ansible_facts.*` everywhere) when 2.24 approaches —
+  not per-lane.
+## CRUD — add/remove semantics (owner directive 2026-19)
+
+Full CRUD: everything the fleet ADDS must be removable when it leaves a
+supported list. Two levels, one mechanism per artifact class — the repo
+lists/tables ARE the desired state (no parallel state files; the single
+exception is the link-state file, where re-derivation is impossible).
+
+### Feature level (converge-time — additive for user config)
+
+A default converge NEVER removes user config, but it inverts the
+fleet-managed set every run:
+
+| Artifact class | Source of truth | Removal when it leaves the list |
+|---|---|---|
+| crontab lines | setup/cron/* | marker block regenerated each converge — gone from the block |
+| fstab lines | setup/etc/fstab[.family] | same block mechanism |
+| managed links | fleet_dotfile_links table | recorded in ~/.local/state/fleet/managed-links; stale entries unlinked (only while still a symlink) |
+| zsh snippet links | repo dotfiles/zsh listing | derived — links whose source file left are unlinked |
+| unit/source files | repo setup/{systemd,apparmor,etc} + role vars | marked `# fleet-managed (ansible)` at write time; removed at DEPROVISION (converge stays additive for file artifacts) |
+| packages | fleet_packages map | removal gated (fleet_deprovision_packages) |
+| ssh keys | role constants | removal gated (fleet_deprovision_keys) |
+
+Marker conventions (single source: group_vars/all.yml):
+
+- `# fleet-managed (ansible)` — first line of every file artifact the
+  ansible path writes (units, drop-ins, apparmor/sysctl fragments, apt
+  sources). Deprovision scans for them, so a source removed from the repo
+  still gets cleaned off the target.
+- `# BEGIN/END fleet-managed (ansible)` — line blocks in crontabs/fstab.
+  Converge regenerates the block from the repo lists; foreign lines and
+  pre-marker bare duplicates are never touched (migration drops exact
+  duplicates of repo-managed content only).
+
+### Machine level (`setup/converge --tags deprovision`)
+
+A machine that leaves the supported list (roster: ssh/config + env.zsh)
+leaves the generated inventory — the roster IS the inventory source. The
+deprovision pass therefore cannot target it by name: list it in
+`fleet_deprovision_hosts` (group_vars/all.yml) and the play builds ad-hoc
+inventory entries (add_host) and dials them over mesh ssh (IdentitiesOnly,
+strict host-key checking — a reinstalled box with a changed key fails
+loudly; investigate, don't bypass).
+
+Worked example — decommissioning a box:
+
+1. Owner removes it from the roster (ssh/config block + env.zsh lists +
+   authorized_keys mesh entry), commits, pushes.
+2. Add the entry to `fleet_deprovision_hosts`: `- name: <host>` (plus
+   `ansible_host:` when the ssh-config entry is already gone and DNS won't
+   resolve it; `ansible_user:`, `ansible_connection:` optional).
+3. `setup/converge --tags deprovision` — removes: crontab/fstab blocks
+   (+ umount), marked files, services (stop+disable first), links +
+   snippet links, hygiene copy, hooksPath. Gated classes need explicit
+   flags: keys (`fleet_deprovision_keys`), packages
+   (`fleet_deprovision_packages`).
+4. Remove the entry from `fleet_deprovision_hosts` afterwards — the entry
+   is dial metadata, not history.
+5. File the removal in `docs/host-change-log.md` per its convention (one
+   entry per host-state change, with the exact uninstall path) — the
+   change-log is agent-operated state; converge does not manage it.
+
+Double-gated like wake/restore: the add_host task carries the `deprovision`
+tag AND checks ansible_run_tags, so a default converge never dials a
+decommissioned host; an empty list leaves the second play unmatched (clean
+skip).
+
+### Known limits (honest)
+
+- Converge is additive for FILE artifacts (units/sources): a unit removed
+  from the repo is cleaned when the host is deprovisioned, not on the next
+  converge (converge-time marker scan is a cheap follow-up if wanted).
+- Package removal covers the fleet_packages map only — role-internal
+  packages (docker engine, gh, virtualbox) are not in the map; extend the
+  map or remove by hand on decommission.
+- The link-state file is per-host state (the past table is not
+  re-derivable) — the only state file by design.
+- Windows-side (WSL outbound) artifacts are not deprovisioned — the WSL
+  Windows provisioning is owner-driven (docs/wsl-ssh.md); deprovision covers
+  the distro side only.
+
 ## Backup & restore
 
 **Backup (existing, server cron):** `setup/cron/root` on the server runs

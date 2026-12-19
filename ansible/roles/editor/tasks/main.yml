@@ -18,6 +18,15 @@
     force: true
   tags: editor
 
+# Old-path parity (nvim_handroll's existing-mirror branch): fetch +
+# reset --hard + clean -fdq. The git module covers fetch/reset (force:
+# true) but not clean — untracked artifacts would accumulate.
+- name: nvim-handroll mirror clean (old-path clean -fdq parity)
+  ansible.builtin.command:
+    cmd: git -C {{ ansible_user_dir }}/.local/share/nvim-handroll clean -fdq
+  changed_when: false
+  tags: editor
+
 - name: ~/.config dir
   ansible.builtin.file:
     path: "{{ ansible_user_dir }}/.config"

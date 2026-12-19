@@ -15,6 +15,8 @@
 #   --home-url <url>      home link ws:// URL (default: parsed from the
 #                         host's ~/.config/opencode/machines.json)
 #   --home-key <key>      home ed25519 pub, base64url (same default source)
+#   --image <tag>         worker image (default oc-worker-base:latest;
+#                         per-project dep images: project-image.sh)
 #   --runtime <r>         container|podman|docker (default: auto-detect)
 #   --rebuild             force image rebuild (build-once is the default)
 #   --no-guard            Linux only: skip the systemd-inhibit sleep guard
@@ -26,6 +28,7 @@
 set -euo pipefail
 
 NAME="" IDLE_MINUTES=15 SEED="" HOME_URL="" HOME_KEY="" RUNTIME=""
+IMAGE="oc-worker-base:latest"
 REBUILD=0 CHECK=0 DRYRUN=0 NO_GUARD=0
 
 die() { echo "provision: $*" >&2; exit 1; }
@@ -38,6 +41,7 @@ while [ $# -gt 0 ]; do
     --seed) SEED="${2:?}"; shift 2 ;;
     --home-url) HOME_URL="${2:?}"; shift 2 ;;
     --home-key) HOME_KEY="${2:?}"; shift 2 ;;
+    --image) IMAGE="${2:?}"; shift 2 ;;
     --runtime) RUNTIME="${2:?}"; shift 2 ;;
     --rebuild) REBUILD=1; shift ;;
     --no-guard) NO_GUARD=1; shift ;;
@@ -56,7 +60,6 @@ BUILD_DIR=/tmp/oc-worker-build
 SEED="${SEED:-$HOME/.config/opencode/seeds/$NAME}"
 UNIT_NAME="oc-worker-$NAME"
 LABEL="com.margeyshah.opencode-machine-worker-$NAME"
-IMAGE="oc-worker-base:latest"
 
 run() { if [ "$DRYRUN" = 1 ]; then echo "+ $*"; else "$@"; fi; }
 
@@ -87,6 +90,16 @@ detect_runtime() {
 }
 runtime_bin() { echo "$RT_BIN"; }
 
+image_exists() {  # $1 = image ref (repo:tag)
+  case "$RUNTIME" in
+    # container image ls prints name / tag / ID columns — match both parts
+    container) "$(runtime_bin)" image ls 2>/dev/null |
+                 awk -v r="${1%%:*}" -v t="${1##*:}" '$1==r && $2==t {found=1} END {exit !found}' ;;
+    podman) "$(runtime_bin)" image exists "$1" 2>/dev/null ;;
+    docker) "$(runtime_bin)" image inspect "$1" >/dev/null 2>&1 ;;
+  esac
+}
+
 preclean_cmd() {  # kill/delete the stale container before a (re)start
   case "$RUNTIME" in
     container) echo "$(runtime_bin) kill oc-worker-$NAME 2>/dev/null; $(runtime_bin) delete oc-worker-$NAME 2>/dev/null; true" ;;
@@ -94,7 +107,7 @@ preclean_cmd() {  # kill/delete the stale container before a (re)start
   esac
 }
 
-image_exists() {
+image_exists_base() {
   case "$RUNTIME" in
     container) "$(runtime_bin)" image ls 2>/dev/null | grep -q oc-worker-base ;;
     podman) "$(runtime_bin)" image exists "$IMAGE" 2>/dev/null ;;
@@ -149,16 +162,23 @@ ensure_seed() {
 
 # --- image (build-once) ------------------------------------------------------
 ensure_image() {
-  if image_exists && [ "$REBUILD" = 0 ]; then
-    info "image present: $IMAGE (build-once; --rebuild to force)"
+  if [ "$IMAGE" != "oc-worker-base:latest" ]; then
+    # per-project dep image: built by project-image.sh, not here. Verify
+    # presence only (the base chain it derives from is ensured below).
+    if image_exists "$IMAGE"; then info "image present: $IMAGE"; else
+      die "image $IMAGE missing — build it first: project-image.sh --project <dir>"
+    fi
+  fi
+  if image_exists_base && [ "$REBUILD" = 0 ]; then
+    info "base image present: oc-worker-base:latest (build-once; --rebuild to force)"
     return 0
   fi
-  [ "$DRYRUN" = 1 ] && { info "+ stage kit + build $IMAGE ($RUNTIME)"; return 0; }
+  [ "$DRYRUN" = 1 ] && { info "+ stage kit + build oc-worker-base:latest ($RUNTIME)"; return 0; }
   mkdir -p "$BUILD_DIR/container-worker"
   cp "$KIT/machine-worker.mjs" "$BUILD_DIR/machine-worker.mjs"
   cp "$KIT/container-worker/Dockerfile" "$KIT/container-worker/entrypoint.sh" "$BUILD_DIR/container-worker/"
-  ( cd "$BUILD_DIR" && "$(runtime_bin)" build -t "$IMAGE" -f container-worker/Dockerfile . )
-  info "image built: $IMAGE"
+  ( cd "$BUILD_DIR" && "$(runtime_bin)" build -t oc-worker-base:latest -f container-worker/Dockerfile . )
+  info "image built: oc-worker-base:latest"
 }
 
 # --- home link config (machines.json is the single source on the host) -------
@@ -198,7 +218,7 @@ install_unit() {
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
     sed -e "s|__NAME__|$NAME|g" -e "s|__HOME__|$HOME|g" -e "s|__RUNTIME__|$(runtime_bin)|g" \
         -e "s|__HOME_URL__|$HOME_URL|g" -e "s|__HOME_KEY__|$HOME_KEY|g" \
-        -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" "$tpl" > "$dst"
+        -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__IMAGE__|$IMAGE|g" "$tpl" > "$dst"
     plutil -lint "$dst" >/dev/null || die "plist lint failed: $dst"
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$dst"
@@ -215,7 +235,8 @@ install_unit() {
     body="$(sed -e "s|__NAME__|$NAME|g" -e "s|__HOME__|$HOME|g" -e "s|__RUNTIME__|$(runtime_bin)|g" \
           -e "s|__HOME_URL__|$HOME_URL|g" -e "s|__HOME_KEY__|$HOME_KEY|g" \
           -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__SEED__|$SEED|g" \
-          -e "s|__INHIBIT__|$inhibit|g" -e "s|__PRECLEAN__|$(preclean_cmd)|g" "$tpl")"
+          -e "s|__INHIBIT__|$inhibit|g" -e "s|__PRECLEAN__|$(preclean_cmd)|g" \
+          -e "s|__IMAGE__|$IMAGE|g" "$tpl")"
     if [ "$DRYRUN" = 1 ]; then info "+ render unit -> $dst"; info "$body"; return 0; fi
     if ! systemctl --user show-environment >/dev/null 2>&1; then
       # No user systemd (container test, headless): install the file, print the

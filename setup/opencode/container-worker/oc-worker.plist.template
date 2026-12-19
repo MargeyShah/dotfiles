@@ -11,7 +11,7 @@
 <key>ProgramArguments</key><array>
 <string>/bin/sh</string>
 <string>-c</string>
-<string>__RUNTIME__ kill oc-worker-__NAME__ 2&gt;/dev/null; __RUNTIME__ delete oc-worker-__NAME__ 2&gt;/dev/null; cat __HOME__/.config/opencode/seeds/__NAME__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ oc-worker-base</string>
+<string>__RUNTIME__ kill oc-worker-__NAME__ 2&gt;/dev/null; __RUNTIME__ delete oc-worker-__NAME__ 2&gt;/dev/null; cat __HOME__/.config/opencode/seeds/__NAME__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ __IMAGE__</string>
 </array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

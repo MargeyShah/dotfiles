@@ -12,7 +12,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=/bin/sh -c '__PRECLEAN__'
-ExecStart=__INHIBIT__ /bin/sh -c 'cat __SEED__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ oc-worker-base'
+ExecStart=__INHIBIT__ /bin/sh -c 'cat __SEED__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ __IMAGE__'
 Restart=on-failure
 RestartSec=10
 

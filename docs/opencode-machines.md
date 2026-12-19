@@ -377,7 +377,7 @@ Design constraints (owner-approved, v1):
 - Ephemeral: `--rm`, NO volume mounts; the identity seed is injected via
   stdin at run time; nothing persists inside the container.
 - Image built ONCE on the target host (persists for reuse); per-project
-  images are a later increment.
+  dep images exist since 2026-12-19 (`project-image.sh`; §Files).
 - lib.sh wiring EXISTS since 2026-12-19 (opt-in `OC_CONTAINER_WORKER=<name>`
   → provision.sh; §Files). cashew stays manual until its podman live
   verification window (asleep at wiring time).
@@ -409,13 +409,23 @@ Design constraints (owner-approved, v1):
   ≥22, openssl fallback), build-once image (runtime auto-detect
   container/podman/docker, absolute-path resolution for ssh PATH gaps),
   per-OS unit install (templates `oc-worker.plist.template` /
-  `oc-worker.service.template`; systemd guard + backstop env), owner-setup
+  `oc-worker.service.template`; systemd guard + backstop env), `--image`
+  override (per-project dep images via project-image.sh), owner-setup
   summary (sudoers/linger/wake-api seed). `--check`/`--dry-run` included;
   pairing stays a separate step (short-TTL join). Verified 2026-12-19:
   ubuntu:26.04 container (seed gen + podman image build + degraded unit
   install + idempotency ×2 + dead-URL backstop e2e exit 0) and Pine
   real-host READY (unit renamed to the full-name convention and
   provisioned by provision.sh itself).
+- `setup/opencode/container-worker/project-image.sh` — per-project
+  dependency images on top of the worker base: `oc-worker-proj-<slug>:
+  <dep-hash>` (hash = sha256/12 over the lockfiles; image keyed to the
+  lockfile STATE). Build-once per hash (skip when the tag exists);
+  `--list` prints repo:tag; `--prune --project <dir>...` keeps the
+  listed projects' CURRENT tags and removes stale ones — the base image
+  is never touched (owner rule: ASK before base). v1 language: node
+  (the base is node-only; python gives a clear v1 error + extension
+  point). Verified on pine-ctr 2026-12-19 (build/skip/prune/error paths).
 - `setup/opencode/container-worker/pair.mjs` — headless join redemption
   (implements `Link.dial` from `core/src/machine/link.ts`: Noise XX, msg3
   flag=1 + join secret; prints `WELCOME <name>`). §2's `pair.mjs` was never
@@ -601,8 +611,14 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
 
 ### Next increments (not in v1)
 
-- Per-project base images (build-once semantics per project, not one
-  global image).
+- Per-project base images — MECHANISM DONE 2026-12-19
+  (`project-image.sh`: dep-hash tagging `oc-worker-proj-<slug>:<hash>`,
+  build-once skip per hash, prune that keeps a listed project's current
+  tag and NEVER touches the base — owner rule; `provision.sh --image`
+  integration). Verified on pine-ctr: build, skip, prune stale-vs-current,
+  python-v1 clear error (base is node-only). cashew deferred (asleep).
+  Open: usage model (which project gets which worker) + full design
+  write-up — owner.
 - Deploy key for clone auth (v1 is build/test only; pushes stay on the host).
 - Idle-backstop timer — KIT DONE 2026-12-19 (machine-worker.mjs
   BACKSTOP_* env vars, verified; §Files). Per-host wiring: cashew =

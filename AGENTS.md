@@ -318,10 +318,22 @@ all affected targets, then clean up:
   2026-12). The script refuses root, so create a non-root user with
   NOPASSWD sudo (`useradd -m ci; echo 'ci ALL=(ALL) NOPASSWD:ALL' >
   /etc/sudoers.d/ci` — install `sudo` first if missing, `mkdir -p
-  /etc/sudoers.d`). Mount the repo rw at the user's `~/.scripts`. Two gotchas:
-  the bind mount auto-creates the parent dir root-owned → `chown` `/home/ci`
-  before running; set `TERM` (debconf falls back to Noninteractive otherwise).
-  Run: `bash .scripts/setup/fresh_install.sh --profile <p> --yes`, tee to a log.
+  /etc/sudoers.d`). **Bind-mount safety (HEAL-20261219-m4k)**: mount the repo
+  at a NEUTRAL path (`-v $HOME/.scripts:/work/repo:rw`) and symlink it into
+  the home (`ln -s /work/repo /home/ci/.scripts`) — never mount host data
+  under a home dir you then `chown -R`: the chown descends THROUGH the mount
+  and re-owns the host tree to the container uid (2026-12-19: ci=1001
+  collided with host user amp; repo + .git went to amp:amp, git died on
+  dubious ownership until a staged sudo chown restored it). If a mount
+  already created the parent root-owned, `chown ci:ci /home/ci` — NO `-R`
+  across a mount. Set `TERM` (debconf falls back to Noninteractive
+  otherwise). Run: `bash .scripts/setup/fresh_install.sh --profile <p> --yes`,
+  tee to a log.
+- **Root access when the agent user lacks the docker group** (or must fix
+  host-side ownership): `(root) NOPASSWD: /tmp/opencode/root/*` — stage a
+  script there (the dir is user-writable), run `sudo -n
+  /tmp/opencode/root/<script>.sh [args…]`, remove it after use. Never widen
+  the sudoers rule itself.
 - **Bazzite target**: run the real image, not a simulation —
   `docker run -d --privileged --security-opt seccomp=unconfined
   --cap-add SYS_ADMIN -v $HOME/.scripts:/home/<user>/.scripts

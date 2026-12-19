@@ -573,3 +573,14 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
 - Root-level guard once sudoers exists (sudo inhibit/mask), replacing the
   user-unit workaround.
 - Upstream: home-side workdir-creation link drop (repro above).
+
+## pine-ctr — Apple container worker (owner-reported 2026-19)
+
+The fleet's "Apple container": a container worker on Pine (Apple
+Silicon), owner-reported available 2026-19 for extra capacity —
+notably RAM relief for heavy builds (the container runs on Pine's
+memory, not Pistachio's). Expected pattern = cashew-ctr v1 above
+(same container-worker image/seed/pairing flow); NOT yet verified —
+at report time it was absent from the machine list and Pine was
+offline. At first use: verify pairing + online state, then record
+the verified specifics here (image, seed name, guard unit).

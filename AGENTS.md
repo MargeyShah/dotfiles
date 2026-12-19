@@ -146,7 +146,16 @@ Entry conventions:
 
 - Allocatable build/work machines: cashew, Pine, Pistachio — plus their
   container workers (`cashew-ctr`, `pine-ctr`, `pistachio-ctr`) as they come
-  online.
+  online. `pine-ctr` = the Apple container (owner-reported 2026-19).
+- RAM relief: Pistachio's RAM guard kills lanes below ~2 GB raw free —
+  heavy loops (gradle, emulator, large builds) offload to container
+  workers on OTHER machines (`cashew-ctr`, `pine-ctr`); `pistachio-ctr`
+  shares this host's RAM (isolation only, no relief). "As they come
+  online" is literal: verify via the machine list before dispatch; wake
+  the host first (`wake <alias>`, docs/wake.md). Status: cashew-ctr
+  proven (docs/opencode-machines.md §cashew-ctr); pine-ctr
+  owner-reported, not yet visible in the machine list at report time —
+  record the verified specifics at first use.
 - NEVER allocate work to `element-windows` (LLM host — Basalt only, HOSTS_LLM
   demotion) or `element` (WSL distro — RAM-for-Basalt lever, idle-stops by
   design).

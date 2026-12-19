@@ -38,3 +38,11 @@ Capture writes to the working tree; committing/pushing learned assets is
 user-directed. Check the ledger + heals before big tasks. Windows boxes carry
 config copies only — no repo clone; surface lessons/heals to the user for
 capture through the distro.
+
+## Fleet machines & capacity
+
+- Allocatable build/work machines + container workers (the RAM-relief
+  valve for heavy loops): `~/.scripts/AGENTS.md` §Work allocation is the
+  single source; mechanics in `~/.scripts/docs/opencode-machines.md`.
+  Verify a worker is online (machine list) before dispatch; wake the
+  host first if asleep (`docs/wake.md`).

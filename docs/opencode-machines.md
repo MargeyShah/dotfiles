@@ -378,8 +378,9 @@ Design constraints (owner-approved, v1):
   stdin at run time; nothing persists inside the container.
 - Image built ONCE on the target host (persists for reuse); per-project
   images are a later increment.
-- No lib.sh wiring in v1 — manual steps below; automation is a later
-  increment.
+- lib.sh wiring EXISTS since 2026-12-19 (opt-in `OC_CONTAINER_WORKER=<name>`
+  → provision.sh; §Files). cashew stays manual until its podman live
+  verification window (asleep at wiring time).
 
 ### Files (repo)
 
@@ -403,6 +404,18 @@ Design constraints (owner-approved, v1):
   never reaped mid-run. Native workers set neither env var →
   behavior unchanged. Verified 2026-12-19 (pine-ctr dead-URL test:
   exit 0 at ~75s on a 1-min setting, container removed itself).
+- `setup/opencode/container-worker/provision.sh` — idempotent per-host
+  provisioning (lib.sh opt-in: `OC_CONTAINER_WORKER=<name>`): seed (node
+  ≥22, openssl fallback), build-once image (runtime auto-detect
+  container/podman/docker, absolute-path resolution for ssh PATH gaps),
+  per-OS unit install (templates `oc-worker.plist.template` /
+  `oc-worker.service.template`; systemd guard + backstop env), owner-setup
+  summary (sudoers/linger/wake-api seed). `--check`/`--dry-run` included;
+  pairing stays a separate step (short-TTL join). Verified 2026-12-19:
+  ubuntu:26.04 container (seed gen + podman image build + degraded unit
+  install + idempotency ×2 + dead-URL backstop e2e exit 0) and Pine
+  real-host READY (unit renamed to the full-name convention and
+  provisioned by provision.sh itself).
 - `setup/opencode/container-worker/pair.mjs` — headless join redemption
   (implements `Link.dial` from `core/src/machine/link.ts`: Noise XX, msg3
   flag=1 + join secret; prints `WELCOME <name>`). §2's `pair.mjs` was never
@@ -599,9 +612,10 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   {SuccessfulExit=false} — throwaway-plist-verified: exit 0 does not
   restart, non-zero does; BACKSTOP_IDLE_MINUTES=15; §pine-ctr);
   pistachio-ctr = at build time.
-- lib.sh automation (provision seed/image/unit per fleet box; the guard +
-  the sleepy sudoers line + the wake-api ssh identity ride the same
-  owner-setup pass).
+- ~~lib.sh automation~~ — DONE 2026-12-19 (provision.sh + opt-in
+  OC_CONTAINER_WORKER wiring; guard + owner-setup pass ride along).
+  Remaining: cashew podman live verification (asleep at wiring time) +
+  pistachio-ctr dogfood (blocked on docker access).
 - Root-level guard once sudoers exists (sudo inhibit/mask), replacing the
   user-unit workaround.
 - Upstream: home-side workdir-creation link drop (repro above).
@@ -633,8 +647,10 @@ Verified specifics:
   WELCOME pine-ctr. HOME_KEY RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTB
   Bbbz0JA — derived from the home key (PKCS8 wrapper → SPKI tail →
   base64url), cross-checked equal to the cashew-ctr value.
-- Unit: launchd `com.margeyshah.opencode-machine-worker-ctr`
-  (~/Library/LaunchAgents plist): sh -c wrapper = `container kill` +
+- Unit: launchd `com.margeyshah.opencode-machine-worker-pine-ctr`
+  (renamed from `...worker-ctr` 2026-12-19 — convention: the FULL worker
+  name, unique labels for multi-worker hosts), installed by provision.sh
+  (dogfood): sh -c wrapper = `container kill` +
   `container delete` pre-clean (name-collision safety for KeepAlive
   restarts), then `cat seed | container run -i --rm --name
   oc-worker-pine-ctr -e HOME_URL=… -e HOME_KEY=… oc-worker-base`;
@@ -648,7 +664,7 @@ Verified specifics:
   plists: exit 0 → one run, unit ends (idle self-stop, no churn);
   non-zero exit → throttled restart (crash recovery). On-demand
   restart after an idle stop:
-  `launchctl kickstart gui/$(id -u)/com.margeyshah.opencode-machine-worker-ctr`
+  `launchctl kickstart gui/$(id -u)/com.margeyshah.opencode-machine-worker-pine-ctr`
   (bootstrap the plist if the unit has ended). Image note: rebuilt
   2026-12-19 with the FINAL kit — job-aware reaping (digest
   d7372744e3af); rebuild after any kit change (build-once semantics).

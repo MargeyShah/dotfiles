@@ -2851,6 +2851,25 @@ configure_opencode_worker() {
     systemctl --user restart opencode-machine-worker.service
 }
 
+# Container machine worker (opt-in per host): set OC_CONTAINER_WORKER=<name>
+# in the target's install env + a container runtime (container/podman/docker)
+# must be present. Idempotent provisioning (seed/image/unit/backstop) via
+# setup/opencode/container-worker/provision.sh; PAIRING stays a separate
+# orchestrator step (short-TTL join string — provision prints the next-step
+# commands). Degrades to a clean no-op with no runtime/name (AGENTS.md rule).
+configure_opencode_container_worker() {
+    [ -n "${OC_CONTAINER_WORKER:-}" ] || return 0
+    is_known_host || return 0
+    local prov="$PROJECT_DIR/setup/opencode/container-worker/provision.sh"
+    if [ ! -f "$prov" ]; then
+        echo "WARN: OC_CONTAINER_WORKER=$OC_CONTAINER_WORKER but provision.sh is missing"
+        return 0
+    fi
+    if ! "$prov" --name "$OC_CONTAINER_WORKER"; then
+        echo "WARN: container-worker provisioning failed (non-fatal; rerun: provision.sh --name $OC_CONTAINER_WORKER)"
+    fi
+}
+
 sync_opencode_service() {
     # Fleet-only: never install a background mesh service on a non-fleet device.
     is_known_host || return 0
@@ -2862,6 +2881,8 @@ sync_opencode_service() {
     wsl_outbound_opencode
     # Worker daemon (makes a paired peer online) on linux/wsl/mac.
     configure_opencode_worker
+    # Container worker (opt-in via OC_CONTAINER_WORKER; no-op unset).
+    configure_opencode_container_worker
     if [[ "$FAMILY" == "mac" ]]; then
         local plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
         install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$plist"

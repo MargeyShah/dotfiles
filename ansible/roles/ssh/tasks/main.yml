@@ -63,10 +63,16 @@
 # ---------- fleet mesh -> authorized_keys (append-only; local entries kept) --
 
 - name: fleet mesh pubkeys (committed repo file — identical on every checkout)
+  # splitlines(), NOT split('\n'): in a >- block scalar the YAML layer does
+  # NOT process the escape and jinja does NOT process backslash escapes
+  # inside string literals — split('\n') would split on a literal
+  # backslash-n that never occurs, collapsing the whole file into one
+  # comment line (empty result; container-caught 2026-19). Same class as
+  # the heals-ledger merge jinja bug.
   ansible.builtin.set_fact:
     fleet_mesh_keys: >-
       {{ lookup('ansible.builtin.file', fleet_repo_root ~ '/dotfiles/ssh/authorized_keys')
-            .split('\n') | map('trim') | reject('match', '^#') | reject('equalto', '') | list }}
+            .splitlines() | map('trim') | reject('match', '^#') | reject('equalto', '') | list }}
   when: fleet_is_known | bool
   tags: ssh
 
@@ -79,11 +85,20 @@
   when: fleet_is_known | bool
   tags: ssh
 
+- name: authorized_keys present? (mesh append may have created nothing)
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/.ssh/authorized_keys"
+  register: auth_keys_stat
+  when: fleet_is_known | bool
+  tags: ssh
+
 - name: authorized_keys mode 0600
   ansible.builtin.file:
     path: "{{ ansible_user_dir }}/.ssh/authorized_keys"
     mode: "0600"
-  when: fleet_is_known | bool
+  when:
+    - fleet_is_known | bool
+    - auth_keys_stat.stat.exists
   tags: ssh
 
 # ---------- commit signing (fleet convention: ONE git key per box) ----------

@@ -9,12 +9,29 @@
     mode: "0755"
   tags: shell
 
-- name: zinit (git module — idempotent, skips when the clone exists)
-  ansible.builtin.git:
-    repo: "{{ fleet_zinit_repo }}"
-    dest: "{{ ansible_user_dir }}/.local/share/zinit/zinit.git"
-    depth: 1
-    version: master
+# Old-path parity (app_zinit): clone ONCE, gated on zinit.zsh, never
+# touched again. ansible.builtin.git cannot express clone-only:
+# switch_version runs unconditionally after the clone/update branches
+# (checkout --force + reset --hard every run), and is_remote_branch hits
+# the network (ls-remote) even when nothing is stale. The version: master
+# pin was ALSO stale — the repo's default branch is main (container-caught
+# 2026-19: the module cloned the default HEAD — depth silently dropped
+# because master matched no remote branch/tag — then died checking out
+# master). Command + creates = the old path's exact shape.
+- name: zinit (clone once — old-path parity)
+  ansible.builtin.command:
+    cmd: git clone {{ fleet_zinit_repo }} {{ ansible_user_dir }}/.local/share/zinit/zinit.git
+    creates: "{{ ansible_user_dir }}/.local/share/zinit/zinit.git/zinit.zsh"
+  tags: shell
+
+# Old-path parity: app_starship does mkdir -p ~/.local/bin before the
+# installer (which requires the bin dir to exist — container-caught
+# 2026-19). Also serves any later lane linking into ~/.local/bin.
+- name: ~/.local/bin (starship install target + lane link dir)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/bin"
+    state: directory
+    mode: "0755"
   tags: shell
 
 - name: starship installer fetched (non-mac)
@@ -25,9 +42,13 @@
   when: fleet_family != 'mac'
   tags: shell
 
+# sh, NOT bash: the upstream installer rejects non-POSIX shells outright
+# ("Running installation script with non-POSIX bash may cause errors" —
+# exit 1; container-caught 2026-19). Old-path parity: app_starship pipes
+# curl into `sh -s --`.
 - name: starship installed (pinned to ~/.local/bin; idempotent via creates)
   ansible.builtin.command:
-    cmd: bash /tmp/starship-install.sh -y --bin-dir {{ ansible_user_dir }}/.local/bin
+    cmd: sh /tmp/starship-install.sh -y --bin-dir {{ ansible_user_dir }}/.local/bin
     creates: "{{ ansible_user_dir }}/.local/bin/starship"
   when: fleet_family != 'mac'
   tags: shell
@@ -45,6 +66,11 @@
       ansible.builtin.command:
         cmd: cargo install zellij
         creates: "{{ ansible_user_dir }}/.cargo/bin/zellij"
+      # cargo lives in ~/.cargo/bin, which is NOT on ansible's default PATH
+      # (the old path sourced ~/.cargo/env in-shell — base role has the same
+      # ext; container audit 2026-19).
+      environment:
+        PATH: "{{ ansible_user_dir }}/.cargo/bin:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
       when: fleet_family != 'mac'
     - name: zellij via homebrew (mac)
       community.general.homebrew:
@@ -64,10 +90,14 @@
 - name: default shell -> zsh (non-fatal; mirrors the old tail behaviour)
   ansible.builtin.command:
     cmd: chsh -s "$(command -v zsh)"
+  register: chsh_result
   when:
     - shell_user.ansible_facts.getent_passwd[ansible_user_id][4] is defined
     - '"zsh" not in shell_user.ansible_facts.getent_passwd[ansible_user_id][4]'
-  changed_when: true
+  # changed ONLY on actual success: a PAM-restricted host (no password — the
+  # old path just WARNed) fails non-fatally; an unconditional changed_when
+  # reported the failure as a change every run (container-caught 2026-19).
+  changed_when: chsh_result.rc == 0
   failed_when: false
   tags: shell
 

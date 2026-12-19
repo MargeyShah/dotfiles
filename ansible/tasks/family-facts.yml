@@ -1,0 +1,36 @@
+---
+# Shared fleet family/context facts — included by BOTH setup.yml plays that
+# need them (provisioning pre_tasks; deprovision pre_tasks). Computed from
+# ansible facts, never env.zsh (DRY). Tags come from the include site (tags
+# on an include_tasks task apply to every included task).
+
+- name: Detect fleet family + context facts (from ansible facts, never env.zsh)
+  ansible.builtin.set_fact:
+    fleet_family: >-
+      {{ 'mac' if ansible_os_family == 'Darwin'
+         else 'bazzite' if ansible_distribution == 'Bazzite'
+         else 'wsl' if 'microsoft' in (ansible_kernel | lower)
+         else 'ubuntu' }}
+    fleet_in_container: "{{ 'CONTAINER_ID' in ansible_facts.env }}"
+    fleet_is_known: "{{ inventory_hostname in groups.get('rostered', []) }}"
+    fleet_is_server: "{{ inventory_hostname in groups.get('server', []) }}"
+    fleet_linux_desktop: >-
+      {{ inventory_hostname in groups.get('linux', [])
+         and inventory_hostname not in groups.get('server', []) }}
+
+# Review info (defense-in-depth): the marker/path vars below are interpolated
+# into shell/awk scripts on every converged host. A hostile override becomes
+# remote code execution (bounded by repo-as-root-of-trust, but cheap to
+# guard): fail before any shell task sees a value outside the safe charset.
+- name: marker vars are shell-safe (interpolation guard)
+  ansible.builtin.assert:
+    # Double-quoted YAML: the charset contains " #" — a plain scalar would
+    # treat it as a comment start and truncate the expression.
+    that:
+      - "fleet_managed_marker is match('^[A-Za-z0-9 #()./_-]+$')"
+      - "fleet_managed_block_begin is match('^[A-Za-z0-9 #()./_-]+$')"
+      - "fleet_managed_block_end is match('^[A-Za-z0-9 #()./_-]+$')"
+    fail_msg: >-
+      fleet_managed_* vars must stay within the safe charset — they are
+      interpolated into shell/awk scripts on every converged host.
+    quiet: true

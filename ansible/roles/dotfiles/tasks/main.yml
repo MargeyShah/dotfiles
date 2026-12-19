@@ -94,3 +94,86 @@
     path: "{{ ansible_user_dir }}/.ssh/.config"
     state: absent
   tags: dotfiles
+
+# ---------- CRUD: managed-link state + stale removal (owner directive
+# 2026-19 — a link removed from the table is unlinked on the next converge,
+# only while it is still a symlink; user files are never touched) ----------
+
+- name: applicable managed-link dsts (gate replication — single source is the table)
+  ansible.builtin.set_fact:
+    fleet_link_state_current: >-
+      {{ (fleet_dotfile_links | selectattr('gate', 'equalto', 'always') | map(attribute='dst') | list)
+         + ((fleet_dotfile_links | selectattr('gate', 'equalto', 'linux_desktop') | map(attribute='dst') | list)
+            if fleet_linux_desktop | bool else [])
+         + ((fleet_dotfile_links | selectattr('gate', 'equalto', 'known') | map(attribute='dst') | list)
+            if fleet_is_known | bool else [])
+         + ((fleet_dotfile_links | selectattr('gate', 'equalto', 'known_not_server') | map(attribute='dst') | list)
+            if (fleet_is_known | bool) and not (fleet_is_server | bool) else []) }}
+  tags: dotfiles
+
+- name: managed-links state dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/state/fleet"
+    state: directory
+    mode: "0755"
+  tags: dotfiles
+
+- name: managed-links state — read recorded set (absent on first run)
+  ansible.builtin.slurp:
+    src: "{{ ansible_user_dir }}/.local/state/fleet/managed-links"
+  register: links_state_slurp
+  failed_when: false
+  tags: dotfiles
+
+- name: stale managed links (recorded but no longer applicable)
+  ansible.builtin.set_fact:
+    fleet_stale_links: >-
+      {{ (links_state_slurp.content | default('') | b64decode | split('\n') | select | list)
+         | reject('in', fleet_link_state_current) | list }}
+  tags: dotfiles
+
+- name: stat stale link destinations
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/{{ item }}"
+  loop: "{{ fleet_stale_links }}"
+  register: stale_link_stats
+  tags: dotfiles
+
+- name: remove stale managed links (only while still a symlink)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/{{ item.item }}"
+    state: absent
+  loop: "{{ stale_link_stats.results }}"
+  when: item.stat.islnk | default(false)
+  loop_control:
+    label: "{{ item.item }}"
+  tags: dotfiles
+
+- name: managed-links state — record the current set
+  ansible.builtin.copy:
+    dest: "{{ ansible_user_dir }}/.local/state/fleet/managed-links"
+    content: "{{ fleet_link_state_current | join('\n') }}\n"
+    mode: "0600"
+  tags: dotfiles
+
+- name: stale zsh snippet links (source file left the repo)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      dir="$HOME/.local/share/zinit/snippets"
+      [ -d "$dir" ] || { echo OK; exit 0; }
+      before=$(find "$dir" -maxdepth 1 -type l | wc -l)
+      find "$dir" -maxdepth 1 -type l | while IFS= read -r l; do
+        t="$(readlink "$l")"
+        case "$t" in
+          "{{ fleet_repo_dir }}/dotfiles/zsh/"*)
+            base="$(basename "$l")"
+            [ -e "{{ fleet_repo_dir }}/dotfiles/zsh/$base" ] || rm -f "$l"
+            ;;
+        esac
+      done
+      after=$(find "$dir" -maxdepth 1 -type l | wc -l)
+      [ "$before" = "$after" ] && echo OK || echo CHANGED
+  register: snippet_cleanup
+  changed_when: "'CHANGED' in snippet_cleanup.stdout"
+  tags: dotfiles

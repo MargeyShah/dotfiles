@@ -11,6 +11,12 @@
 #   --tags wake                -> wake the fleet first (WoL + wait)
 #   --tags wake,provisioning   -> wake, then converge every lane
 #   --tags <lane>              -> one lane (base, shell, dotfiles, ssh, ...)
+#   --tags deprovision         -> remove the hosts listed in
+#                                 fleet_deprovision_hosts (group_vars/all.yml)
+#                                 — machines that LEFT the supported list;
+#                                 dialed ad-hoc over mesh ssh (they are not in
+#                                 the inventory anymore). CRUD contract in
+#                                 docs/ansible-fleet.md.
 #   --limit / --check / ...    -> passed straight through to ansible-playbook
 #
 # Secrets: single source = self-hosted Vaultwarden via the bw CLI (Bitwarden).

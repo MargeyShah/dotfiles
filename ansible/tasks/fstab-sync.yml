@@ -2,8 +2,13 @@
 # Shared fstab convergence (roles/server + roles/family_bazzite include this).
 # Family file (setup/etc/fstab.<family>) REPLACES the base file when present
 # (Bazzite's ostree root is read-only — its mounts live under /var/mnt).
-# Mirrors the old sync_fstab semantics: drop deprecated lines, append missing
-# lines, create mount points, reload the generator, arm mounts (best effort).
+#
+# CRUD semantics (owner directive 2026-19): repo lines live in a marker block
+# (BEGIN/END fleet-managed (ansible)), regenerated from the source file every
+# converge — a line removed from the repo file leaves the block; foreign
+# lines are never touched. Migration (pre-marker converges appended bare
+# lines): a line OUTSIDE the block that exactly matches repo-managed content
+# is dropped (it is fleet-managed by definition).
 
 - name: family fstab file present?
   ansible.builtin.stat:
@@ -22,24 +27,53 @@
     src: "{{ fstab_src }}"
   register: fstab_content
 
+# Review finding 10 (info): the sed below hardcodes one host's mount path in
+# a shared task — harmless no-op elsewhere; kept for old-path parity until
+# the old path retires.
 - name: drop deprecated mount lines (renamed mount points)
   ansible.builtin.command:
     cmd: sed -i '/\/disks\/pistachio\//d' /etc/fstab
   become: true
   changed_when: false
 
-- name: append missing fstab lines + create mount points
-  ansible.builtin.command:
-    cmd: >-
-      bash -c 'while IFS= read -r line; do
+- name: fstab converged (marker block — repo lines regenerated; foreign lines kept)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      B='{{ fleet_managed_block_begin }}'
+      E='{{ fleet_managed_block_end }}'
+      tmp_m="$(mktemp)"; tmp_o="$(mktemp)"; tmp_n="$(mktemp)"
+      tmp_f="/etc/.fstab-fleet.$$"
+      trap 'rm -f "$tmp_m" "$tmp_o" "$tmp_n" "$tmp_f"' EXIT
+      cat > "$tmp_m"
+      awk -v b="$B" -v e="$E" -v mf="$tmp_m" '
+        BEGIN { while ((getline l < mf) > 0) if (length(l) > 0) managed[l] = 1; close(mf) }
+        $0 == b { inblk = 1; next }
+        $0 == e { inblk = 0; next }
+        inblk { next }
+        { if (!(($0 in managed))) print }
+      ' /etc/fstab > "$tmp_o"
+      { cat "$tmp_o"; printf '%s\n' "$B"; cat "$tmp_m"; printf '%s\n' "$E"; } > "$tmp_n"
+      if cmp -s /etc/fstab "$tmp_n"; then
+        st=OK
+      else
+        # Atomic rewrite (review nit): sibling temp + rename — never truncate
+        # the boot-critical file mid-write.
+        cat "$tmp_n" > "$tmp_f"
+        chmod 0644 "$tmp_f"
+        mv -f "$tmp_f" /etc/fstab
+        st=CHANGED
+      fi
+      while IFS= read -r line; do
         [ -n "$line" ] || continue
-        grep -qxF "$line" /etc/fstab || printf "%s\n" "$line" >> /etc/fstab
-        mnt="$(printf "%s" "$line" | awk "{print \$3}")"
+        mnt="$(printf '%s' "$line" | awk '{print $3}')"
         case "$mnt" in /*) mkdir -p "$mnt" ;; esac
-      done'
+      done < "$tmp_m"
+      echo "$st"
     stdin: "{{ fstab_content.content | b64decode }}"
+  register: fstab_sync
   become: true
-  changed_when: true
+  changed_when: "'CHANGED' in fstab_sync.stdout"
 
 - name: reload systemd generator
   ansible.builtin.systemd:

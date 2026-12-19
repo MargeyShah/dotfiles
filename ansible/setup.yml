@@ -11,6 +11,11 @@
 #                                      editor, dotfiles, ssh, hygiene,
 #                                      opencode, server, desktop, disney,
 #                                      family_*)
+#   setup/converge --tags deprovision  remove a machine that LEFT the
+#                                      supported list (fleet_deprovision_hosts
+#                                      in group_vars/all.yml — ad-hoc dial via
+#                                      mesh ssh; the removed host is not in the
+#                                      inventory, see the deprovision plays)
 #
 # The PROVISIONING play is the fresh_install conversion (owner directive
 # 2026-19: fully ansible-native, no shell-lib bridges; the old path stays
@@ -91,19 +96,13 @@
       ansible.builtin.setup:
       tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
-    - name: Detect fleet family + context facts (from ansible facts, never env.zsh)
-      ansible.builtin.set_fact:
-        fleet_family: >-
-          {{ 'mac' if ansible_os_family == 'Darwin'
-             else 'bazzite' if ansible_distribution == 'Bazzite'
-             else 'wsl' if 'microsoft' in (ansible_kernel | lower)
-             else 'ubuntu' }}
-        fleet_in_container: "{{ 'CONTAINER_ID' in ansible_facts.env }}"
-        fleet_is_known: "{{ inventory_hostname in groups.get('rostered', []) }}"
-        fleet_is_server: "{{ inventory_hostname in groups.get('server', []) }}"
-        fleet_linux_desktop: >-
-          { inventory_hostname in groups.get('linux', [])
-             and inventory_hostname not in groups.get('server', []) }
+    # Family/context facts live in the shared task file (the deprovision
+    # play needs them too — single source, DRY). Static import (not
+    # include): tag filtering drops include_tasks' inner tasks under --tags
+    # (verified on 2.20); import_tasks expands at parse time so the entry's
+    # tags apply to the inner task.
+    - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
+      ansible.builtin.import_tasks: tasks/family-facts.yml
       tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
@@ -176,3 +175,75 @@
     - role: restore
       tags:
         - restore
+
+# ---------- CRUD: deprovision pass (owner directive 2026-19 — full CRUD) ----
+# A machine that leaves the supported list leaves the roster — and the roster
+# (ssh/config + env.zsh) IS the inventory source — so the play cannot target
+# it by name. Instead: add_host builds ad-hoc inventory entries from
+# fleet_deprovision_hosts (committed var: hostname + optional ansible_host /
+# ansible_user) and dials them over mesh ssh from the control node.
+#
+# Double-gated like wake/restore: the add_host task carries the `deprovision`
+# tag AND checks ansible_run_tags, so a default converge never dials a
+# decommissioned host. An empty fleet_deprovision_hosts leaves the second
+# play unmatched (clean skip — verified).
+
+- name: Deprovision targets — ad-hoc inventory (opt-in via --tags deprovision)
+  hosts: localhost
+  gather_facts: false
+
+  tasks:
+    # Safety (review minor 2): deprovision is for machines that LEFT the
+    # roster. A stale/typo'd entry — or a machine that came back — must not
+    # direct removal at a live host: fail loudly instead of deleting.
+    - name: deprovision entries must have LEFT the roster (safety)
+      ansible.builtin.assert:
+        that:
+          - item.name | lower not in (groups.get('rostered', []) | map('lower') | list)
+        fail_msg: >-
+          {{ item.name }} is still ROSTERED — deprovision removes the fleet
+          artifacts of machines that LEFT the supported list; remove it from
+          the roster first (ssh/config + env.zsh) or fix the entry.
+      loop: "{{ fleet_deprovision_hosts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when:
+        - "'deprovision' in ansible_run_tags"
+        - (fleet_deprovision_hosts | length) > 0
+      tags: [deprovision]
+
+    - name: ad-hoc entries for hosts leaving the fleet
+      ansible.builtin.add_host:
+        name: "{{ item.name }}"
+        ansible_host: "{{ item.ansible_host | default(item.name) }}"
+        ansible_user: "{{ item.ansible_user | default(lookup('env', 'USER')) }}"
+        ansible_connection: "{{ item.ansible_connection | default('ssh') }}"
+        ansible_ssh_common_args: >-
+          {{ item.ansible_ssh_common_args
+             | default('-i ' ~ lookup('env', 'HOME') ~ '/.ssh/id_ed25519_mesh -o IdentitiesOnly=yes') }}
+        groups: deprovision_targets
+      loop: "{{ fleet_deprovision_hosts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when:
+        - "'deprovision' in ansible_run_tags"
+        - (fleet_deprovision_hosts | length) > 0
+      tags: [deprovision]
+
+- name: Deprovision pass — remove every fleet artifact from listed hosts
+  hosts: deprovision_targets
+  gather_facts: true
+
+  pre_tasks:
+    # The deprovision role gates on fleet_family — same shared facts as the
+    # provisioning play (single source). Static import + tag: the --tags
+    # filter keeps it (include_tasks would drop the inner task — 2.20).
+    - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
+      ansible.builtin.import_tasks: tasks/family-facts.yml
+      tags: [deprovision]
+
+  roles:
+    # Role-level tag propagates to every task in the role. The play only
+    # matches when add_host ran (= --tags deprovision was given).
+    - role: deprovision
+      tags: [deprovision]

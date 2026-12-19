@@ -81,6 +81,36 @@
   when: fleet_family == 'mac' and item.brew is defined
   tags: base
 
+# ---------- rust toolchain — BEFORE the cargo loops (ordering is the
+# contract): the old path's app_cargo sources ~/.cargo/env, so cargo exists
+# by the time the package map's cargo entries run. The converted lanes lost
+# that ordering (and the PATH), and a fresh host failed the base lane —
+# container-caught 2026-19. Gate = old-path pkg_exists parity: rustup only
+# when cargo is absent (brew cargo on macs counts).
+
+- name: cargo present already? (old-path pkg_exists parity)
+  ansible.builtin.shell:
+    cmd: command -v cargo
+  register: cargo_present
+  changed_when: false
+  failed_when: false
+  tags: base
+
+- name: rustup installer fetched
+  ansible.builtin.get_url:
+    url: https://sh.rustup.rs
+    dest: /tmp/rustup-init.sh
+    mode: "0755"
+  when: cargo_present.rc != 0
+  tags: base
+
+- name: rust toolchain (rustup -y; idempotent via creates)
+  ansible.builtin.command:
+    cmd: /tmp/rustup-init.sh -y
+    creates: "{{ ansible_user_dir }}/.cargo/bin/cargo"
+  when: cargo_present.rc != 0
+  tags: base
+
 - name: Package map — cargo entries (every family)
   ansible.builtin.command:
     cmd: cargo install {{ item.cargo }}
@@ -88,36 +118,26 @@
   loop: "{{ fleet_packages }}"
   loop_control:
     label: "{{ item.name }}"
+  environment:
+    PATH: "{{ ansible_user_dir }}/.cargo/bin:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
   when: item.cargo is defined
   tags: base
 
 - name: Package map — ubuntu-family cargo entries (xh/dog)
   ansible.builtin.command:
     cmd: cargo install {{ item.ubuntu_cargo }}
-    creates: "{{ ansible_user_dir }}/.cargo/bin/{{ item.name }}"
+    # Binary name can differ from the entry name (the dog crate installs
+    # `doggo` — old-path cargo_bin() parity; the bare-name gate never
+    # matched, re-installing every converge — container-caught 2026-19).
+    creates: "{{ ansible_user_dir }}/.cargo/bin/{{ item.cargo_bin | default(item.name) }}"
   loop: "{{ fleet_packages }}"
   loop_control:
     label: "{{ item.name }}"
+  environment:
+    PATH: "{{ ansible_user_dir }}/.cargo/bin:{{ ansible_env.PATH | default('/usr/local/bin:/usr/bin:/bin') }}"
   when:
     - fleet_family in ['ubuntu', 'wsl', 'bazzite']
     - item.ubuntu_cargo is defined
-  tags: base
-
-# ---------- language/runtime toolchains ----------
-
-- name: rustup installer fetched
-  ansible.builtin.get_url:
-    url: https://sh.rustup.rs
-    dest: /tmp/rustup-init.sh
-    mode: "0755"
-  when: fleet_family != 'mac'
-  tags: base
-
-- name: rust toolchain (rustup -y; idempotent via creates)
-  ansible.builtin.command:
-    cmd: /tmp/rustup-init.sh -y
-    creates: "{{ ansible_user_dir }}/.cargo/bin/cargo"
-  when: fleet_family != 'mac'
   tags: base
 
 - name: pyenv build deps (ubuntu family; installer parity with the old path)
@@ -143,12 +163,16 @@
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
   tags: base
 
-- name: pyenv (git install; mac uses the homebrew formulae instead)
-  ansible.builtin.git:
-    repo: "{{ fleet_pyenv_repo }}"
-    dest: "{{ ansible_user_dir }}/.pyenv"
-    depth: 1
-    version: master
+# Old-path parity (app_pyenv): clone ONCE (the installer gates on the
+# ~/.pyenv dir), never pulled again. Same git-module caveat as zinit
+# (fetch + reset --hard every converge otherwise — see the shell role).
+# Gate: bin/pyenv (the entry script, present in every healthy clone; the
+# old path's dir gate is looser — a half-present ~/.pyenv now fails loudly
+# instead of silently skipping). mac uses the homebrew formulae instead.
+- name: pyenv (clone once — old-path parity)
+  ansible.builtin.command:
+    cmd: git clone {{ fleet_pyenv_repo }} {{ ansible_user_dir }}/.pyenv
+    creates: "{{ ansible_user_dir }}/.pyenv/bin/pyenv"
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
   tags: base
 
@@ -167,12 +191,17 @@
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
   tags: base
 
-- name: nvm (git install, pinned)
-  ansible.builtin.git:
-    repo: https://github.com/nvm-sh/nvm.git
-    dest: "{{ ansible_user_dir }}/.nvm"
-    version: "{{ fleet_nvm_version }}"
-    depth: 1
+# Old-path parity: app_nvm uses nvm's official installer (a plain clone of
+# the pinned tag). ansible.builtin.git CANNOT be used here: it runs
+# `git submodule update --init --recursive` unconditionally whenever
+# .gitmodules exists — no opt-out parameter (verified in ansible-core
+# 2.20.1's git.py, submodule_update()) — and nvm's only submodule is an
+# SSH-URL test fixture (nvm-sh/nvmrc) that dies on host-key verification
+# for any host without a GitHub ssh identity. Container-caught 2026-19.
+- name: nvm (official installer, pinned version; old-path parity)
+  ansible.builtin.shell:
+    cmd: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/{{ fleet_nvm_version }}/install.sh | bash
+    creates: "{{ ansible_user_dir }}/.nvm/nvm.sh"
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
   tags: base
 
@@ -210,14 +239,22 @@
     - brew_prefix_nvm.rc == 0
   tags: base
 
-- name: node present?
-  ansible.builtin.command:
-    cmd: command -v node
+- name: node present? (nvm-sourced — the old path checks AFTER sourcing
+    nvm.sh; bare `command -v node` can never see nvm's node, re-running
+    the install every converge — container-caught 2026-19)
+  ansible.builtin.shell:
+    cmd: |
+      export NVM_DIR="$HOME/.nvm"
+      [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+      command -v node
   register: node_check
   changed_when: false
   failed_when: false
   tags: base
 
+# failed_when: false = old-path parity: app_nvm wraps both nvm calls in
+# `|| true` under `trap - ERR` (nvm internals can fail non-fatally, e.g.
+# probing a missing default alias).
 - name: node LTS via nvm (ubuntu family; nvm internals are non-fatal)
   ansible.builtin.command:
     cmd: bash -lc 'export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"; nvm install --lts; nvm alias default "lts/*"'
@@ -225,6 +262,7 @@
     - fleet_family in ['ubuntu', 'wsl', 'bazzite']
     - node_check.rc != 0
   changed_when: true
+  failed_when: false
   tags: base
 
 - name: nerd fonts — UbuntuMono (linux; unarchive instead of curl|unzip)
@@ -362,9 +400,14 @@
   tags: base
 
 - name: gh apt source (ubuntu family)
+  # Marker line IN the content (single writer): a separate lineinfile
+  # marker task after a content-copy FLAPS — the copy rewrites the file
+  # markerless every run, the marker task re-adds it, both report changed
+  # forever (container-caught 2026-19). Deprovision's find-contains scan
+  # sees the marker either way.
   ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/github-cli.list
-    content: "deb [arch={{ fleet_dpkg_arch_cmd.stdout }} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n"
+    content: "{{ fleet_managed_marker }}\ndeb [arch={{ fleet_dpkg_arch_cmd.stdout }} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n"
     mode: "0644"
   become: true
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
@@ -400,9 +443,12 @@
   tags: base
 
 - name: kubectl apt source (ubuntu family)
+  # Marker in content (single-writer pattern — see gh above). This source
+  # had NO marker at all before: deprovision's find-contains scan could
+  # never see kubernetes.list (CRUD gap, container audit 2026-19).
   ansible.builtin.copy:
     dest: /etc/apt/sources.list.d/kubernetes.list
-    content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ fleet_kubectl_version }}/deb/ /\n"
+    content: "{{ fleet_managed_marker }}\ndeb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ fleet_kubectl_version }}/deb/ /\n"
     mode: "0644"
   become: true
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']

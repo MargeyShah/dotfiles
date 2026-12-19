@@ -425,7 +425,9 @@ Design constraints (owner-approved, v1):
   listed projects' CURRENT tags and removes stale ones — the base image
   is never touched (owner rule: ASK before base). v1 language: node
   (the base is node-only; python gives a clear v1 error + extension
-  point). Verified on pine-ctr 2026-12-19 (build/skip/prune/error paths).
+  point). Verified on pine-ctr 2026-12-19 (build/skip/prune/error paths)
+  AND cashew 2026-12-19 (podman 6.2.1, full matrix — caught+fixed the
+  localhost/ tag-normalization gap, HEAL-20261219-q3z).
 - `setup/opencode/container-worker/pair.mjs` — headless join redemption
   (implements `Link.dial` from `core/src/machine/link.ts`: Noise XX, msg3
   flag=1 + join secret; prints `WELCOME <name>`). §2's `pair.mjs` was never
@@ -616,7 +618,8 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   build-once skip per hash, prune that keeps a listed project's current
   tag and NEVER touches the base — owner rule; `provision.sh --image`
   integration). Verified on pine-ctr: build, skip, prune stale-vs-current,
-  python-v1 clear error (base is node-only). cashew deferred (asleep).
+  python-v1 clear error (base is node-only). cashew VERIFIED 2026-12-19
+  (podman 6.2.1, full matrix; localhost/ normalization fix filed).
   Open: usage model (which project gets which worker) + full design
   write-up — owner.
 - Deploy key for clone auth — DESIGN DONE 2026-12-19 (section

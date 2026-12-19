@@ -62,7 +62,12 @@ detect_runtime() {
 
 rt_images() { case "$RUNTIME" in
   container) "$RT_BIN" image ls 2>/dev/null ;;
-  *) "$RT_BIN" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null ;;
+  # podman/docker normalize unqualified tags under localhost/ in listings
+  # (apple container does NOT) — the script's convention is unqualified
+  # (oc-worker-base:latest), so strip the prefix or every exact-match check
+  # (base-exists, build-once skip, prune matching) misses on podman.
+  *) "$RT_BIN" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null |
+       sed 's|^localhost/||' ;;
 esac; }
 rt_image_exists() {  # $1 = repo:tag — container image ls is columnar
   if [ "$RUNTIME" = container ]; then

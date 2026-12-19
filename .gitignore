@@ -4,8 +4,10 @@ vendor/
 .slim/
 .scratch/
 
-# learning-loop ledgers are per-host local (untracked) — capture churn must
-# never be committed by accident (owner decision 2026-12-16)
+# learning-loop ledgers are untracked — capture churn must never be
+# committed by accident (owner decision 2026-12-16). heals converge
+# fleet-wide through the server inventory (sync_heals_ledger — the
+# forbidden-terms path); learnings stay per-host local.
 docs/opencode-learnings.md
 docs/opencode-heals.md
 

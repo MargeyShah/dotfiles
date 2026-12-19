@@ -1074,6 +1074,50 @@ sync_forbidden_terms() {
     fi
 }
 
+# Distribute the heal ledger (gitignored; filings happen per host). The
+# server (Pistachio) holds the fleet inventory; every box converges at
+# dotfilesup — same path as sync_forbidden_terms (ssh pull, tmp+move,
+# fail-open). Append-only ledger with unique HEAL ids, so the pull is a
+# UNION, not a clobber: local-only entries (filed here, not yet on the
+# server) are preserved under a marker; remote entries flow in.
+sync_heals_ledger() {
+    local dir="$PROJECT_DIR/docs"
+    local file="$dir/opencode-heals.md"
+    is_known_host || return 0
+    mkdir -p "$dir"
+    step "hygiene: heal ledger"
+    if ssh -o ConnectTimeout=8 -o BatchMode=yes "$PISTACHIO_HOST" \
+            "cat ~/.scripts/docs/opencode-heals.md" > "$file.tmp" \
+            2>/dev/null && [ -s "$file.tmp" ]; then
+        if [ -s "$file" ]; then
+            # Preserve local-only entries (union, never clobber filings).
+            local missing hdr
+            missing="$(comm -23 \
+                <(grep '^## \[HEAL-' "$file" | sort) \
+                <(grep '^## \[HEAL-' "$file.tmp" | sort))"
+            if [ -n "$missing" ]; then
+                {
+                    echo ""
+                    echo "--- local-only entries (filed here, not yet on the server inventory):"
+                } >> "$file.tmp"
+                while IFS= read -r hdr; do
+                    awk -v h="$hdr" '
+                        index($0, h) == 1 { p = 1 }
+                        p && /^## \[HEAL-/ && index($0, h) != 1 { p = 0 }
+                        p { print }
+                    ' "$file" >> "$file.tmp"
+                done <<< "$missing"
+                echo "  heals: preserved $(echo "$missing" | wc -l) local-only entries (not on server)" >&2
+            fi
+        fi
+        mv "$file.tmp" "$file"
+        echo "  heals: synced from $PISTACHIO_HOST ($(grep -c '^## \[HEAL-' "$file") entries)"
+    else
+        rm -f "$file.tmp"
+        [ -s "$file" ] && echo "  heals: $PISTACHIO_HOST unreachable - keeping local copy" >&2
+    fi
+}
+
 # Activate the fleet pre-push hook (Art. 7 gate + convergence trigger,
 # setup/hooks/pre-push) in THIS checkout. Idempotent: only writes when the
 # value differs. Non-fatal: a failed config write is reported, never aborts
@@ -2522,6 +2566,9 @@ dotfiles_update() {
     # Gitignored Tier-2 hygiene list (Art. 7): converge this box to the
     # server's canonical forbidden-terms so the pre-push gate has it.
     sync_forbidden_terms
+
+    # Heal ledger: same server-inventory path (union-preserving pull).
+    sync_heals_ledger
 
     # ...and activate the hook that RUNS the gate in this checkout.
     ensure_git_hooks

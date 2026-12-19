@@ -715,6 +715,33 @@ Verified specifics:
   re-dialed within ~1 min — the zombie-link kickstart was NOT needed
   this time.
 
+## pistachio-ctr — container worker on the home host (VERIFIED 2026-12-19)
+
+Provisioned with the kit (`provision.sh --name pistachio-ctr`; runtime
+docker) — the home server's own container worker: job isolation, RAM
+shared with the host (no relief — §Work allocation). Differences from the
+pine-ctr/cashew-ctr shape:
+
+- **Same host as home**: the worker dials the home server on THIS host.
+  ufw INPUT policy DROP needs an explicit rule for the container bridge:
+  `ufw allow from 172.17.0.0/24 to any port 4096 proto tcp` (rule 26;
+  LAN + 172.23.0.0/24 were already allowed, rules 24/25). Container->host
+  is local delivery (INPUT), NOT FORWARD — the egress path that already
+  worked. HEAL-20261219-w9p; uninstall path: docs/host-change-log.md.
+- **Docker-runtime unit quirks** (HEAL-20261219-r7k/-t2m, fixed in kit
+  d8233cc): sleep guard = `systemd-inhibit --mode=delay` (block mode needs
+  polkit auth_admin — denied in headless user units; delay needs no auth
+  and yields to an explicit owner sleep); docker calls run under setuid
+  `sg docker -c` (a user manager started before `usermod -aG docker`
+  carries stale groups; SupplementaryGroups dies 216/GROUP — sg switches
+  from the group DB regardless).
+- **Never sleeps** (owner note 2026-12-19 — it is the server): the guard
+  is a harmless no-op here; the 15-min idle backstop still applies
+  (suspend-on-DONE = the container exits, the unit ends cleanly).
+- Pairing: `machine add pistachio-ctr --replace --url http://192.168.0.2:4096`
+  + `node pair.mjs <ocjoin> ~/.config/opencode/seeds/pistachio-ctr`.
+  Verified: online + job round-trip (x86_64 node v22.24.0, Debian bookworm).
+
 ## Deploy keys for container workers — DESIGN (v2 increment, NOT implemented)
 
 v1 container workers are BUILD/TEST only with NO clone auth; pushes and

@@ -424,6 +424,21 @@ Owner decision (2026-12-17): the wake-api container gains
   picks an OS; the running OS just suspends. The caveat is the wake-BACK:
   WoL boots whichever OS the hardware picks (Windows or Bazzite), same as
   any wake.
+- **element-windows stay-awake guard (2026-12-19)**: the box must NOT
+  idle-sleep WHILE Basalt is serving. Upstream Basalt's own stay-awake guard
+  is integrated-GPU-only, and the desktop UI's SYSTEM power request dies with
+  the app — so the owner's 15-min AC idle timer used to suspend the box
+  mid-generation on headless dispatches (phone/agent/TUI never reset the
+  input timer). Fix lives in `basalt.ps1` `Invoke-Power` (the elevated
+  `basalt-power` task, same loop as the GPU power cap): hold
+  `ES_SYSTEM_REQUIRED` via SetThreadExecutionState while the model is loaded
+  (ActiveStates), release after the idle-confirm gate when it sleeps/unloads
+  (IdleStates, cap back to 600W). Per-process request — dies with the loop;
+  fail-open — if the guard can't be set up, the cap loop continues without
+  it. Idle behavior unchanged: idle-sleep 300s unloads the model → request
+  released → the 15-min idle timer applies again. Gotcha that cost a deploy:
+  PS hex literals above Int32.Max wrap (`0x80000000` parses as -2147483648) —
+  use decimal literals for Win32 flags (HEAL-20261219-q3f).
 - **Pine**: Wi-Fi — wake-back stays best effort (v3 caveat, unchanged).
 - **Client**: `sleepy <host>` (dotfiles/zsh/wol.zsh) — curl one-liner
   mirroring `wake`, `-m 90` (sits above the server's 60s cap). Named

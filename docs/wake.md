@@ -24,9 +24,9 @@ session needs it as a `machine`, from opencode itself, transparently:
 
 | Fact | Where |
 | --- | --- |
-| `wol_api` (rix1337/docker-wol_api, python, root) listening on `:8086`, API `/wol/<mac>` — runs on Pistachio as a HOST process, NOT a container: **two rogue root instances since Dec 14**; the `wake-on-lan` entry in `stacks/traefik.yml` is stale (profiles `[core, all]`, never actually run as a container). Cleanup decision pending (T4): containerize (repo-managed) vs keep one host instance + delete the stale entry. The `setup/wake` script does NOT depend on it (direct broadcast — proven by the old `wake()`); wol_api remains the traefik middleware target only. | `ps`, `ss -tlnp`, docker repo |
+| `wol_api` listening on `:8086`, API `/wol/<mac>` — **updated 2026-12-19**: the `wake-on-lan` entry in `stacks/traefik.yml` is no longer stale — docker-repo 9da17ef turned it into the repo-managed wake-api container def (profiles `[core, all]`). No host process matching wol_api/docker-wol in current `ps` (narrow pattern; the two rogue root instances since Dec 14 need a sudo enumeration to confirm gone). :8086 answers healthy. Cleanup decision still open (T4.3 + owner sheet): adopt repo-managed container vs keep one host instance. The `setup/wake` script does NOT depend on it (direct broadcast — proven by the old `wake()`); wol_api remains the traefik middleware target only. | `ps`, `ss -tlnp`, docker repo; sudo docker check pending |
 | composify is now **standalone** at `~/projects/composify` (moved out of `~/docker`; commit `392a4cc` there / `cfe1f48` in the docker repo). It renders the WoL middleware at gen time: `render_wol_middleware` from `templates/wol-middleware.yml.template` + repo `.env` (`WOL_MAC` / `WOL_HEALTHCHECK` / `WOL_START_BASE`; startUrl = `${WOL_START_BASE}/${WOL_MAC}` -> wol_api directly, POST) -> `middlewares-generated.yml` (root-owned 0600). `COMFY_MIDDLEWARE_BYPASS=middlewares-wol` in services.env. | composify + docker repo |
-| Comfy target: **owner confirmed comfy runs on 192.168.0.222** — services.env `COMFY_CONTAINER_NAME=192.168.0.217` is STALE and must be fixed to `.222` (careful patch: services.env carries other WIP). The existing healthCheck `http://192.168.0.222:8188/` is already correct. | `rules/services.env` |
+| Comfy target: **owner confirmed comfy runs on 192.168.0.222** — services.env `COMFY_CONTAINER_NAME=192.168.0.217` is STALE and must be fixed to `.222` (careful patch: services.env carries other WIP). The existing healthCheck `http://192.168.0.222:8188/` is already correct. **Re-verified 2026-12-19: still `.217`, no fix in the sibling WIP diff; patch queued in the docker-repo lane.** | `rules/services.env` |
 | WoL enablement **verified**: cashew WoL PROVEN — two successful magic-packet boots 2026-12-16 (~5s each; risk #2 closed by evidence); Element-Windows: Ethernet 3 (Realtek PCIe 5GbE, the up adapter) `WakeOnMagicPacket=Enabled` (OS-level; BIOS inherited assumption). | live checks 2026-12-16 |
 | `TXT_AI` route: `chain-authentik` + `ip-bypass` template, NO wol middleware. `BASALT` route exists: `basalt.<domain>` -> `192.168.0.222:16394`, `chain-no-auth-internal` + `internal-only` (LAN-only model API) — gets `middlewares-wol` attached in T4 (same host .222). No dedicated `wake.<domain>` route: the route IS the wake trigger via the plugin; a bare endpoint would put MACs in client URLs. | `rules/services.env` |
 | `ip-bypass` template = exactly "LAN as-is, off-LAN authentik": high-priority router matches `ClientIP(INTERNAL_CIDR)` -> `chain-no-auth-internal`; main router -> `chain-authentik`. Same shape as the `oc` route. | `rules/templates/ip-bypass.yml.template` |
@@ -161,11 +161,24 @@ bare endpoint would put MACs in client URLs). Remaining pieces:
    `.222`. **Careful patch**: services.env carries other WIP. The existing
    healthCheck `http://192.168.0.222:8188/` is already correct;
    `COMFY_MIDDLEWARE_BYPASS=middlewares-wol` already wired.
+   **Status 2026-12-19**: re-verified — still `.217` in the worktree
+   (sibling WIP diff carries no COMFY fix); the single-line patch is
+   queued in the docker-repo lane. The bypass var is wired at env level
+   (services.env:468); whether it resolves at runtime depends on item 2.
 2. **Attach `middlewares-wol` to the BASALT route** (same host .222): a
    request to the route — LAN as-is, off-LAN after authentik — is the wake
    trigger via the plugin. AI-domain routes get the middleware whenever they
    return (owner: use the pattern; best-effort semantics — middleware fires
    the wake, the route's own retries/health handle the rest).
+   **Status 2026-12-19**: NOT done — the pattern exists (`wol-
+   middleware.yml.template` renders `middlewares-wol` via
+   `render_wol_middleware`; WOL_MAC/WOL_HEALTHCHECK/WOL_START_BASE in
+   repo .env; root-owned `middlewares-generated.yml` present since Dec
+   17, contents need sudo to read), but NO generated route attaches it
+   (basalt: `BASALT_MIDDLEWARE_CHAIN=chain-no-auth-internal`, no WOL
+   refs), and no `traefik-wol` plugin wiring is visible in the traefik
+   service def / compose files. Attachment + plugin verification =
+   docker-repo lane work.
 3. **wol_api cleanup decision** — two rogue root host instances since Dec 14
    + stale `wake-on-lan` entry in `stacks/traefik.yml` (profiles `[core,
    all]`, never actually run as a container). Pending owner decision:
@@ -173,6 +186,14 @@ bare endpoint would put MACs in client URLs). Remaining pieces:
    entry. Either way `setup/wake` does NOT depend on wol_api (direct
    broadcast — proven by the old `wake()`); wol_api remains the traefik
    middleware target only.
+   **Status 2026-12-19**: the entry is no longer stale — docker-repo
+   9da17ef turned `wake-on-lan` into the repo-managed wake-api container
+   def (Dockerfile.wake-api build, healthcheck, /data named volume,
+   profiles [core, all]). Current `ps` shows no process matching
+   wol_api/docker-wol (narrow pattern; broader sudo enumeration = owner
+   step). :8086 answers healthy (`{"status":"ok"}`). Decision stays OPEN
+   pending that check; recommendation: adopt the repo-managed container,
+   remove rogue instances.
 4. **Template simplification** — stays a separate DIRECTED track (a
    docker-repo change, not part of these wake.md file edits): owner direction
    "simplify our templates to be more reusable and middlewares if needed so
@@ -327,10 +348,12 @@ ansible converge) — never auto-push.
    keeps the distro + services alive; otherwise use a keep-alive start
    command. Dual-boot caveat: probe :2222 after start — a Windows-only boot
    must fail honestly, never guess (T2 chain guardrail).
-4. `wol_api` cleanup still open: two rogue root host instances since Dec 14
-   + stale `wake-on-lan` stack entry (never run as a container). Pending
-   decision: containerize (repo-managed) vs keep one host instance + delete
-   the stale entry (T4). Not a blocker: `setup/wake` broadcasts directly.
+4. `wol_api` cleanup still open — **updated 2026-12-19**: the
+   `wake-on-lan` stack entry is now the repo-managed container def
+   (9da17ef, T4.3 status). Rogue host instances: none visible in current
+   `ps` (narrow pattern); sudo enumeration pending. Pending decision:
+   adopt repo-managed container vs keep one host instance (T4.3). Not a
+   blocker: `setup/wake` broadcasts directly.
 5. ~~Machine-tool hook specifics~~ — DEFERRED to plugin v2 (needs
    tool-id/input introspection). v1 covered: `/wake` command + AGENTS.md
    line (T5).

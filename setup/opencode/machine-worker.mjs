@@ -59,6 +59,19 @@ const cfg = (() => { try { return JSON.parse(readFileSync(`${os.homedir()}/.conf
 const homeKey = Buffer.from(process.env.HOME_KEY || cfg.home, "base64url");
 const url = process.env.HOME_URL || cfg.url;
 const log = (...a) => console.error(new Date().toISOString(), ...a);
+// Backstop (opt-in, container workers): BACKSTOP_TOUCH=<path> — a file
+// rewritten on every inbound message (job start/exit/stdin, fs ops, …);
+// BACKSTOP_IDLE_MINUTES=<n> — exit 0 once that file is stale beyond n
+// minutes (idle self-stop: the container's --rm cleans up, the host unit
+// and its sleep guard release). Native workers set neither env var, so
+// their behavior is unchanged. See docs/opencode-machines.md §backstop.
+const ACTIVITY_FILE = process.env.BACKSTOP_TOUCH || "";
+const IDLE_MIN = Number(process.env.BACKSTOP_IDLE_MINUTES || 0);
+let lastActivity = Date.now();
+const touchActivity = () => {
+  if (!ACTIVITY_FILE) return;
+  try { writeFileSync(ACTIVITY_FILE, new Date().toISOString()); } catch {}
+};
 const enc = (d) => Buffer.from(d).toString("base64");
 const ftype = (s) => s.isFile() ? "file" : s.isDirectory() ? "directory" : s.isSymbolicLink() ? "symlink" : "other";
 const fileInfo = (p) => { const s = lstatSync(p); return { type: ftype(s), size: s.isDirectory() ? 0 : s.size, mtimeMs: s.mtimeMs }; };
@@ -117,6 +130,7 @@ async function runOnce() {
   const exitMsg = (id, rec) => { const base = { type:"exit", id, bytes: rec.bytes, lines: rec.lines }; return rec.code === null ? { ...base, code: null, signal: rec.signal } : { ...base, code: rec.code }; };
   for (;;) {
     const msg = await readMsg();
+    lastActivity = Date.now(); touchActivity();
     if (msg.type === "start") {
       const rec = { bytes: 0, lines: 0, outputFile: msg.outputFile, code: undefined, signal: undefined };
       procs.set(msg.id, rec);
@@ -167,6 +181,17 @@ async function runOnce() {
     else if (typeof msg.type === "string" && msg.type.startsWith("peer")) { sendMsg({ type:"peer", req: msg.req, ok:false, message:"worker: peer not implemented" }); }
     else if (msg.type === "hello-refused") { throw new Error("hello refused: " + msg.reason); }
   }
+}
+
+if (IDLE_MIN > 0) {
+  touchActivity();
+  setInterval(() => {
+    const idleMs = Date.now() - lastActivity;
+    if (idleMs > IDLE_MIN * 60000) {
+      log("backstop: idle " + Math.round(idleMs / 60000) + "min > " + IDLE_MIN + "min — exiting");
+      process.exit(0);
+    }
+  }, Math.min(30000, Math.max(10000, IDLE_MIN * 15000)));
 }
 
 for (;;) {

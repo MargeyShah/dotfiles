@@ -75,12 +75,50 @@ remove after).
 
 ## cashew
 
-No agent-made state changes. PENDING owner items (sheet at
-`.scratch/owner-prereqs-20261219.md` while the batch lives there): sleepy
-sudoers (`NOPASSWD: /usr/bin/systemctl suspend`) + linger. The machine was
-WOKE 2026-12-19 for the TS-6 validation window — power state only; it
-idle-suspends on its own ~15-min policy, and once the owner's sudoers line
-lands, `sleepy cashew` works end-to-end.
+### 2026-12-19 — cashew-ctr container worker (kit-provisioned)
+- Change: systemd user unit `~/.config/systemd/user/oc-worker-cashew-ctr.service`
+  (enabled + started; delay-mode sleep guard); image `oc-worker-base:latest`
+  REBUILT (`--rebuild` — the Dec 18 v1 image predates the backstop worker
+  code); seed `~/.config/opencode/seeds/cashew-ctr` + home pairing REUSED
+  (Dec 18 identities). Kit staged from Pistachio via scp (cashew's repo
+  checkout is diverged — see note below — so provision ran from a mirror).
+- Why: container-worker fleet completion (kit proven on pine + pistachio);
+  podman runtime (rootless — provisioning needed NO sudo).
+- Verified: unit active, guard held, connected on first dial, online,
+  job round-trip OK (x86_64).
+- Uninstall:
+  ```sh
+  systemctl --user disable --now oc-worker-cashew-ctr
+  rm ~/.config/systemd/user/oc-worker-cashew-ctr.service
+  systemctl --user daemon-reload
+  podman rmi oc-worker-base:latest   # ASK first
+  rm ~/.config/opencode/seeds/cashew-ctr
+  # home side: opencode machine remove cashew-ctr
+  ```
+
+### 2026-12-19 — sudo broken by a malformed sudoers file (owner command)
+- State: `/etc/sudoers.d/w` holds the suspend rule SPLIT OVER TWO LINES
+  (paste artifact) with a truncated filename; sudo aborts every command
+  (syntax error, fail-closed). The intended `wake-api-suspend` file is
+  absent. Linger is already yes.
+- The fix needs the owner at the console (no remote root path — sudo is
+  the root path, and it is dead):
+  ```sh
+  # at the cashew console: su - (root pw) or pkexec su -
+  rm /etc/sudoers.d/w
+  echo 'margey ALL=(root) NOPASSWD: /usr/bin/systemctl suspend' |
+    tee /etc/sudoers.d/wake-api-suspend
+  chmod 440 /etc/sudoers.d/wake-api-suspend
+  visudo -c    # must report no errors
+  ```
+- Until fixed: `sleepy cashew` fails (registry sleep cmd = `sudo -n
+  systemctl suspend`).
+
+### Note — repo divergence (owner decision, NOT touched — D14)
+cashew `~/.scripts`: 9 ahead / 42 behind origin/main — the local commits
+are content-duplicates of squash-merged lane work (different SHAs).
+Convergence is the owner's call (`git rebase origin/main` drops
+duplicates when patch-ids match; inspect first).
 
 ## element-windows
 

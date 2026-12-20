@@ -12,11 +12,20 @@
       ansible.builtin.slurp:
         src: "{{ fleet_repo_dir }}/dotfiles/fleet/forbidden-terms"
       delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
-      run_once: true
       # rescue does NOT catch UNREACHABLE (the host drops out of the play —
       # container-caught 2026-19: server unreachable killed the converge,
       # rescued=0). ignore_unreachable keeps the host alive so the rescue
       # below actually runs — the fail-open this block exists for.
+      # NO run_once here: run_once + ignore_unreachable + unreachable is an
+      # ansible-core exit-code trap (tag-matrix-caught 2026-19, reproduced
+      # minimally): the recap stays clean (ignored=N failed=0 unreachable=0)
+      # yet ansible-playbook exits 2 — the fail-open keeps running but the
+      # CONVERGE exits non-zero, aborting every caller (post-push hook, CI).
+      # Without run_once the exit is 0 and the rescue still runs. Cost: one
+      # slurp per host instead of one per converge (small file, rare event —
+      # and per-host sync is the old path's shape anyway). run_once +
+      # register itself propagates fine (verified) — the trap is exit-code
+      # only.
       ignore_unreachable: true
       register: forbidden_slurp
 
@@ -45,11 +54,12 @@
   ansible.builtin.slurp:
     src: "{{ fleet_repo_dir }}/docs/opencode-heals.md"
   delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
-  run_once: true
   # Same UNREACHABLE trap as the forbidden-terms slurp above: failed_when
   # does NOT catch UNREACHABLE (the host drops out of the play), so a
   # down/asleep server would kill the converge instead of failing open —
-  # the merge guard below already skips on missing content.
+  # the merge guard below already skips on missing content. NO run_once:
+  # same exit-code trap as above (run_once + ignore_unreachable +
+  # unreachable -> recap clean, exit 2).
   ignore_unreachable: true
   register: heals_server_slurp
   failed_when: false

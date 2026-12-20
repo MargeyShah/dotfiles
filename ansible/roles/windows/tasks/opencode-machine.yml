@@ -1,0 +1,187 @@
+---
+# opencode-machine.yml — the node's opencode machine setup (owner 2026-20:
+# "all the setup we do currently for windows hosts for opencode machines...
+# if host is not an LLM host then it would be a machine target to offload
+# work"). GATE: 'llm' not in group_names (group_vars/llm.yml: LLM hosts are
+# never machine targets) + fleet_windows_opencode_machine. Dormant today:
+# the only windows node IS the LLM host.
+#
+# REPLACEMENT (owner principle 2026-20 — better ansible patterns replace
+# legacy): the Startup lnk -> hidden vbs -> renamed-powershell-exe supervisor
+# chain becomes ONE win_scheduled_task ("OpenCode Machine"). The chain's
+# pieces existed only to compensate for Startup-folder fragility, a closable
+# console window (0xC000013A lesson) and Task Manager visibility — the
+# scheduled task solves all three natively. opencode-machine.ps1's
+# crash-guarded pair-keeping loop (serve + machines worker) STAYS as the
+# task payload (owner-tested logic; PS 5.1). The renamed-exe trick is gone
+# by design: the task is visible in Task Scheduler under its name.
+
+# Gate shape: every task below carries `when: ['llm' not in group_names,
+# fleet_windows_opencode_machine]` — LLM hosts skip the whole file (they are
+# never machine targets; group_vars/llm.yml fleet_provision=false already
+# excludes them from the role today — the task-level gate is the belt).
+
+- name: legacy supervisor chain removed (lnk -> vbs -> renamed exe;
+  #  best effort — fresh nodes have none; migrated nodes get the cleanup)
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ fleet_win_userprofile }}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\OpenCode Machine.lnk"
+    - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachineHidden.vbs"
+    - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachine.exe"
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: lib.sh constants derived (OPENCODE_WIN_PORT + CORS — single source,
+  #  setup/lib.sh section 1; DRY: no parallel ansible copy of the lists.
+  #  Two-step double-quoted set_facts — the folded-chain variant mis-resolves
+  #  the regex escapes (container-caught 2026-20); each step YAML-unescapes
+  #  \\ -> \ exactly once.)
+  ansible.builtin.set_fact:
+    fleet_win_oc_port: "{{ lib_sh | regex_search('OPENCODE_WIN_PORT=(\\d+)', '\\1') | first }}"
+    fleet_win_oc_cors_raw: "{{ lib_sh | regex_search('OPENCODE_CORS_ORIGINS=\\([\\s\\S]*?\\)') }}"
+  vars:
+    lib_sh: "{{ lookup('ansible.builtin.file', fleet_repo_root ~ '/setup/lib.sh') }}"
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: lib.sh constants — CORS origins extracted
+  ansible.builtin.set_fact:
+    fleet_win_oc_cors: "{{ fleet_win_oc_cors_raw | regex_findall('\"([^\"]+)\"') }}"
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: lib.sh constants found (loud fail on pattern drift)
+  ansible.builtin.assert:
+    that:
+      - fleet_win_oc_port | default('') != ''
+      - fleet_win_oc_cors | default([]) | length > 0
+    fail_msg: >-
+      OPENCODE_WIN_PORT / OPENCODE_CORS_ORIGINS not found in setup/lib.sh —
+      the constants section moved? Update roles/windows/tasks/opencode-machine.yml.
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: Node.js LTS present (npm prerequisite for the CLI)
+  ansible.windows.win_command:
+    cmd: winget list -e --id OpenJS.NodeJS.LTS --accept-source-agreements
+  register: win_node_check
+  failed_when: false
+  changed_when: false
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: Node.js LTS installed (headless machine scope)
+  ansible.windows.win_command:
+    cmd: winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements --scope machine
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+    - "'No installed package' in win_node_check.stdout | default('') or 'No match' in win_node_check.stdout | default('')"
+  tags: [windows]
+
+- name: opencode config copied (repo = single source; old-path copy list)
+  ansible.windows.win_copy:
+    src: "{{ fleet_repo_root }}/dotfiles/.config/opencode/{{ item }}"
+    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\{{ item }}"
+  loop:
+    - opencode.json
+    - commands
+    - skills
+    - oh-my-opencode-slim
+    - plugins
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: supervisor payload copied (machine-worker.mjs + opencode-machine.ps1)
+  ansible.windows.win_copy:
+    src: "{{ fleet_repo_root }}/setup/opencode/{{ item }}"
+    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\{{ item }}"
+  loop:
+    - machine-worker.mjs
+    - opencode-machine.ps1
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: opencode CLI kept current (npm — how the node already installs it)
+  ansible.windows.win_shell:
+    cmd: npm install -g "@opencode/cli@latest"
+  register: win_npm_cli
+  changed_when: "'added' in win_npm_cli.stdout | default('') or 'changed' in win_npm_cli.stdout | default('')"
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: service.json — existing password kept (never rotate) or generated
+  ansible.windows.win_shell:
+    cmd: |
+      $cfg = Join-Path $env:USERPROFILE '.config\opencode'
+      $svc = Join-Path $cfg 'service.json'
+      if (Test-Path $svc) {
+        $j = Get-Content $svc -Raw | ConvertFrom-Json
+        if ($j.password) { Write-Output $j.password; exit 0 }
+      }
+      $b = New-Object byte[] 32
+      [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+      Write-Output ([Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_'))
+  register: win_oc_pw
+  no_log: true
+  changed_when: false
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: service.json written (bind 0.0.0.0:port — the node's managed server;
+  #  secret material: no_log on the write; ACL hardening = Phase-2 secrets
+  #  scope, mirroring the Linux role's documented gap)
+  ansible.windows.win_copy:
+    content: |
+      {"hostname":"0.0.0.0","port":{{ fleet_win_oc_port }},"password":"{{ win_oc_pw.stdout | trim }}","cors":[{{ fleet_win_oc_cors | map('to_json') | join(',') }}]}
+    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\service.json"
+  no_log: true
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]
+
+- name: OpenCode Machine scheduled task (replaces the Startup chain)
+  ansible.windows.win_scheduled_task:
+    name: OpenCode Machine
+    description: >-
+      Keeps `opencode serve --service` + the machines worker up (crash-
+      guarded loop in opencode-machine.ps1). Replaces the legacy Startup
+      lnk -> hidden vbs -> renamed-exe chain (owner principle 2026-20).
+    actions:
+      - path: powershell.exe
+        arguments: >-
+          -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden
+          -File "{{ fleet_win_userprofile }}\.config\opencode\opencode-machine.ps1"
+    triggers:
+      - type: onlogon
+    # Logon-context task: the npm CLI + config live in the user profile —
+    # same context as the old Startup chain. No restart-on-failure policy:
+    # opencode-machine.ps1's internal crash guard IS the supervisor.
+    # REVIEW NOTE (no Windows test target in fleet): verify the trigger
+    # schema + "run only when user is logged on" principal on first run
+    # (docs/windows-provisioning.md checklist).
+  when:
+    - "'llm' not in group_names"
+    - fleet_windows_opencode_machine | bool
+  tags: [windows]

@@ -48,6 +48,9 @@ ansible/
     opencode/              CLI + systemd-user/launchd service
     server/ desktop/ disney/   profile lanes (fleet_profile)
     family_ubuntu/ family_bazzite/ family_wsl/ family_mac/   family lanes
+    windows/                 Windows node lane (HOSTS_WINDOWS; sshd/git/apps/
+                             SMB/EmuDeck/opencode-machine — docs/
+                             windows-provisioning.md)
     restore/               NAS backup pull — dry-run default, --delete opt-in
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
@@ -210,8 +213,9 @@ UNCOMMITTED overlay).
 | disney | poetry, kitty, devx taps (overlay), awscli (work-device scope — owner ruling 2026-19) | install_disney |
 | family_ubuntu | snap removal | remove_snap |
 | family_bazzite | host zsh, podman check, flameshot portal, fstab, distrobox container | bazzite_core |
-| family_wsl | SKELETON — see gaps | wsl_* functions |
+| family_wsl | distro version/LTS report vs `fleet_latest_ubuntu` + opt-in in-place upgrade (`wsl_upgrade` tag); Windows side = windows lane | wsl_* functions (Windows side) |
 | family_mac | brew sanity | app_brew tail |
+| windows | Windows node: sshd convention + mesh keys, git signing + GitHub registration, winget/release apps, SMB mappings (win_mapped_drive), EmuDeck fixes + checker, opencode-machine scheduled task (non-LLM only) — docs/windows-provisioning.md | wsl_inbound_ssh / wsl_outbound_ssh / wsl_outbound_opencode (Windows side) |
 
 Profile lanes gate on `fleet_profile` (group defaults: server->server,
 work_mac->disney, mac/linux->desktop, wsl/llm->dotfiles); family lanes gate
@@ -233,12 +237,16 @@ never on env.zsh (DRY).
 
 ### Gaps (honest — not migrated, by decision)
 
-- **WSL Windows-side provisioning** (inbound sshd + netsh portproxy with
-  UAC, outbound mesh/git/opencode to the Windows node): needs elevation on
-  the Windows host + a two-host play shape. The only WSL roster host today
-  is an LLM host (never allocated) — no eligible target exists; the lane
-  returns as an `ansible.windows`-based native lane when a non-LLM WSL box
-  joins. `roles/family_wsl` is a documented skeleton.
+- **WSL Windows-side provisioning**: MIGRATED — the native `ansible.windows`
+  lane is `roles/windows` (HOSTS_WINDOWS roster; docs/windows-provisioning.md),
+  covering sshd convention + mesh, git signing, winget/release apps, SMB
+  mappings, EmuDeck fixes, and the opencode-machine scheduled task (which
+  REPLACES the Startup lnk -> vbs -> renamed-exe chain — owner principle:
+  better ansible patterns replace legacy). DORMANT until a non-LLM Windows
+  box joins (the only roster host today is the LLM host). Remaining manual
+  bridge: NAT-mode portproxy setup (no module exists; mirrored-mode boxes —
+  today's shape — need none; docs/windows-provisioning.md). `roles/family_wsl`
+  keeps the distro-side version/LTS posture (report + opt-in upgrade).
 - **Bazzite extras tier** (AppImage integration + Decky plugin store):
   owner-image-specific, interactive-adjacent; `fleet_bazzite_extras` default
   false. The ujust system extras (wol/boot-windows/virtualization/input
@@ -339,6 +347,14 @@ deprovision pass therefore cannot target it by name: list it in
 inventory entries (add_host) and dials them over mesh ssh (IdentitiesOnly,
 strict host-key checking — a reinstalled box with a changed key fails
 loudly; investigate, don't bypass).
+
+Windows targets: add `ansible_shell_type: powershell` to the entry — that
+signal routes the target to the `deprovision_windows` role (the unix body's
+python/bash tasks cannot run on Windows) AND joins it to the windows group,
+so the lane tables (group_vars/windows.yml) resolve on the ad-hoc target.
+Order inside the windows role: userland first, sshd/key material last — the
+deprovision connection IS ssh :22; the built-in firewall rule is never
+removed (the lane created none). Full checklist: docs/windows-provisioning.md.
 
 Worked example — decommissioning a box:
 

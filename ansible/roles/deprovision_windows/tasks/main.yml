@@ -1,0 +1,201 @@
+---
+# roles/deprovision_windows — full reversal of the roles/windows artifacts
+# (setup.yml gates the role on fleet_family == 'windows'; the unix deprovision
+# role is gated != 'windows' — the two never mix: the unix body's python
+# modules and bash tasks cannot run on a Windows target).
+#
+# Ad-hoc inventory: fleet_deprovision_hosts entries for windows targets carry
+# ansible_shell_type: powershell — that signal ALSO joins the target to the
+# windows group (add_host task), so the lane tables (group_vars/windows.yml)
+# resolve on ad-hoc targets.
+#
+# ORDER: userland first, sshd/key material last — never sever the transport
+# mid-run (the deprovision connection IS ssh :22). The built-in OpenSSH
+# firewall rule is NOT removed (the provisioning lane created none; removing
+# a rule the fleet dials through is the documented gotcha). sshd is left
+# running (mirrors the Linux deprovision: key material is gated, the service
+# stays — repurposing a node is an owner checklist step).
+
+- name: "[windows] user profile dir resolved (shared fact)"
+  ansible.windows.win_shell:
+    cmd: echo $env:USERPROFILE
+  register: win_deprov_userprofile_raw
+  changed_when: false
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] fleet_win_userprofile fact"
+  ansible.builtin.set_fact:
+    fleet_win_userprofile: "{{ win_deprov_userprofile_raw.stdout | trim }}"
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] OpenCode Machine scheduled task removed"
+  ansible.windows.win_scheduled_task:
+    name: OpenCode Machine
+    state: absent
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] legacy supervisor chain removed (best effort)"
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ fleet_win_userprofile }}\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\OpenCode Machine.lnk"
+    - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachineHidden.vbs"
+    - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachine.exe"
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] opencode config copies removed (exactly what the lane copied)"
+  ansible.windows.win_file:
+    path: "{{ fleet_win_userprofile }}\\.config\\opencode\\{{ item }}"
+    state: absent
+  loop:
+    - opencode.json
+    - commands
+    - skills
+    - oh-my-opencode-slim
+    - plugins
+    - machine-worker.mjs
+    - opencode-machine.ps1
+    - service.json   # holds the server password — gone with the machine
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] opencode CLI uninstalled (gated — fleet_deprovision_packages)"
+  ansible.windows.win_shell:
+    cmd: npm uninstall -g "@opencode/cli"
+  when:
+    - fleet_family == 'windows'
+    - fleet_deprovision_packages | bool
+  changed_when: true
+  tags: [deprovision]
+
+- name: "[windows] emudeck fix reverted BEFORE staging removal (the script's -Uninstall)"
+  ansible.windows.win_shell:
+    cmd: "& '{{ fleet_win_userprofile }}\\.emudeck-staging\\emudeck-windows-fix.ps1' -Uninstall"
+  when:
+    - fleet_family == 'windows'
+    - fleet_windows_emudeck_installed | bool
+  changed_when: true
+  tags: [deprovision]
+
+- name: "[windows] winget apps uninstalled (gated — fleet_deprovision_packages)"
+  ansible.windows.win_command:
+    cmd: >-
+      winget uninstall -e --id {{ item.id }} --silent
+      {%- if item.source is defined %} --source {{ item.source }}{% endif %}
+  loop: "{{ fleet_windows_apps_headless + fleet_windows_apps_interactive }}"
+  loop_control:
+    label: "{{ item.id }}"
+  # rc 0 = removed (changed, default semantics); rc != 0 = already gone /
+  # never installed (failed_when false — not a deprovision failure).
+  failed_when: false
+  when:
+    - fleet_family == 'windows'
+    - fleet_deprovision_packages | bool
+  tags: [deprovision]
+
+- name: "[windows] release-asset portable dirs removed"
+  ansible.windows.win_file:
+    path: "{{ fleet_win_userprofile }}\\AppData\\Local\\Programs\\{{ item.name }}"
+    state: absent
+  loop: "{{ fleet_windows_release_apps }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+  # wizardchat's silent-installer uninstall string is registry-dependent —
+  # checklist step (owner removes via Settings > Apps if the node is being
+  # repurposed, not decommissioned).
+
+- name: "[windows] app staging + emudeck staging dirs removed"
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ fleet_win_userprofile }}\\AppData\\Local\\Temp\\fleet-windows-apps"
+    - "{{ fleet_win_userprofile }}\\.emudeck-staging"
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] SMB mappings removed (letter-only — drift-safe for a leaving host)"
+  ansible.windows.win_mapped_drive:
+    letter: "{{ item.letter }}"
+    state: absent
+  loop: "{{ fleet_windows_smb_mappings }}"
+  loop_control:
+    label: "{{ item.letter }}"
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] cmdkey entries deleted (no_log)"
+  ansible.windows.win_shell:
+    cmd: cmdkey /delete:{{ item.server }}
+  loop: "{{ fleet_windows_smb_credentials }}"
+  loop_control:
+    label: "{{ item.server }}"
+  no_log: true
+  changed_when: false
+  failed_when: false   # never stored = fine
+  when: fleet_family == 'windows'
+  tags: [deprovision]
+
+- name: "[windows] git signing config unset (gated — fleet_deprovision_keys)"
+  ansible.windows.win_shell:
+    cmd: |
+      foreach ($k in @('user.email','gpg.format','user.signingkey','commit.gpgsign','gpg.ssh.allowedSignersFile')) {
+        git config --global --unset $k 2>$null
+      }
+      Write-Output 'DONE'
+  when:
+    - fleet_family == 'windows'
+    - fleet_deprovision_keys | bool
+  changed_when: true
+  tags: [deprovision]
+
+- name: "[windows] authorized_keys mesh lines removed (gated — fleet_deprovision_keys)"
+  ansible.windows.win_lineinfile:
+    path: "{{ fleet_win_userprofile }}\\.ssh\\authorized_keys"
+    line: "{{ item }}"
+    state: absent
+  loop: "{{ lookup('ansible.builtin.file', fleet_repo_root ~ '/dotfiles/ssh/authorized_keys').splitlines()
+             | reject('match', '\\s*#') | reject('match', '^\\s*$') | list }}"
+  loop_control:
+    label: "{{ item | truncate(48) }}"
+  when:
+    - fleet_family == 'windows'
+    - fleet_deprovision_keys | bool
+  tags: [deprovision]
+
+- name: "[windows] key material + allowed_signers removed (gated — fleet_deprovision_keys)"
+  ansible.windows.win_file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_mesh"
+    - "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_mesh.pub"
+    - "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_github_{{ fleet_git_email.split('@')[0].split('+')[-1] | lower }}"
+    - "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_github_{{ fleet_git_email.split('@')[0].split('+')[-1] | lower }}.pub"
+    - "{{ fleet_win_userprofile }}\\.ssh\\allowed_signers"
+  when:
+    - fleet_family == 'windows'
+    - fleet_deprovision_keys | bool
+  tags: [deprovision]
+
+- name: "[windows] sshd_config restored from the lane's backup (if present)"
+  ansible.windows.win_shell:
+    cmd: |
+      $cfg = Join-Path $env:ProgramData 'ssh\sshd_config'
+      if (Test-Path "$cfg.bak") {
+        Stop-Service sshd -ErrorAction SilentlyContinue
+        Copy-Item "$cfg.bak" $cfg -Force
+        Start-Service sshd -ErrorAction SilentlyContinue
+        Write-Output 'CHANGED'
+      } else { Write-Output 'NOBACKUP' }
+  register: win_deprov_sshd_restore
+  changed_when: "'CHANGED' in win_deprov_sshd_restore.stdout"
+  when: fleet_family == 'windows'
+  tags: [deprovision]

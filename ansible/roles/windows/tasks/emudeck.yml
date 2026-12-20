@@ -1,0 +1,48 @@
+---
+# emudeck.yml — EmuDeck fixes + verification (owner 2026-20: "emudeck with
+# our emudeck fixes that go in"). The official installer is INTERACTIVE
+# (Easy/Custom, not on winget) — owner-present step (checklist): the lane
+# preps (SMB mappings run first — the fix reuses the mapped drive), the
+# owner installs once and flips fleet_windows_emudeck_installed, then the
+# lane applies setup/emudeck/emudeck-windows-fix.ps1 (-Install) and runs
+# setup/emudeck/emudeck-windows-check.ps1 as the proof (22 OK / 3 LIMITATION
+# pass criteria). The ps1 scripts STAY owner-tested logic — the lane
+# orchestrates, never replaces (marketplace-modules principle).
+# EmuDeck itself is owner-managed: deprovision runs the fix script's
+# -Uninstall switch (profile-block revert); the app uninstall is a
+# checklist step.
+
+- name: emudeck scripts staged
+  ansible.windows.win_copy:
+    src: "{{ fleet_repo_root }}/setup/emudeck/{{ item }}"
+    dest: "{{ fleet_win_userprofile }}\\.emudeck-staging\\{{ item }}"
+  loop:
+    - emudeck-windows-fix.ps1
+    - emudeck-windows-check.ps1
+  when: fleet_windows_emudeck_installed | bool
+  tags: [windows]
+
+- name: emudeck fix applied (-Install — marker-block idempotent; re-asserted
+  #  every converge: EmuDeck regenerates settings.ps1, the profile block
+  #  re-applies the patch before every launcher)
+  ansible.windows.win_shell:
+    cmd: "& '{{ fleet_win_userprofile }}\\.emudeck-staging\\emudeck-windows-fix.ps1' -Install"
+  when: fleet_windows_emudeck_installed | bool
+  # The fix is re-asserted on every converge by design (the script's own
+  # idempotency is the marker block) — honest reporting lives in the checker.
+  changed_when: true
+  tags: [windows]
+
+- name: emudeck verification checker (22 OK / 3 LIMITATION criteria)
+  ansible.windows.win_shell:
+    cmd: "& '{{ fleet_win_userprofile }}\\.emudeck-staging\\emudeck-windows-check.ps1'"
+  register: win_emudeck_check
+  changed_when: false
+  when: fleet_windows_emudeck_installed | bool
+  tags: [windows]
+
+- name: emudeck verification report
+  ansible.builtin.debug:
+    msg: "{{ win_emudeck_check.stdout_lines | default(['checker skipped (flag false)']) }}"
+  when: fleet_windows_emudeck_installed | bool
+  tags: [windows]

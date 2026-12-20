@@ -74,6 +74,14 @@ fleet_kubectl_version: "v1.37"
 # Fleet commit email — a GitHub no-reply address, NEVER a real one (AGENTS.md).
 # Only applied on known hosts (is_known_host gate in the ssh role).
 fleet_git_email: "101950039+MargeyShah@users.noreply.github.com"
+# Latest Ubuntu LTS the fleet converges toward (WSL distro posture — owner
+# 2026-20). Single declared constant (AGENTS.md convention: "ubuntu:26.04 as
+# of 2026-12"); the family_wsl lane REPORTS distro drift against it and the
+# in-place upgrade is opt-in (fleet_wsl_upgrade below + wsl_upgrade tag).
+fleet_latest_ubuntu: "26.04"
+# Gated risky class (default false): in-place do-release-upgrade on WSL
+# distros. Report-by-default is the lane's posture; acting is the owner's.
+fleet_wsl_upgrade: false
 
 # ---------- Feature flags ----------------------------------------------------
 # (GUI-apps-in-container is enforced at the play level: the desktop role
@@ -170,6 +178,10 @@ fleet_dotfile_links:
 #       ansible_host: 192.168.0.42   # optional; default = name
 #       ansible_user: margey         # optional; default = control user
 #       ansible_connection: local   # optional; default = ssh (test smokes)
+#       ansible_shell_type: powershell  # optional; WINDOWS targets only
+#                                       # (win_* modules over ssh — the
+#                                       #   windows deprovision section needs
+#                                       #   it; Linux/mac omit it)
 fleet_deprovision_hosts: []
 
 # Gated destructive classes (deprovision only; default false):

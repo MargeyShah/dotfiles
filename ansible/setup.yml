@@ -94,7 +94,7 @@
   pre_tasks:
     - name: Gather facts (provisioning lanes only)
       ansible.builtin.setup:
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # Family/context facts live in the shared task file (the deprovision
     # play needs them too — single source, DRY). Static import (not
@@ -103,7 +103,7 @@
     # tags apply to the inner task.
     - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
       ansible.builtin.import_tasks: tasks/family-facts.yml
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
     # 3): apt arch lines must match dpkg, or gh/docker-ce become uninstallable.
@@ -112,8 +112,9 @@
         cmd: dpkg --print-architecture
       register: fleet_dpkg_arch_cmd
       changed_when: false
-      when: fleet_family != 'mac'
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      # dpkg does not exist on Windows targets (windows lane).
+      when: fleet_family not in ['mac', 'windows']
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
   roles:
     # --- always-on lanes (every converged host) ---
@@ -162,6 +163,10 @@
     - role: family_mac
       when: fleet_provision | bool and (fleet_family == 'mac')
       tags: [family_mac, provisioning]
+    # --- windows node lane (HOSTS_WINDOWS roster; family fact = Windows NT) --
+    - role: windows
+      when: fleet_provision | bool and (fleet_family == 'windows')
+      tags: [windows, provisioning]
 
 - name: Restore pass — pull the NAS backup home (opt-in via --tags restore)
   hosts: all
@@ -218,10 +223,17 @@
         ansible_host: "{{ item.ansible_host | default(item.name) }}"
         ansible_user: "{{ item.ansible_user | default(lookup('env', 'USER')) }}"
         ansible_connection: "{{ item.ansible_connection | default('ssh') }}"
+        # Windows targets need the powershell shell type (win_* modules over
+        # ssh); Linux/mac targets omit it (plugin default).
+        ansible_shell_type: "{{ item.ansible_shell_type | default(omit) }}"
         ansible_ssh_common_args: >-
           {{ item.ansible_ssh_common_args
              | default('-i ' ~ lookup('env', 'HOME') ~ '/.ssh/id_ed25519_mesh -o IdentitiesOnly=yes') }}
-        groups: deprovision_targets
+        # Windows targets (shell-type signal) ALSO join the windows group —
+        # group_vars/windows.yml (lane tables) must resolve on ad-hoc targets.
+        groups: >-
+          {{ ['deprovision_targets']
+             + (['windows'] if item.ansible_shell_type | default('') == 'powershell' else []) }}
       loop: "{{ fleet_deprovision_hosts }}"
       loop_control:
         label: "{{ item.name }}"
@@ -245,5 +257,13 @@
   roles:
     # Role-level tag propagates to every task in the role. The play only
     # matches when add_host ran (= --tags deprovision was given).
+    # Unix body vs Windows body: the two never mix — the unix tasks (python
+    # modules, bash tasks) cannot run on a Windows target, and the windows
+    # role needs group_vars/windows.yml (ad-hoc windows targets join the
+    # windows group via the add_host task's shell-type signal).
     - role: deprovision
+      when: fleet_family != 'windows'
+      tags: [deprovision]
+    - role: deprovision_windows
+      when: fleet_family == 'windows'
       tags: [deprovision]

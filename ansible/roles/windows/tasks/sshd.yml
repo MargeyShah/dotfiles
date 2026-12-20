@@ -1,0 +1,59 @@
+---
+# sshd.yml — Windows sshd convention + fleet mesh keys.
+# Mirrors the old path's wsl_inbound_ssh hardening: the stock
+# `Match Group administrators` split is REMOVED (fleet convention: one
+# authorized_keys for every user — the old path does the same with a
+# buffered Get-Content/Where-Object/Set-Content rewrite + service restart).
+# Firewall: the built-in OpenSSH Server rule is left alone (the lane creates
+# nothing firewall-wise; deprovision removes nothing it did not create —
+# never sever the rule the fleet dials through).
+
+- name: OpenSSH Server capability present
+  ansible.windows.win_optional_feature:
+    name: OpenSSH.Server
+    state: present
+  tags: [windows]
+
+- name: sshd service running + automatic
+  ansible.windows.win_service:
+    name: sshd
+    state: started
+    start_mode: auto
+  tags: [windows]
+
+- name: sshd_config — stock admin-split block absent (fleet convention)
+  # Buffered rewrite (Get-Content | Set-Content on the same file fails on
+  # Windows — the old path's lesson). Backup first; sshd restarted after
+  # (established sessions survive — sshd forks per connection; the old path
+  # does the same mid-flow).
+  ansible.windows.win_shell:
+    cmd: |
+      $cfg = Join-Path $env:ProgramData 'ssh\sshd_config'
+      if (Select-String -Path $cfg -Pattern 'Match Group administrators' -SimpleMatch -Quiet) {
+        Stop-Service sshd -ErrorAction SilentlyContinue
+        Copy-Item $cfg "$cfg.bak" -Force
+        $lines = Get-Content $cfg | Where-Object {
+          $_ -notmatch 'Match Group administrators' -and
+          $_ -notmatch '^[ \t]*AuthorizedKeysFile[ \t]+__PROGRAMDATA__/ssh/administrators_authorized_keys'
+        }
+        Set-Content -Path $cfg -Value $lines
+        Start-Service sshd -ErrorAction SilentlyContinue
+        Write-Output 'CHANGED'
+      } else {
+        Write-Output 'NOCHANGE'
+      }
+  register: win_sshd_config
+  changed_when: "'CHANGED' in win_sshd_config.stdout"
+  tags: [windows]
+
+- name: mesh authorized_keys (repo source — append-only, local entries kept)
+  ansible.windows.win_lineinfile:
+    path: "{{ fleet_win_userprofile }}\\.ssh\\authorized_keys"
+    line: "{{ item }}"
+    create: true
+    state: present
+  loop: "{{ lookup('ansible.builtin.file', fleet_repo_root ~ '/dotfiles/ssh/authorized_keys').splitlines()
+             | reject('match', '\\s*#') | reject('match', '^\\s*$') | list }}"
+  loop_control:
+    label: "{{ item | truncate(48) }}"
+  tags: [windows]

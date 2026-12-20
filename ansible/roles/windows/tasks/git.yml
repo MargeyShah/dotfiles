@@ -1,0 +1,93 @@
+---
+# git.yml — git identity + commit signing on the Windows node (mirrors the
+# old path's wsl_outbound_ssh git section: fleet signing convention —
+# user.email from fleet_git_email, gpg.format ssh, signingkey = the node's
+# GIT key, commit.gpgsign, allowedSignersFile; user.name is NEVER set —
+# same rationale as the old path). GitHub registration rides the same
+# convention (auth + signing keys — gh runs on the control node).
+
+- name: git account (derived from fleet_git_email — DRY, no parallel list)
+  ansible.builtin.set_fact:
+    fleet_win_git_account: "{{ fleet_git_email.split('@')[0].split('+')[-1] | lower }}"
+  tags: [windows]
+
+- name: mesh key present (ed25519, fleet comment convention)
+  ansible.windows.win_shell:
+    cmd: ssh-keygen -t ed25519 -N '""' -C "margey@$env:COMPUTERNAME" -f "{{ fleet_win_userprofile }}\.ssh\id_ed25519_mesh"
+    creates: "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_mesh"
+  changed_when: true
+  tags: [windows]
+
+- name: GIT key present (ed25519 — never the mesh key on GitHub)
+  ansible.windows.win_shell:
+    cmd: ssh-keygen -t ed25519 -N '""' -C "github:{{ fleet_win_git_account }}@$env:COMPUTERNAME" -f "{{ fleet_win_userprofile }}\.ssh\id_ed25519_github_{{ fleet_win_git_account }}"
+    creates: "{{ fleet_win_userprofile }}\\.ssh\\id_ed25519_github_{{ fleet_win_git_account }}"
+  changed_when: true
+  tags: [windows]
+
+- name: git signing config (idempotent — CHANGED only on a real diff;
+  #  node-resolved paths — never the control node's env)
+  ansible.windows.win_shell:
+    cmd: |
+      $ssh = Join-Path $env:USERPROFILE '.ssh'
+      $key = (Join-Path $ssh "id_ed25519_github_{{ fleet_win_git_account }}") -replace '\\','/'
+      $signers = (Join-Path $ssh 'allowed_signers') -replace '\\','/'
+      $changed = $false
+      function Set-IfDiff([string]$k, [string]$v) {
+        $cur = git config --global --get $k 2>$null
+        if ($cur -ne $v) { git config --global $k $v; $script:changed = $true }
+      }
+      Set-IfDiff 'user.email' '{{ fleet_git_email }}'
+      Set-IfDiff 'gpg.format' 'ssh'
+      Set-IfDiff 'user.signingkey' $key
+      Set-IfDiff 'commit.gpgsign' 'true'
+      Set-IfDiff 'gpg.ssh.allowedSignersFile' $signers
+      if ($changed) { Write-Output 'CHANGED' } else { Write-Output 'NOCHANGE' }
+  register: win_git_config
+  changed_when: "'CHANGED' in win_git_config.stdout"
+  tags: [windows]
+
+- name: allowed_signers — GIT pubkey appended (idempotent grep)
+  ansible.windows.win_shell:
+    cmd: |
+      $ssh = Join-Path $env:USERPROFILE '.ssh'
+      $pub = (Get-Content (Join-Path $ssh 'id_ed25519_github_{{ fleet_win_git_account }}.pub') -Raw).Trim()
+      if (-not (Test-Path (Join-Path $ssh 'allowed_signers'))) { New-Item -ItemType File (Join-Path $ssh 'allowed_signers') -Force | Out-Null }
+      if (-not (Select-String -Path (Join-Path $ssh 'allowed_signers') -SimpleMatch -Pattern $pub -Quiet)) {
+        Add-Content (Join-Path $ssh 'allowed_signers') $pub
+        Write-Output 'CHANGED'
+      } else { Write-Output 'NOCHANGE' }
+  register: win_allowed_signers
+  changed_when: "'CHANGED' in win_allowed_signers.stdout"
+  tags: [windows]
+
+- name: GIT pubkey content (for control-node GitHub registration)
+  ansible.windows.win_shell:
+    cmd: Get-Content (Join-Path $env:USERPROFILE '.ssh\id_ed25519_github_{{ fleet_win_git_account }}.pub') -Raw
+  register: win_git_pub
+  changed_when: false
+  tags: [windows, sshkeys]
+
+- name: GitHub registration (auth + signing — gh on the control node)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      pub="{{ win_git_pub.stdout | trim }}"
+      [ -z "$pub" ] && { echo "empty pubkey — node key missing?"; exit 1; }
+      fp="$(ssh-keygen -lf - <<<"$pub" | awk '{print $2}')"
+      if gh ssh-key list 2>/dev/null | grep -q "$fp"; then
+        echo NOCHANGE
+      else
+        tmp="$(mktemp)"
+        printf '%s\n' "$pub" > "$tmp"
+        gh ssh-key add "$tmp"
+        gh ssh-key add "$tmp" --type signing
+        rm -f "$tmp"
+        echo CHANGED
+      fi
+  delegate_to: localhost
+  register: win_gh_register
+  changed_when: "'CHANGED' in win_gh_register.stdout"
+  when:
+    - fleet_windows_github_register | default(true) | bool
+  tags: [windows, sshkeys]

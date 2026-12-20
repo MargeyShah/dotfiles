@@ -1,0 +1,17 @@
+---
+# host_vars/Element-Windows — the WINDOWS NODE of the Element-Windows box
+# (dials :22 via the `Element-Windows element-windows` ssh-config block; the
+# WSL distro identity shares the hostname — HOSTS_WSL covers that one).
+#
+# Today: an LLM host (HOSTS_LLM) — group-level fleet_provision=false keeps
+# every lane dormant (owner: LLM hosts are never allocated). The windows
+# lane activates when a non-LLM windows box joins HOSTS_WINDOWS, or when
+# the owner explicitly converges this node.
+
+# SMB mappings (owner 2026-20): the myPlex share + NAS IP are documented in
+# setup/emudeck/README.md (cross-device narrative — that doc stays the
+# human reference; this table is the machine-readable source the lane
+# consumes, replacing the single-host hardcode). EmuDeck's settings fix
+# reuses the Z: mapping — SMB tasks run before emudeck tasks.
+fleet_windows_smb_mappings:
+  - { letter: Z, path: '\192.168.0.3\myPlex' }

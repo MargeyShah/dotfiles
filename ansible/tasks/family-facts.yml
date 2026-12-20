@@ -7,7 +7,8 @@
 - name: Detect fleet family + context facts (from ansible facts, never env.zsh)
   ansible.builtin.set_fact:
     fleet_family: >-
-      {{ 'mac' if ansible_os_family == 'Darwin'
+      {{ 'windows' if ansible_os_family == 'Windows NT'
+         else 'mac' if ansible_os_family == 'Darwin'
          else 'bazzite' if ansible_distribution == 'Bazzite'
          else 'wsl' if 'microsoft' in (ansible_kernel | lower)
          else 'ubuntu' }}

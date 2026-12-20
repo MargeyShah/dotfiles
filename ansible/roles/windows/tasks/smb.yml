@@ -1,0 +1,30 @@
+---
+# smb.yml — NAS share -> drive letter mappings (owner 2026-20: scalable,
+# replacing the single-host hardcode). win_mapped_drive (ansible.windows
+# >= 2.7): WNetAddConnection2W + UpdateProfile = persistent, reboot-stable;
+# check_mode supported; letter conflicts error loudly; drift-safe absent.
+# Credentials: cmdkey pre-seed once (owner-present; vault-stored; no_log) —
+# the mapping itself runs credential-less from Credential Manager. The SSH-
+# only lane never opens WinRM (win_credential's become-runas path — rejected
+# in design; owner ruling 2026-20).
+
+- name: NAS credential pre-seed (cmdkey — once, no_log, idempotent overwrite)
+  ansible.windows.win_shell:
+    cmd: cmdkey /add:{{ item.server }} /user:{{ item.user }} /pass:{{ item.password }}
+  loop: "{{ fleet_windows_smb_credentials }}"
+  loop_control:
+    label: "{{ item.server }}/{{ item.user }}"
+  no_log: true
+  changed_when: false
+  when: (fleet_windows_smb_credentials | length) > 0
+  tags: [windows]
+
+- name: share mappings (table-driven; letter must be free — conflict errors)
+  ansible.windows.win_mapped_drive:
+    letter: "{{ item.letter }}"
+    path: "{{ item.path }}"
+    state: present
+  loop: "{{ fleet_windows_smb_mappings }}"
+  loop_control:
+    label: "{{ item.letter }} -> {{ item.path }}"
+  tags: [windows]

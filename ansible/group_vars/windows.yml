@@ -1,0 +1,89 @@
+---
+# group_vars/windows.yml — HOSTS_WINDOWS roster group (fleet Windows nodes).
+#
+# CONNECTION SHAPE: ssh over the node's Windows sshd (:22 — the same sshd the
+# fleet dials today; mesh keys). ansible-core >= 2.18 supports Windows
+# targets over ssh officially (pinned 2.20.1); ansible_shell_type must match
+# the node's sshd DefaultShell — the lane's first task bootstraps
+# DefaultShell to powershell (cmd-safe raw `reg add` + reset_connection) so
+# this declaration holds. win_* modules (ansible.windows) execute via
+# powershell -EncodedCommand over this transport; Python-based modules
+# (ansible.builtin shell-family, community.general.*) do NOT run on Windows
+# targets — the lane is win_* only.
+ansible_connection: ssh
+ansible_shell_type: powershell
+
+# ---------- lane tables (fleet defaults; host_vars override per node) ------
+
+# winget apps (owner list 2026-20). Two classes:
+#   headless  — machine scope / silent-capable: installed on --tags windows.
+#   interactive — user scope / MSIX: winget is fragile in non-interactive
+#     sessions (MSIX per-user logon issues — winget-cli #256/#513/#1474/
+#     #6334/#6579); gated behind fleet_windows_interactive (owner-present
+#     runs only — docs/windows-provisioning.md).
+# IDs + scopes verified against a full winget-pkgs tree clone (2026-12-20).
+fleet_windows_apps_headless:
+  - { id: Valve.Steam,              scope: machine }
+  - { id: ElectronicArts.EADesktop, scope: machine }
+  - { id: Ubisoft.Connect,          scope: machine }
+  - { id: Mozilla.Firefox,          scope: machine }
+  - { id: mtkennerly.ludusavi,      scope: user }   # portable zip; no scope declared
+  - { id: ImputNet.Helium,          scope: user }   # nullsoft; no scope declared
+fleet_windows_apps_interactive:
+  - { id: Plex.Plexamp }
+  - { id: Discord.Discord }
+  - { id: ppy.osu }                # winget tracks the -lazer build under ppy.osu
+  - { id: Bitwarden.Bitwarden }    # MSIX (appx)
+  - { id: 9PFHDD62MXS1, source: msstore }  # Apple Music — Microsoft Store only
+# Owner-present flag: interactive-scope apps install only when true.
+fleet_windows_interactive: false
+
+# GitHub registration of the node's GIT key (auth + signing — gh runs on the
+# control node; idempotent fingerprint guard). Default true = converge
+# parity with the old path (wsl_outbound_ssh registers every pass).
+fleet_windows_github_register: true
+
+# Release-asset apps — self-distributed, NOT on winget-pkgs (full-tree
+# verified 2026-12-20; owner links 2026-20). Discovery via the latest-
+# release API/feed; install = zip-portable expand (user Programs dir, no
+# elevation) or silent installer. Asset patterns marked VERIFY fail loudly
+# at first run instead of guessing (checklist step).
+fleet_windows_release_apps:
+  - name: heronite
+    kind: zip-portable
+    latest_api: https://api.github.com/repos/RafaelGoulartB/Heronite/releases/latest
+    asset_pattern: 'Heronite-Portable-x86_64\.zip'
+  - name: wizardchat
+    kind: silent-installer
+    # GitLab releases.atom = machine-readable feed (the releases page is
+    # JS-rendered). Asset name VERIFY AT FIRST RUN (checklist): Tauri-
+    # convention NSIS setup exe assumed; no match -> loud fail, no guess.
+    latest_feed: https://gitlab.com/wizardchat/wizardchat/-/releases.atom
+    asset_pattern: 'WizardChat.*[xX]64.*[sS]etup\.exe'
+  - name: opencode-desktop
+    kind: zip-portable
+    update_api: https://opencode.ai/update/api/latest/desktop/opencode/
+    asset_pattern: 'opencode-desktop-win-x64\.zip'
+
+# SMB share -> drive letter mappings (win_mapped_drive — persistent via
+# UpdateProfile, reboot-stable; letter conflicts error loudly; drift-safe
+# absent). Per-host data lives in host_vars; fleet default empty.
+fleet_windows_smb_mappings: []
+
+# cmdkey pre-seed — NAS credential stored ONCE (owner-present session;
+# vault-stored; no_log). Mappings then run credential-less from the user's
+# Credential Manager (win_mapped_drive without username/password). Empty =
+# skip (open/guest shares need nothing).
+fleet_windows_smb_credentials: []   # [{ server, user, password }] — VAULT
+
+# EmuDeck: the official installer is interactive (Easy/Custom) and not on
+# winget — owner-present install step (docs/windows-provisioning.md
+# checklist). The lane preps (SMB mappings first), the owner installs once
+# and flips this flag; the fix + verification checker run when true.
+fleet_windows_emudeck_installed: false
+
+# opencode-machine on the node (win_scheduled_task — replaces the Startup
+# lnk -> vbs -> renamed-exe supervisor chain; owner principle 2026-20:
+# better ansible patterns replace legacy). Role task additionally gates
+# 'llm' not in group_names: LLM hosts are never machine targets (owner).
+fleet_windows_opencode_machine: true

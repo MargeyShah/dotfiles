@@ -25,3 +25,11 @@ collections:
   # community.crypto: openssh_keypair (fleet mesh identity generation).
   - name: community.crypto
     version: ">=2.0.0"
+  # ansible.windows: the windows lane (roles/windows) — win_* modules over
+  # ssh (official since ansible-core 2.18; pinned 2.20.1): win_scheduled_task,
+  # win_mapped_drive, win_service, win_optional_feature, win_lineinfile,
+  # win_get_url, win_uri, win_regedit, win_firewall_rule. NO winget module
+  # exists (ansible.windows#906 closed unmerged 2026-08) — the lane drives
+  # the winget CLI via win_command/win_shell.
+  - name: ansible.windows
+    version: ">=3.9.0"

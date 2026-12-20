@@ -1,0 +1,168 @@
+---
+# apps.yml — winget table + release-asset apps (owner list 2026-20).
+# No winget ansible module exists (ansible.windows#906 closed unmerged) —
+# the lane drives the winget CLI (owner preference: "ideally winget based").
+# winget is fragile in non-interactive sessions for MSIX/user-scope packages
+# (winget-cli #256/#513/#1474/#6334/#6579): machine-scope/silent-capable
+# apps install on --tags windows; user-scope apps ride fleet_windows_interactive
+# (owner-present — docs/windows-provisioning.md checklist).
+
+- name: winget available (App Installer, per-user)
+  ansible.windows.win_shell:
+    cmd: if (Get-Command winget -ErrorAction SilentlyContinue) { 'OK' } else { 'MISSING' }
+  register: win_winget_check
+  changed_when: false
+  tags: [windows]
+
+- name: "winget missing — fail loudly (checklist: App Installer bootstrap)"
+  ansible.builtin.assert:
+    that: win_winget_check.stdout == 'OK'
+    fail_msg: >-
+      winget not on PATH — install/repair App Installer for the connecting
+      user (Microsoft Store), or the lane's system-context alternative
+      (Microsoft.WinGet.Client) is a checklist step. See
+      docs/windows-provisioning.md.
+  tags: [windows]
+
+# ---------- winget table: headless (machine/silent-capable) ----------------
+
+- name: headless apps — installed state
+  ansible.windows.win_command:
+    cmd: winget list -e --id {{ item.id }} --accept-source-agreements
+  loop: "{{ fleet_windows_apps_headless }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: win_winget_headless_list
+  failed_when: false
+  changed_when: false
+  tags: [windows]
+
+- name: headless apps — install the absent ones
+  ansible.windows.win_command:
+    cmd: >-
+      winget install -e --id {{ item.id }} --silent
+      --accept-package-agreements --accept-source-agreements
+      {%- if item.scope is defined %} --scope {{ item.scope }}{% endif %}
+  loop: >-
+    {{ fleet_windows_apps_headless
+       | rejectattr('id', 'in',
+           win_winget_headless_list.results
+           | rejectattr('stdout', 'search', 'No installed package|No match')
+           | map(attribute='item.id') | list)
+       | list }}
+  loop_control:
+    label: "{{ item.id }}"
+  # installs run only for absent ids (pre-checked above) -> rc 0 = changed.
+  tags: [windows]
+
+# ---------- winget table: interactive (user scope / MSIX) ------------------
+
+- name: interactive apps — installed state (owner-present flag gates)
+  ansible.windows.win_command:
+    cmd: winget list -e --id {{ item.id }} --accept-source-agreements
+  loop: "{{ fleet_windows_apps_interactive }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: win_winget_interactive_list
+  failed_when: false
+  changed_when: false
+  when: fleet_windows_interactive | bool
+  tags: [windows]
+
+- name: interactive apps — install the absent ones (owner-present)
+  ansible.windows.win_command:
+    cmd: >-
+      winget install -e --id {{ item.id }} --silent
+      --accept-package-agreements --accept-source-agreements
+      {%- if item.source is defined %} --source {{ item.source }}{% endif %}
+  loop: >-
+    {{ fleet_windows_apps_interactive
+       | rejectattr('id', 'in',
+           (win_winget_interactive_list.results | default([]))
+           | rejectattr('stdout', 'search', 'No installed package|No match')
+           | map(attribute='item.id') | list)
+       | list }}
+  loop_control:
+    label: "{{ item.id }}"
+  when: fleet_windows_interactive | bool
+  tags: [windows]
+
+# ---------- release-asset apps (self-distributed — not on winget-pkgs) -----
+
+- name: release apps — staging dir
+  ansible.windows.win_file:
+    path: "{{ fleet_win_userprofile }}\\AppData\\Local\\Temp\\fleet-windows-apps"
+    state: directory
+  tags: [windows]
+
+- name: release apps — latest asset URL resolved (feed/API -> regex;
+  #  no match = LOUD fail, never a guess — checklist verifies asset names)
+  ansible.windows.win_shell:
+    cmd: |
+      $api = '{{ item.latest_api | default(item.update_api) | default(item.latest_feed) }}'
+      $pattern = '{{ item.asset_pattern }}'
+      $text = (Invoke-WebRequest -Uri $api -UseBasicParsing).Content
+      $urls = [regex]::Matches($text, 'https?://[^"''<>\s\\]+') | ForEach-Object { $_.Value }
+      $hit = $urls | Where-Object { $_ -match $pattern } | Select-Object -First 1
+      if (-not $hit) {
+        Write-Error ("no asset matching '{0}' in {1} — VERIFY the asset name (docs/windows-provisioning.md checklist)" -f $pattern, $api)
+      }
+      Write-Output $hit
+  loop: "{{ fleet_windows_release_apps }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: win_release_urls
+  changed_when: false
+  tags: [windows]
+
+- name: release apps — download latest
+  ansible.windows.win_get_url:
+    url: "{{ item.stdout | trim }}"
+    dest: "{{ fleet_win_userprofile }}\\AppData\\Local\\Temp\\fleet-windows-apps\\{{ item.item.name }}{{ '.zip' if (item.stdout | trim).endswith('.zip') else '.exe' }}"
+  loop: "{{ win_release_urls.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  tags: [windows]
+
+- name: release apps — marker state (source-URL marker -> re-run only when
+  #  the resolved version moves; NO marker = first install)
+  ansible.windows.win_shell:
+    cmd: |
+      $name = '{{ item.item.name }}'
+      $url = '{{ item.stdout | trim }}'
+      $marker = Join-Path $env:LOCALAPPDATA "Programs\\$name\\.fleet-source"
+      if ((Test-Path $marker) -and ((Get-Content $marker -Raw) -eq $url)) {
+        Write-Output 'SKIP'
+      } else {
+        Write-Output 'NEEDS'
+      }
+  loop: "{{ win_release_urls.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  register: win_release_marker
+  changed_when: false
+  tags: [windows]
+
+- name: release apps — install (zip-portable expand / silent installer)
+  ansible.windows.win_shell:
+    cmd: |
+      $name = '{{ item.item.name }}'
+      $url = '{{ item.stdout | trim }}'
+      $dir = Join-Path $env:LOCALAPPDATA "Programs\\$name"
+      New-Item -ItemType Directory -Path $dir -Force | Out-Null
+      $stage = Join-Path $env:TEMP 'fleet-windows-apps'
+      $src = Get-ChildItem $stage -Filter "$name.*" | Select-Object -First 1
+      if ($src.Extension -eq '.zip') {
+        Expand-Archive -Path $src.FullName -DestinationPath $dir -Force
+      } else {
+        # silent installer (NSIS /S convention — VERIFY at first run for
+        # silent-installer table entries; loud failure otherwise)
+        $p = Start-Process -FilePath $src.FullName -ArgumentList '/S' -Wait -PassThru
+        if ($p.ExitCode -ne 0) { Write-Error "$name installer exit $($p.ExitCode)" }
+      }
+      Set-Content -Path (Join-Path $dir '.fleet-source') -Value $url -NoNewline
+      Write-Output 'CHANGED'
+  loop: "{{ win_release_marker.results | selectattr('stdout', 'search', 'NEEDS') | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  tags: [windows]

@@ -26,6 +26,14 @@ export HOSTS_WORK_MAC=( "FR95FPVKK6" )
 # element-windows is the Windows node of the Element-Windows WSL box — the
 # distro shares the hostname, so this one entry covers both.
 export HOSTS_LLM=( "Element-Windows" )
+# Windows nodes: fleet Windows boxes, dialed on their OWN sshd (:22 — the
+# `Element-Windows element-windows` ssh-config block). The hostname string
+# is shared with the box's WSL distro (HOSTS_WSL covers that identity — one
+# physical box, two nodes, one IP under mirrored networking). Role-list
+# semantics: today's only windows node is ALSO an LLM host (HOSTS_LLM) —
+# fleet_provision=false keeps the ansible.windows lane dormant; a non-LLM
+# windows box joins as a machine target for offload (owner 2026-20).
+export HOSTS_WINDOWS=( "Element-Windows" )
 
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.

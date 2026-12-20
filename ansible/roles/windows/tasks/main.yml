@@ -1,0 +1,70 @@
+---
+# roles/windows — fleet Windows node lane (HOSTS_WINDOWS roster group;
+# setup.yml gates on fleet_family == 'windows' + fleet_provision).
+#
+# DESIGN (full doc: docs/windows-provisioning.md):
+# - Connection: ssh + ansible_shell_type=powershell (group_vars/windows.yml).
+#   win_* modules (ansible.windows) execute via powershell -EncodedCommand;
+#   Python-based modules do NOT run on Windows targets. No winget module
+#   exists (ansible.windows#906 closed unmerged) — the lane drives the
+#   winget CLI via win_command/win_shell.
+# - Every artifact this lane creates is reversed by the deprovision role's
+#   windows section (roles/deprovision/tasks/windows.yml) — full CRUD.
+# - Gated mechanisms (dormant until target/owner action — docs checklist):
+#     fleet_windows_interactive    user-scope/MSIX apps (winget is fragile
+#                                  headless — winget-cli #256/#513/#1474)
+#     fleet_windows_emudeck_installed  fix + verification checker
+#     'llm' not in group_names +  opencode-machine (LLM hosts are never
+#     fleet_windows_opencode_machine  machine targets — owner 2026-20)
+
+- name: bootstrap — current sshd DefaultShell (win_* needs powershell)
+  # Stock Windows sshd DefaultShell = cmd; ansible_shell_type must mirror it.
+  # reg query is read-only; absence = stock cmd default.
+  ansible.windows.win_shell:
+    cmd: reg query "HKLM\SOFTWARE\OpenSSH" /v DefaultShell
+  register: win_default_shell_query
+  failed_when: false
+  changed_when: false
+  tags: [windows]
+
+- name: bootstrap — sshd DefaultShell -> powershell (idempotent reg add)
+  ansible.windows.win_shell:
+    cmd: reg add "HKLM\SOFTWARE\OpenSSH" /v DefaultShell /t REG_SZ /d "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" /f
+  when: "'powershell.exe' not in (win_default_shell_query.stdout | default(''))"
+  changed_when: true
+  tags: [windows]
+
+- name: bootstrap — reset the connection (DefaultShell may have changed)
+  # Untagged meta: runs under every tag filter (control-plane op; the next
+  # task re-establishes over the new DefaultShell).
+  ansible.builtin.meta: reset_connection
+
+- name: resolve user profile dir (shared fact — sshd/git/emudeck/opencode paths)
+  ansible.windows.win_shell:
+    cmd: echo $env:USERPROFILE
+  register: win_userprofile_raw
+  changed_when: false
+  tags: [windows]
+
+- name: fleet_win_userprofile fact
+  ansible.builtin.set_fact:
+    fleet_win_userprofile: "{{ win_userprofile_raw.stdout | trim }}"
+  tags: [windows]
+
+- name: Lane tasks — sshd convention + mesh
+  ansible.builtin.import_tasks: sshd.yml
+
+- name: Lane tasks — git identity + signing
+  ansible.builtin.import_tasks: git.yml
+
+- name: Lane tasks — apps (winget + release assets)
+  ansible.builtin.import_tasks: apps.yml
+
+- name: Lane tasks — SMB share mappings
+  ansible.builtin.import_tasks: smb.yml
+
+- name: Lane tasks — EmuDeck fixes (owner-present install flag)
+  ansible.builtin.import_tasks: emudeck.yml
+
+- name: Lane tasks — opencode-machine (non-LLM only)
+  ansible.builtin.import_tasks: opencode-machine.yml

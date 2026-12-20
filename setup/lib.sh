@@ -2339,7 +2339,7 @@ install_server() {
     # units/AppArmor/mounts, BEFORE docker starts (docker.service requires the
     # NFS mount units).
     install_apps server \
-        cron nfs busybox just sdkman vbox system_host_config kubectl gh aws speedtest docker openssh \
+        cron nfs busybox just sdkman vbox system_host_config kubectl gh speedtest docker openssh \
         gitleaks zizmor markdownlint
 }
 
@@ -2347,7 +2347,7 @@ install_server() {
 install_disney() {
     [[ "$PROFILE" == "disney" ]] || return
     install_apps disney \
-        poetry devx kitty
+        poetry devx kitty aws
 }
 
 # ---------- 9. Dotfiles ----------

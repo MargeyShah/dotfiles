@@ -31,6 +31,14 @@
   loop: "{{ fleet_devx_taps }}"
   tags: disney
 
+# Owner ruling 2026-19: awscli is work-device scope — the work Mac is the
+# work device; old-path parity: the disney list carries aws (brew formula).
+- name: awscli (work-device scope)
+  community.general.homebrew:
+    name: awscli
+    state: present
+  tags: disney
+
 # Review finding 6: installer temp cleaned.
 - name: installer temp cleaned
   ansible.builtin.file:

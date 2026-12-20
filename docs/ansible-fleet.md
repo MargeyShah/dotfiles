@@ -198,7 +198,7 @@ UNCOMMITTED overlay).
 
 | Lane | Converges | Old-path counterpart |
 |---|---|---|
-| base | apt/brew/cargo package map, rust, pyenv, nvm, nerd fonts, bun, aws, sdkman, android, gh, kubectl, just, coreutils | `install_deps` families |
+| base | apt/brew/cargo package map, rust, pyenv, nvm, nerd fonts, bun, sdkman, android, gh, kubectl, just, coreutils (awscli: work-device-gated only) | `install_deps` families |
 | shell | zinit, snippets dir, starship, zellij (not server), chsh | app_zinit/starship/zellij + tail chsh |
 | editor | neovim + handroll mirror link | app_nvim + nvim_handroll |
 | dotfiles | managed-link table, zsh snippets, cache clear, legacy removal | managed_dotfile_links + dotfile_config |
@@ -207,7 +207,7 @@ UNCOMMITTED overlay).
 | opencode | CLI + systemd-user/launchd service | app_opencode + app_opencode_service (unit level) |
 | server | fstab, crontabs, sysctl, units/apparmor, docker (order: mounts BEFORE docker), virtualbox, openssh-server, speedtest, L5 toolchain | install_server |
 | desktop | rsync, neofetch, element, vscode (GUI apps skip in-container) | install_desktop |
-| disney | poetry, kitty, devx taps (overlay) | install_disney |
+| disney | poetry, kitty, devx taps (overlay), awscli (work-device scope — owner ruling 2026-19) | install_disney |
 | family_ubuntu | snap removal | remove_snap |
 | family_bazzite | host zsh, podman check, flameshot portal, fstab, distrobox container | bazzite_core |
 | family_wsl | SKELETON — see gaps | wsl_* functions |

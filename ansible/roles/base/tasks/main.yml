@@ -400,7 +400,15 @@
       rm -rf "$tmp"
     creates: /usr/local/bin/aws
   become: true
-  when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
+  when:
+    - fleet_family in ['ubuntu', 'wsl', 'bazzite']
+    # Owner ruling 2026-19: awscli is WORK-DEVICE scope — not server, not
+    # general ubuntu hosts (the old path carried it in the server profile;
+    # owner moved it to work devices). Work groups derive from the
+    # HOSTS_WORK_* roster via fleet.py (DRY — no parallel list). Dormant
+    # today (the only work device is the work Mac — disney lane carries
+    # it there); the mechanism stays for a future ubuntu work device.
+    - group_names | select('match', '^work_') | list | length > 0
   tags: base
 
 - name: awscli (mac)

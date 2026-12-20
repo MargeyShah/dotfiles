@@ -1,5 +1,9 @@
 # ansible fleet config — design & plan
 
+Start-here readers: `docs/ansible-fleet-overview.md` (tags, the lists, and
+what removal can/can't touch — the readable overview). This file is the deep
+operational reference.
+
 Steady-state fleet configuration is moving to ansible; the bash bootstrap
 (`fresh_install.sh` + `setup/lib.sh`) stays thin and remains the install path.
 This doc is the design reference; rules live in `AGENTS.md`, wake mechanics in

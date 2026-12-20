@@ -88,6 +88,13 @@
   ansible.builtin.systemd:
     daemon_reload: true
   become: true
+  # Best effort, like the user-scope twin below: the unit files are already
+  # GONE at this point — a failed reload (degraded systemd, container, chroot)
+  # must not abort the rest of the removal (links, state, serve configs,
+  # crontab, fstab, keys). Container-caught 2026-19: unguarded reload killed
+  # the deprovision smoke before any removal ran, leaving every artifact
+  # (incl. secret-material serve configs) on disk.
+  failed_when: false
   changed_when: false
 
 - name: marked user units stopped + disabled (best effort)
@@ -111,6 +118,31 @@
     daemon_reload: true
   failed_when: false
   changed_when: false
+
+# OpenCode serve configs — SECRET material (the server password) the old path
+# writes at mode 0600 (ensure_opencode_service_json / ensure_opencode_serve_env).
+# The ansible secrets lane is Phase-2, but a box leaving the fleet must not keep
+# its server password on disk. NOT gated on fleet_is_known: the machine has
+# LEFT the roster by definition (ad-hoc deprovision hosts are not rostered).
+# Absent -> ok.
+- name: opencode serve configs removed (service.json + serve.env — secret material)
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.config/opencode/{{ item }}"
+    state: absent
+  loop:
+    - service.json
+    - serve.env
+
+# linger: the provisioning lanes enable it so systemctl --user works over ssh
+# (old-path parity: sudo loginctl enable-linger). Invert it — best effort (the
+# unit is gone regardless; a failed disable leaves only the user-manager hook).
+- name: lingering disabled (user manager not kept alive post-removal)
+  ansible.builtin.command:
+    cmd: loginctl disable-linger "{{ ansible_user_id }}"
+  become: true
+  failed_when: false
+  changed_when: false
+  when: fleet_family != 'mac'
 
 - name: launchd agent plists removed (mac)
   ansible.builtin.file:

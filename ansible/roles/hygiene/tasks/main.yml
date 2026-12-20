@@ -4,7 +4,7 @@
 #     copy. Slurped from the server host and written to this box; FAIL-OPEN
 #     (unreachable server -> keep local copy / leave absent; the pre-push gate
 #     fails closed later — hygiene must never abort a converge).
-#   - core.hooksPath: community.general.gitconfig (local scope).
+#   - core.hooksPath: community.general.git_config (local scope).
 
 - name: canonical forbidden-terms list from the server (fail-open)
   block:

@@ -431,22 +431,14 @@
   when: fleet_family in ['ubuntu', 'wsl', 'bazzite']
   tags: base
 
-- name: android platform tools cask present? (mac)
-  ansible.builtin.command:
-    cmd: brew list --cask android-platform-tools
-  register: android_cask_check
-  changed_when: false
-  failed_when: false
-  when: fleet_family == 'mac'
-  tags: base
-
 - name: android platform tools cask installed (mac)
-  ansible.builtin.command:
-    cmd: brew install --cask android-platform-tools
-  when:
-    - fleet_family == 'mac'
-    - android_cask_check.rc != 0
-  changed_when: true
+  # homebrew_cask (not raw `brew --cask` command): the vendored collection's
+  # dedicated cask module — native idempotency replaces the check/install
+  # pair (owner direction 2026-19: marketplace modules over bespoke code).
+  community.general.homebrew_cask:
+    name: android-platform-tools
+    state: present
+  when: fleet_family == 'mac'
   tags: base
 
 # ---------- CLI tools needing upstream repos (apt-native keyring pattern) ----

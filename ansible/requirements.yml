@@ -10,12 +10,16 @@
 # lookup (Phase 2 secrets) requires community.general >= 5.4.0.
 
 collections:
-  # ansible.posix: mount (fstab convergence), synchronize (Phase 2+).
+  # ansible.posix: synchronize (restore lane, Phase 2+). NOTE: mount is NOT
+  # used — fstab convergence is the owner-directed marker-block shape
+  # (regenerate from the repo source file, foreign lines kept, bare-line
+  # migration); per-entry mount management can't express that CRUD.
   - name: ansible.posix
     version: ">=1.5.1"
   # community.general: wakeonlan (wake tag), bitwarden lookup (Phase 2
-  # secrets, >= 5.4.0), homebrew (every mac app lane — formulae AND casks),
-  # gitconfig (signing + hooks config).
+  # secrets, >= 5.4.0), homebrew + homebrew_cask (every mac app lane —
+  # formulae AND casks; casks need homebrew_cask, homebrew itself is
+  # formulae-only), git_config (signing + hooks config).
   - name: community.general
     version: ">=5.4.0"
   # community.crypto: openssh_keypair (fleet mesh identity generation).

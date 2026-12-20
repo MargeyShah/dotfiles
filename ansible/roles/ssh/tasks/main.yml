@@ -1,7 +1,7 @@
 ---
 # roles/ssh — fleet mesh identity + authorized_keys + commit signing, native:
 # community.crypto.openssh_keypair (mesh generation), ansible.builtin.
-# authorized_key (mesh sync), community.general.gitconfig (signing config),
+# authorized_key (mesh sync), community.general.git_config (signing config),
 # template (allowed_signers). gh registration is tagged `sshkeys` (opt-in
 # lane — it mutates GitHub state). Report-only identity audit + extra-account
 # wiring (machine-local overlays) are documented gaps (docs/ansible-fleet.md).

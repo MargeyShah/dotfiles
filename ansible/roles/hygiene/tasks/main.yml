@@ -46,6 +46,11 @@
     src: "{{ fleet_repo_dir }}/docs/opencode-heals.md"
   delegate_to: "{{ (groups.server | first) if (groups.server | default([])) | length > 0 else inventory_hostname }}"
   run_once: true
+  # Same UNREACHABLE trap as the forbidden-terms slurp above: failed_when
+  # does NOT catch UNREACHABLE (the host drops out of the play), so a
+  # down/asleep server would kill the converge instead of failing open —
+  # the merge guard below already skips on missing content.
+  ignore_unreachable: true
   register: heals_server_slurp
   failed_when: false
   when: fleet_is_known | bool

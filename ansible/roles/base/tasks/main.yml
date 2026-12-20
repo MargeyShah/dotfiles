@@ -45,15 +45,76 @@
   tags: base
 
 - name: Homebrew install (mac; official installer, non-interactive)
-  ansible.builtin.command:
-    cmd: >-
-      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    environment:
-      NONINTERACTIVE: "1"
+  # shell, NOT command: the cmd relies on $(...) substitution BEFORE
+  # /bin/bash -c sees it — the command module has no shell to do that (the
+  # inner bash word-splits the fetched script and tries to execute
+  # "#!/bin/bash" as a command, rc 127 — container-caught 2026-19 via the
+  # linuxbrew twin). The old path works because a real shell performs the
+  # substitution. environment is a TASK keyword, not a command-module
+  # param (nested under the module it fails validation — same container
+  # catch; the mac task carried both latent bugs, never container-tested:
+  # mac is review-only per AGENTS.md).
+  ansible.builtin.shell:
+    cmd: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  environment:
+    NONINTERACTIVE: "1"
   when:
     - fleet_family == 'mac'
     - brew_bins.results | rejectattr('stat.exists') | list | length == 2
   changed_when: true
+  tags: base
+
+# Old-path parity: install_deps carries the brew app on EVERY family
+# (app_brew: official installer when pkg_exists fails). The editor lane
+# installs neovim via brew on every family (owner ruling 2026-19: apt's
+# neovim is dated — brew ideal). Bazzite ships linuxbrew — the presence
+# check below makes the install a no-op there.
+- name: linuxbrew presence check (non-mac)
+  ansible.builtin.shell:
+    cmd: |
+      for b in /home/linuxbrew/.linuxbrew/bin/brew /usr/local/bin/brew \
+               "$HOME/.linuxbrew/bin/brew"; do
+        [ -x "$b" ] && exit 0
+      done
+      command -v brew >/dev/null 2>&1 && exit 0
+      exit 1
+  register: linuxbrew_check
+  changed_when: false
+  failed_when: false
+  when: fleet_family != 'mac'
+  tags: base
+
+- name: linuxbrew install (non-mac; official installer, non-interactive)
+  # shell, NOT command — same substitution reason as the mac task above.
+  ansible.builtin.shell:
+    cmd: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  environment:
+    NONINTERACTIVE: "1"
+  when:
+    - fleet_family != 'mac'
+    - linuxbrew_check.rc != 0
+  # The installer's trailing `brew update --force --quiet` can fail on
+  # minimal systems (no usable ruby — container-caught 2026-19: brew
+  # itself installed fine, the update step returned rc!=0). The GOAL is
+  # brew existing, not the installer's exit code — old-path parity:
+  # app_brew never aborted on it either. The mac task stays strict
+  # (review-only path; a real mac's ruby works). The post-check below
+  # fails the lane LOUDLY if brew is still absent.
+  failed_when: false
+  changed_when: true
+  tags: base
+
+- name: linuxbrew presence re-check (post-install — the goal is brew, not the installer's rc)
+  ansible.builtin.shell:
+    cmd: |
+      for b in /home/linuxbrew/.linuxbrew/bin/brew /usr/local/bin/brew \
+               "$HOME/.linuxbrew/bin/brew"; do
+        [ -x "$b" ] && exit 0
+      done
+      command -v brew >/dev/null 2>&1 && exit 0
+      exit 1
+  when: fleet_family != 'mac'
+  changed_when: false
   tags: base
 
 # ---------- package map loops (fleet_packages, v2 native shape) ----------

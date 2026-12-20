@@ -2,11 +2,20 @@
 # roles/editor — nvim package + the handroll mirror as native git/file tasks
 # (the repo URL lives in group_vars/all.yml: fleet_nvim_handroll_repo).
 
-- name: nvim package (apt/brew)
-  ansible.builtin.package:
+# Owner ruling 2026-19: apt's neovim is dated — brew is ideal (old-path
+# parity: app_nvim = brew install neovim). The base lane guarantees brew
+# on every family (mac tasks + linuxbrew tasks), so --tags editor alone on
+# a host that never ran base fails LOUDLY (nvim is this lane's core
+# artifact — silent absence is worse).
+# community.general.homebrew (owner direction 2026-19: marketplace modules
+# over bespoke code): the module's default brew path IS the old path's
+# brew_shellenv order (/opt/homebrew, /usr/local, /home/linuxbrew/.linuxbrew
+# /bin); native idempotency replaces the bespoke check/install shell pair.
+# If brew is absent the module fails LOUDLY — same contract as above.
+- name: nvim installed via brew
+  community.general.homebrew:
     name: neovim
     state: present
-  become: "{{ fleet_family != 'mac' }}"
   tags: editor
 
 - name: nvim-handroll mirror (shallow clone; git module is idempotent)

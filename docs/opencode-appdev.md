@@ -65,6 +65,22 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
 - **Review-round serialization**: findings go back to the ORIGINAL lane in its
   own worktree; the orchestrator never writes into a lane branch mid-review
   (D13 generalization: branch isolation replaces lane scratch for file writes).
+- **Platform build/debug guidance = the vendored openai-plugins skill layer**
+  (owner decision 2026-20; mechanics + re-pin: docs/openai-plugins.md). The
+  38 vendored skills (lock manifest = source of truth) cover: iOS/SwiftUI
+  (ios-debugger-agent, ios-simulator-browser, ios-ettrace-performance,
+  ios-memgraph-leaks, ios-app-intents, swiftui-liquid-glass,
+  swiftui-performance-audit, swiftui-ui-patterns, swiftui-view-refactor);
+  macOS (build-run-debug, appkit-interop, liquid-glass, packaging-notarization,
+  signing-entitlements, swiftpm-macos, swiftui-patterns, telemetry,
+  test-triage, view-refactor, window-management); web (frontend-app-builder,
+  frontend-testing-debugging, react-best-practices, shadcn-best-practices,
+  stripe-best-practices, supabase-best-practices); Expo (upgrading-expo,
+  expo-deployment, expo-cicd-workflows, building-native-ui, expo-ui-swift-ui,
+  expo-ui-jetpack-compose, expo-api-routes, native-data-fetching, expo-module,
+  expo-dev-client, expo-tailwind-setup, use-dom). The loop docs carry fleet
+  MECHANICS; the plan stage declares which platform skills apply; lanes load
+  them as needed (progressive disclosure — descriptions only until matched).
 
 ### Build & test topology (server work / macOS target)
 
@@ -164,8 +180,10 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
   codebase-to-maintain; imitate its prompt mechanics instead.
 - **kodus-ai** — infra-heavy (web app + DB); goal is in-loop stages.
 - **Per-platform release skills** (Android/MSIX/AppImage/notarization) —
-  deferred until an actual app repo needs shipping; lookup-table facts, cheap
-  to defer.
+  macOS packaging/notarization/signing guidance now lands via the vendored
+  build-macos-apps skills (2026-20, docs/openai-plugins.md); Android/MSIX/
+  AppImage remain deferred until an actual app repo needs shipping (lookup-
+  table facts, cheap to defer).
 - **GitHub review comments / SaaS reviewers** — locality rule (Art. 9).
 
 ## Tool extraction (from the app-repo audit)
@@ -232,6 +250,15 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
   machines (machine-worker route, not raw ssh); simulator-first e2e, real
   device only for Keychain/entitlements/APNs; the reference app's
   `device-sideload.md` is the fold-in reference model.
+- **2026-20 — openai/plugins vendoring** (owner-approved plan + D1–D4
+  answers): 38 platform-guidance skills vendored from github.com/openai/
+  plugins (docs/openai-plugins.md; script + lock: dotfiles/scripts/
+  vendor-openai-plugins.{sh,lock}). Additive — every fleet skill stays; the
+  appdev layer (this doc + the appdev-plan/appdev-review skills) carries
+  fleet mechanics and defers platform build guidance to the vendored
+  skills; flattened into the global skills/ tree; fix-codesign-error +
+  test-macos-app converted to command shims; xcodebuildmcp = opt-in doc
+  snippet only (shared config untouched).
 
 ## Open items
 

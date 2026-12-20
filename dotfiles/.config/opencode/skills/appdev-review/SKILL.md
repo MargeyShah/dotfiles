@@ -63,6 +63,11 @@ Each reviewer is a subagent with:
 - **Read-only** — edit permissions denied; findings are text, not patches.
 - **One lens each**: security / simplicity / architect / correctness /
   language-standards. The security lens works `security-checklist.md`.
+- **Platform standards from the vendored skills** (swiftui-performance-audit,
+  react-best-practices, shadcn-best-practices, stripe-best-practices,
+  supabase-best-practices, signing-entitlements, test-triage, …) are
+  legitimate review criteria — cite the skill as the standard's source in
+  findings.
 - **Self-refutation pass** — every reviewer ends by trying to refute each of
   its own findings ("could a maintainer legitimately reject this?"); refuted
   findings are dropped before publishing.

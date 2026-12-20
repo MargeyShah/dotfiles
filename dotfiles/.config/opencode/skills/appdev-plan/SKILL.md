@@ -33,7 +33,10 @@ Unclear size → ask. Never size down a risky change to skip review.
 1. **Load context — always:** the constitution + per-project AGENTS.md/docs.
    Tier-2 per-app docs (business specifics; anything naming the app or its
    target platforms) are read by path at runtime, never copied into
-   remote-bound content (Art. 7 doc tiers).
+   remote-bound content (Art. 7 doc tiers). Platform-specific work
+   (iOS/macOS/web/Expo): declare the vendored openai-plugins skills that
+   apply (group map: docs/opencode-appdev.md Build stage; the skills tree is
+   the source of truth) — lanes load them as needed.
 2. **Grill-me interview:** structured, relentless. Walk the decision tree;
    explore the code instead of asking when the code answers it; give a
    recommended answer per question; terminate naturally at decision-tree
@@ -50,6 +53,10 @@ Unclear size → ask. Never size down a risky change to skip review.
 
 - **Stack:** Swift + Swift SDK for Android shared core; SwiftUI (iOS) +
   Jetpack Compose (Android); Tauri is dated — no new Tauri work (D1).
+- **Platform skills:** the plan declares which vendored openai-plugins
+  skills apply (iOS/macOS/web/Expo groups — docs/opencode-appdev.md Build
+  stage); platform build/debug guidance loads from them, never restated in
+  the plan.
 - **Tenancy:** multi-tenant by design when tenanted — security boundaries
   cover workers and all components, not just request paths; hierarchy
   company → workspace; workspaces inherited from company via SSO by user

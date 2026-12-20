@@ -1,0 +1,191 @@
+---
+# roles/basalt — Basalt inference-host management for the llm roster group.
+# Owner 2026-20: the llm group DRIVES Basalt provisioning — management
+# script sync, config re-assertion, power-task registration, and AUTO-update
+# when a new STABLE release exists ("auto update when new stable exists").
+# The carve-out: the model host's own management is NOT work allocation —
+# RAM/VRAM stay dedicated to the inference engine; work allocation remains
+# forbidden for every HOSTS_LLM box (AGENTS.md "Work allocation").
+#
+# Gate (setup.yml): 'llm' in group_names — NOT fleet_provision (llm hosts
+# keep it false for the build lanes). The lane ORCHESTRATES
+# setup/basalt/basalt.ps1 (owner-tested management script, PS 5.1 — the
+# marketplace-modules principle: orchestrate, never replace). basalt.ps1
+# internals relied on: $B = USERPROFILE\Apps\Personal\Basalt, engine
+# bin\basalt.exe --version, the GitHub repo slug (parsed from the script —
+# DRY), `update` = stage-validate-swap + .venv rebuild + relaunch + 180s
+# health wait (fail-closed by design), `configure` = targeted JSON edits,
+# `power-tasks` = the ONE elevated step (merged basalt-power registration).
+
+- name: basalt lane branches (windows today; linux/bazzite = documented gap)
+  when: fleet_family == 'windows'
+  block:
+    - name: user profile dir resolved (basalt root is USERPROFILE-relative —
+      #  basalt.ps1's own convention: $B = Join-Path $env:USERPROFILE
+      #  'Apps\Personal\Basalt')
+      ansible.windows.win_shell:
+        cmd: echo $env:USERPROFILE
+      register: basalt_userprofile_raw
+      changed_when: false
+      tags: [basalt]
+
+    - name: fleet_basalt_root fact
+      ansible.builtin.set_fact:
+        fleet_basalt_root: "{{ basalt_userprofile_raw.stdout | trim }}\\Apps\\Personal\\Basalt"
+      tags: [basalt]
+
+    - name: Basalt install present?
+      ansible.windows.win_stat:
+        path: "{{ fleet_basalt_root }}"
+      register: basalt_root_stat
+      changed_when: false
+      tags: [basalt]
+
+    - name: "Basalt NOT installed — owner-present report (checklist: docs/basalt.md)"
+      ansible.builtin.debug:
+        msg: >-
+          basalt: no install at {{ fleet_basalt_root }} — the lane converges
+          an EXISTING install only. Owner-present first run: copy
+          setup/basalt/basalt.ps1 to the install root and run
+          `basalt.ps1 install` (deploys self + named exes + Startup lnk,
+          configures, starts the daemon).
+      when: not basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: basalt.ps1 synced (repo = single source — THE cascade; owner
+      #  2026-20: "we have a basalt config on element windows and it's not
+      #  casc at all yet" — the box ran whatever was last hand-copied)
+      ansible.windows.win_copy:
+        src: "{{ fleet_repo_root }}/setup/basalt/basalt.ps1"
+        dest: "{{ fleet_basalt_root }}\\basalt.ps1"
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: "basalt.ps1 repo slug — raw match (GitHubRepo line; DRY: the script is the single source; two-step double-quoted per LRN z9t)"
+      ansible.builtin.set_fact:
+        basalt_repo_match: "{{ lookup('ansible.builtin.file', fleet_repo_root ~ '/setup/basalt/basalt.ps1') | regex_search('GitHubRepo\\s*=\\s*\\S+') | default('') }}"
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: basalt.ps1 repo slug — extracted (prefix + quoting chars stripped)
+      ansible.builtin.set_fact:
+        basalt_repo_slug: "{{ basalt_repo_match | regex_replace('^.*=', '') | regex_replace('[^A-Za-z0-9/._-]', '') }}"
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: repo slug parsed (loud fail on script drift)
+      ansible.builtin.assert:
+        that: basalt_repo_slug | default('') is match('^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')
+        fail_msg: >-
+          GitHubRepo slug not parsed from setup/basalt/basalt.ps1 — the
+          script's variable moved/renamed? Update roles/basalt/tasks/main.yml.
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: engine version check (installed basalt.exe --version vs latest
+      #  STABLE — releases/latest excludes pre-releases BY DESIGN (basalt.ps1
+      #  invariant); equality-only comparison: any drift -> update)
+      ansible.windows.win_shell:
+        cmd: |
+          $B = '{{ fleet_basalt_root }}'
+          $exe = Join-Path $B 'bin\basalt.exe'
+          $installed = 'unknown'
+          if (Test-Path $exe) {
+            $raw = ((& $exe --version 2>$null) -join ' ')
+            if ($raw -match '(\d+\.\d+\.\d+)') { $installed = $Matches[1] }
+          }
+          if ($installed -eq 'unknown') { Write-Output 'UNKNOWN-INSTALLED'; exit 0 }
+          $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{{ basalt_repo_slug }}/releases/latest' -Headers @{'User-Agent'='fleet-basalt-lane'} -TimeoutSec 30
+          $latest = ($rel.tag_name -replace '^v','')
+          if ($installed -eq $latest) { Write-Output "UP-TO-DATE $installed" }
+          else { Write-Output "NEEDS-UPDATE $installed -> $latest" }
+      register: basalt_version_check
+      changed_when: false
+      when:
+        - basalt_root_stat.stat.exists
+        - fleet_basalt_update | bool
+      tags: [basalt]
+
+    - name: basalt update (AUTO — owner 2026-20; the script's stage-validate-
+      #  swap + relaunch + health wait is the safety path; async: the update
+      #  downloads ~91.5 MB + rebuilds the venv + waits up to 180s health)
+      ansible.windows.win_shell:
+        cmd: "& '{{ fleet_basalt_root }}\\basalt.ps1' update"
+      when:
+        - basalt_root_stat.stat.exists
+        - fleet_basalt_update | bool
+        - "'NEEDS-UPDATE' in (basalt_version_check.stdout | default(''))"
+      async: 900
+      poll: 15
+      tags: [basalt]
+
+    - name: configure (re-assert config locks — engine.idle-unload /
+      #  server.queue-timeout targeted in-place edits; idempotent by design)
+      ansible.windows.win_shell:
+        cmd: "& '{{ fleet_basalt_root }}\\basalt.ps1' configure"
+      when: basalt_root_stat.stat.exists
+      # The assertion runs every converge by design (emudeck-fix precedent —
+      # the script's own idempotency is the evidence; status report below).
+      changed_when: true
+      tags: [basalt]
+
+    - name: power-tasks (the ONE elevated step — headless admin token per
+      #  Win32-OpenSSH#84; owner 2026-20: run it in-lane. Fail-soft: a
+      #  refusal lands on the owner checklist, never aborts the converge)
+      ansible.windows.win_shell:
+        cmd: "& '{{ fleet_basalt_root }}\\basalt.ps1' power-tasks"
+      register: basalt_power_tasks
+      failed_when: false
+      changed_when: false
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: status report (evidence — daemon/server/game/power state; daemon
+      #  NOT running = loud report: the Startup lnk starts it at logon; the
+      #  lane never force-detach-starts (docs/basalt.md detached-launch
+      #  pitfall — ssh session teardown kills children))
+      ansible.windows.win_shell:
+        cmd: "& '{{ fleet_basalt_root }}\\basalt.ps1' status"
+      register: basalt_status
+      changed_when: false
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: basalt status evidence
+      ansible.builtin.debug:
+        msg: "{{ basalt_status.stdout_lines | default(['basalt not installed — see report above']) }}"
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+    - name: standby timeout — sleep PERMITTED on the LLM host (owner 2026-20)
+      #  "didn't want host up if nothing pending". The daemon sleep-guard
+      #  (basalt.ps1) holds the blocker while busy — this task makes idle
+      #  sleep actually possible (a 0 timeout = never sleep). AC only: the
+      #  box is a desktop, and the old path's machine-node line was AC-only
+      #  too. 15 min = cashew's backstop precedent.
+      ansible.windows.win_shell:
+        cmd: |
+          $q = powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE
+          $m = [regex]::Match(($q -join "`n"), 'Current AC Power Setting Index:\s+0x([0-9a-fA-F]+)')
+          if (-not $m.Success) { Write-Output 'QUERY-FAILED'; exit 0 }
+          $curSec = [Convert]::ToInt32($m.Groups[1].Value, 16)
+          $wantMin = {{ fleet_basalt_sleep_timeout_min }}
+          if ($curSec -eq ($wantMin * 60)) { Write-Output "UP-TO-DATE ($curSec s)"; exit 0 }
+          powercfg /change standby-timeout-ac $wantMin
+          Write-Output "CHANGED $curSec -> $($wantMin * 60) s"
+      register: basalt_standby
+      changed_when: "'CHANGED' in basalt_standby.stdout"
+      when: basalt_root_stat.stat.exists
+      tags: [basalt]
+
+- name: linux/bazzite branch — documented gap (the manager script is
+  #  PowerShell-only; the engine is cross-platform Python. The branch lands
+  #  with the Basalt->Bazzite migration when HOSTS_LLM moves — owner:
+  #  bazzite becomes the LLM host in lieu of the current arrangement)
+  ansible.builtin.debug:
+    msg: >-
+      basalt: llm host with fleet_family {{ fleet_family }} — the lane's
+      windows branch covers today's shape; the Linux branch is a documented
+      gap pending the Basalt->Bazzite migration (docs/basalt.md).
+  when: fleet_family != 'windows'
+  tags: [basalt]

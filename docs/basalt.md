@@ -143,3 +143,62 @@ Sticky continuity is **in-daemon memory** — `gamecheck` runs start fresh; use
   setup layer (`basalt.ps1`, config, living docs). Engine files (`serve/`,
   `docs/`, `tools/`, the exes) are release artifacts — gitignored, never
   committed.
+## Fleet convergence — the ansible llm lane (owner 2026-20)
+
+The `llm` group DRIVES Basalt management (`roles/basalt`; gate: `'llm' in
+group_names` + windows family branch — NOT `fleet_provision`, which stays
+false for build lanes). Work allocation remains forbidden for every
+HOSTS_LLM box: RAM/VRAM stay dedicated to the inference engine; managing
+the model host itself is the carve-out, not work.
+
+What the lane cascades per converge (`--tags basalt`, or the umbrella
+`provisioning`; rides `--tags wake` like every roster host — the box
+sleeps):
+
+1. **basalt.ps1 sync** — `setup/basalt/basalt.ps1` (this repo) →
+   `<install>\basalt.ps1` (win_copy; repo = single source — the box used to
+   run whatever was last hand-copied, "not casc at all yet").
+2. **Version check + AUTO-update** — installed `bin\basalt.exe --version`
+   vs `releases/latest` (equality-only; pre-releases never — the script's
+   own invariant; repo slug parsed from basalt.ps1, DRY). New stable →
+   `basalt.ps1 update` (stage-validate-swap + .venv rebuild + relaunch +
+   180s health wait — the script's fail-closed path; async 900s). Disable:
+   `fleet_basalt_update: false`.
+3. **configure** — config locks re-asserted every converge (targeted
+   in-place JSON edits; idempotent by design).
+4. **power-tasks** — the ONE elevated step, run headless (admin-over-ssh
+   gets an elevated token automatically — Win32-OpenSSH#84; no UAC prompt
+   is possible or needed). Fail-soft: a refusal lands here, never aborts.
+5. **status report** — daemon/server/game/power state as converge evidence.
+   Daemon NOT running = loud report (the Startup lnk starts it at logon;
+   the lane never force-detach-starts — the detached-launch pitfall above).
+6. **sleep-guard + standby timeout** — the lane makes idle sleep PERMITTED
+   (`powercfg /change standby-timeout-ac`, `fleet_basalt_sleep_timeout_min`,
+   default 15 = cashew's backstop precedent; AC only — desktop box; a 0
+   timeout = never sleep) and the daemon GUARDS it: `SetThreadExecutionState`
+   held while Basalt is busy (engine-busy state = in-flight request, or a
+   watched game active), released when idle (owner 2026-20, guard variant:
+   Windows native idle sleep does the sleeping; the daemon only guards —
+   the Linux oc-worker inhibitor pattern). Transitions log to the daemon
+   log (`sleep-blocker HELD/RELEASED`) — the on-box evidence path is
+   `powercfg /requests` (holder visible while busy) + the log. The next
+   model request after sleep is covered by fleet-wake WoL (auto-wake for
+   `element-win-strata`); the owner accepts the wake latency
+   ("didn't want host up if nothing pending").
+
+Gaps + owner steps:
+
+- **First run on a fresh box**: the lane converges an EXISTING install only.
+  Owner-present: copy basalt.ps1 to the install root, run `basalt.ps1
+  install` (deploys self + named exes + Startup lnk, configures, starts
+  the daemon).
+- **Linux/Bazzite branch**: the manager script is PowerShell-only (engine is
+  cross-platform Python) — documented gap; the branch lands with the
+  Basalt→Bazzite migration when HOSTS_LLM moves.
+- **Deprovision**: the lane's artifacts leave with the machine (basalt-power
+  + legacy tasks, Startup lnk, synced script — `deprovision_windows`); the
+  engine + models under the install root are OWNER data (checklist decision,
+  like EmuDeck).
+- The box-side git repo (`Apps\Personal\Basalt\.git`) tracks the setup
+  layer; the lane's sync writes the file directly (deploy model above) —
+  the box repo sees the change as owner-managed state.

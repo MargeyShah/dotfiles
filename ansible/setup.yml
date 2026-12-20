@@ -94,7 +94,7 @@
   pre_tasks:
     - name: Gather facts (provisioning lanes only)
       ansible.builtin.setup:
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # Family/context facts live in the shared task file (the deprovision
     # play needs them too — single source, DRY). Static import (not
@@ -103,7 +103,7 @@
     # tags apply to the inner task.
     - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
       ansible.builtin.import_tasks: tasks/family-facts.yml
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
     # 3): apt arch lines must match dpkg, or gh/docker-ce become uninstallable.
@@ -114,7 +114,7 @@
       changed_when: false
       # dpkg does not exist on Windows targets (windows lane).
       when: fleet_family not in ['mac', 'windows']
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
   roles:
     # --- always-on lanes (every converged host) ---
@@ -167,6 +167,13 @@
     - role: windows
       when: fleet_provision | bool and (fleet_family == 'windows')
       tags: [windows, provisioning]
+    # --- basalt lane (llm group DRIVES it — owner 2026-20: the model host's
+    #     own management is not work allocation; RAM/VRAM stay dedicated to
+    #     the inference engine. NOT gated on fleet_provision — llm hosts keep
+    #     it false for the build lanes.) --------------------------------------
+    - role: basalt
+      when: "'llm' in group_names"
+      tags: [basalt, provisioning]
 
 - name: Restore pass — pull the NAS backup home (opt-in via --tags restore)
   hosts: all

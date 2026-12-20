@@ -87,7 +87,21 @@ service/machines provisioning — `wsl_outbound_opencode()` skips them, so
 the 2026-12-18 demotion). They stay fully ssh-able (`wsl_outbound_ssh` still
 provisions identities/mesh) and sleepable: Basalt holds no power request, and
 WoL wake + the fleet-wake plugin (auto-wake for `element-win-strata` model
-requests) bring them back on demand.
+requests) bring them back on demand. **Basalt provisioning is the carve-out,
+not an exception** (owner 2026-20): the `llm` group also *drives* Basalt
+management — `roles/basalt` (ansible, `--tags basalt`; not gated on
+`fleet_provision`) syncs `setup/basalt/basalt.ps1` to the install root,
+re-asserts config locks (`configure`), registers the `basalt-power` task
+(`power-tasks`, headless admin token, fail-soft), and AUTO-updates when a
+new STABLE release exists (`fleet_basalt_update`; equality-only version
+check vs `releases/latest`). It also makes idle sleep safe: the daemon
+sleep-guard holds a `SetThreadExecutionState` blocker while busy and
+releases it when idle, and the lane sets the AC standby timeout
+(`fleet_basalt_sleep_timeout_min`) so native idle sleep can proceed —
+fleet-wake WoL covers the next request. Managing the model host itself is
+not work allocation — RAM/VRAM stay dedicated to the inference engine. The
+Linux/Bazzite branch of the lane is a documented gap pending the
+Basalt→Bazzite migration.
 The server's Basic password is derived from the docker secret
 `~/docker/secrets/oc_basic_auth` (base64 of `opencode:<password>`); it is never
 committed and never rotates. Host lists live in `dotfiles/zsh/env.zsh`.
@@ -159,7 +173,10 @@ Entry conventions:
   online (docs/opencode-machines.md §pine-ctr).
 - NEVER allocate work to `element-windows` (LLM host — Basalt only, HOSTS_LLM
   demotion) or `element` (WSL distro — RAM-for-Basalt lever, idle-stops by
-  design).
+  design). The prohibition covers EVERY device in HOSTS_LLM (owner 2026-20):
+  all RAM/VRAM is dedicated to the inference engine. The llm group's Basalt
+  provisioning lane (`roles/basalt`) manages the host ITSELF — script sync,
+  config, power task, updates — and that is not work allocation.
 - Machine-path tool calls (`<machine>:/path`, shell workdir) name paired
   machines; if a named roster host is offline → `wake <alias>` (wake-api on
   Pistachio, `docs/wake.md`) then retry — best effort, capped, honest.

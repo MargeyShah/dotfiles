@@ -51,6 +51,9 @@ ansible/
     windows/                 Windows node lane (HOSTS_WINDOWS; sshd/git/apps/
                              SMB/EmuDeck/opencode-machine — docs/
                              windows-provisioning.md)
+    basalt/                  Basalt inference-host management (llm group —
+                             script sync/config/power-tasks/auto-update —
+                             docs/basalt.md "Fleet convergence")
     restore/               NAS backup pull — dry-run default, --delete opt-in
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
@@ -201,7 +204,7 @@ UNCOMMITTED overlay).
 
 | Lane | Converges | Old-path counterpart |
 |---|---|---|
-| base | apt/brew/cargo package map, rust, pyenv, nvm, nerd fonts, bun, sdkman, android, gh, kubectl, just, coreutils (awscli: work-device-gated only) | `install_deps` families |
+| base | apt/brew/cargo package map, rust, pyenv, nvm, nerd fonts, bun, aws, sdkman, android, gh, kubectl, just, coreutils | `install_deps` families |
 | shell | zinit, snippets dir, starship, zellij (not server), chsh | app_zinit/starship/zellij + tail chsh |
 | editor | neovim + handroll mirror link | app_nvim + nvim_handroll |
 | dotfiles | managed-link table, zsh snippets, cache clear, legacy removal | managed_dotfile_links + dotfile_config |
@@ -210,12 +213,13 @@ UNCOMMITTED overlay).
 | opencode | CLI + systemd-user/launchd service | app_opencode + app_opencode_service (unit level) |
 | server | fstab, crontabs, sysctl, units/apparmor, docker (order: mounts BEFORE docker), virtualbox, openssh-server, speedtest, L5 toolchain | install_server |
 | desktop | rsync, neofetch, element, vscode (GUI apps skip in-container) | install_desktop |
-| disney | poetry, kitty, devx taps (overlay), awscli (work-device scope — owner ruling 2026-19) | install_disney |
+| disney | poetry, kitty, devx taps (overlay) | install_disney |
 | family_ubuntu | snap removal | remove_snap |
 | family_bazzite | host zsh, podman check, flameshot portal, fstab, distrobox container | bazzite_core |
 | family_wsl | distro version/LTS report vs `fleet_latest_ubuntu` + opt-in in-place upgrade (`wsl_upgrade` tag); Windows side = windows lane | wsl_* functions (Windows side) |
 | family_mac | brew sanity | app_brew tail |
 | windows | Windows node: sshd convention + mesh keys, git signing + GitHub registration, winget/release apps, SMB mappings (win_mapped_drive), EmuDeck fixes + checker, opencode-machine scheduled task (non-LLM only) — docs/windows-provisioning.md | wsl_inbound_ssh / wsl_outbound_ssh / wsl_outbound_opencode (Windows side) |
+| basalt | llm group DRIVES it (not fleet_provision): basalt.ps1 sync + config locks + power-tasks + AUTO-update on new stable + status evidence — docs/basalt.md "Fleet convergence" | (none — manual copy today; the lane IS the cascade) |
 
 Profile lanes gate on `fleet_profile` (group defaults: server->server,
 work_mac->disney, mac/linux->desktop, wsl/llm->dotfiles); family lanes gate

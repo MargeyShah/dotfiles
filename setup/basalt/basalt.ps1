@@ -168,6 +168,7 @@ $ScriptDir = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath }
 # basalt-power task); the daemon never calls nvidia-smi -pl (owner decision).
 $ActiveStates = @('loading', 'reading', 'generating', 'idle')   # model loaded
 $IdleStates = @('asleep', 'unloaded', 'failed')                 # model not loaded
+$BusyStates = @($ActiveStates | Where-Object { $_ -ne 'idle' }) # engine-busy (in-flight request; sleep-guard)
 $ActiveW = 400          # power cap while a model is loaded
 $IdleW = 600            # power cap when unloaded (RTX 5090 card default)
 $ConfirmPolls = 2       # consecutive idle polls before dropping the cap
@@ -1623,6 +1624,17 @@ function Invoke-Install {
     $null = Start-DaemonProcess
 }
 
+function Set-SleepGuard {
+    param([bool]$Hold)
+    # Sleep-guard primitive (owner 2026-20, guard variant): ES_CONTINUOUS
+    # (0x80000000) clears the calling thread's previous request; OR in
+    # ES_SYSTEM_REQUIRED (0x1) while busy. Thread-scoped — the daemon loop
+    # thread owns it; process exit releases implicitly (clean exit logs it).
+    # Windows native idle sleep does the sleeping; the daemon only guards.
+    $flags = if ($Hold) { 0x80000001 } else { 0x80000000 }
+    [void][Basalt.SleepGuard]::SetThreadExecutionState([uint32]$flags)
+}
+
 function Invoke-Daemon {
     # UNELEVATED resident loop (startup lnk): server lifecycle + game/VRAM
     # guard ONLY. NO power policy here — the elevated basalt-power task owns
@@ -1673,6 +1685,18 @@ function Invoke-Daemon {
     $stickyGames = @{}           # game child-process names seen this run (Addition B)
     $gpuFreeStreak = 0           # consecutive polls with GPU free after a drain
     $drained = $false            # did we unload since the last model load?
+
+    # Sleep-guard setup (owner 2026-20): kernel32 SetThreadExecutionState via
+    # Add-Type (PS 5.1-safe single-line MemberDefinition); the daemon loop
+    # thread owns the request. Held while Basalt is busy (engine-busy state
+    # = in-flight request, or a watched game active); released when idle ->
+    # Windows native idle sleep may proceed (fleet-wake WoL covers the next
+    # request; the roles/basalt lane sets the AC standby timeout so sleep is
+    # permitted at all).
+    if (-not ('Basalt.SleepGuard' -as [type])) {
+        Add-Type -Namespace Basalt -Name SleepGuard -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true)] public static extern uint SetThreadExecutionState(uint esFlags);'
+    }
+    $SleepGuardHeld = $false
     $poll = 0
     try {
         while ($true) {
@@ -1770,6 +1794,25 @@ function Invoke-Daemon {
                             $gpuFreeStreak = 0
                         }
                     }
+
+                    # Sleep-guard transition (owner 2026-20): busy = engine-busy
+                    # state (in-flight request) OR watched game active. 'idle'
+                    # (model loaded, nothing pending) and the IdleStates release
+                    # the blocker -> native idle sleep may proceed. Metrics
+                    # unreachable = NO transition (keep the current held state —
+                    # the state log above says why). Transitions log to the
+                    # daemon log — the on-box evidence path (powercfg /requests
+                    # shows the holder while busy; docs/basalt.md).
+                    $busy = ($BusyStates -contains $state) -or $gameActive
+                    if ($busy -and -not $SleepGuardHeld) {
+                        Set-SleepGuard $true
+                        $SleepGuardHeld = $true
+                        Write-Log 'guard' ("sleep-blocker HELD (state=$state model=$model game=$gameActive)")
+                    } elseif (-not $busy -and $SleepGuardHeld) {
+                        Set-SleepGuard $false
+                        $SleepGuardHeld = $false
+                        Write-Log 'guard' ("sleep-blocker RELEASED (state=$state model=$model) — native idle sleep permitted")
+                    }
                 }
 
                 # H1: persist the crash-guard state so `status` can surface it.
@@ -1785,6 +1828,12 @@ function Invoke-Daemon {
             Start-Sleep -Seconds $PollSeconds
         }
     } finally {
+        # Sleep-guard: release on clean exit (the transition logs are the
+        # evidence trail; a crash releases implicitly — the request is
+        # thread-scoped and dies with the process).
+        if ($SleepGuardHeld) {
+            try { Set-SleepGuard $false; Write-Log 'daemon' 'sleep-blocker released (clean exit)' } catch { }
+        }
         # Clean exit (stop-file path or any other break): remove the PID file,
         # but ONLY if it still names us (a force-kill leaves it for
         # Stop-DaemonAndWait / stale-file cleanup instead).

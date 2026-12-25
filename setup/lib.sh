@@ -1804,14 +1804,21 @@ PY
     # "OpenCode Serve" scheduled task: hidden, restart 3x/1min on failure,
     # AtLogOn for the current user (no admin needed). Prefer the
     # desktop-app-bundled CLI (same CLI the app uses), fallback to the npm
-    # `opencode` on PATH; skip re-creating when action already matches.
+    # `opencode` on PATH. Launch via a hidden .vbs (wscript window-style 0)
+    # so no console window stays open; always rewrite the .vbs so the CLI
+    # path stays current, and skip re-creating the task when action matches.
     "$WIN_PS" -NoProfile -NonInteractive -Command '
         $cli = "$env:LOCALAPPDATA\Programs\OpenCode Rune\opencode-cli.exe"
         if (-not (Test-Path $cli)) { $cli = (Get-Command opencode -ErrorAction SilentlyContinue).Source }
         if (-not $cli) { return }
+        $vbs = "$env:USERPROFILE\.config\opencode\OpenCodeServe.vbs"
+        @(
+            '\''Set sh = CreateObject("WScript.Shell")'\''
+            ('\''sh.Run """'\'' + $cli + '\''"" serve --service", 0, False'\'')
+        ) | Set-Content -Path $vbs -Encoding ascii
         $existing = Get-ScheduledTask -TaskName "OpenCode Serve" -ErrorAction SilentlyContinue
-        if ($existing -and $existing.Actions.Count -gt 0 -and $existing.Actions[0].Execute -eq $cli -and $existing.Actions[0].Arguments -eq "serve --service") { return }
-        $action = New-ScheduledTaskAction -Execute $cli -Argument "serve --service"
+        if ($existing -and $existing.Actions.Count -gt 0 -and $existing.Actions[0].Execute -eq "wscript.exe" -and $existing.Actions[0].Arguments -eq "//nologo $vbs") { return }
+        $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "//nologo $vbs"
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
         $settings = New-ScheduledTaskSettingsSet -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName "OpenCode Serve" -Action $action -Trigger $trigger -Settings $settings -Force

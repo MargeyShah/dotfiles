@@ -2,24 +2,25 @@
 # opencode-machine.yml — the node's opencode machine setup (owner 2026-20:
 # "all the setup we do currently for windows hosts for opencode machines...
 # if host is not an LLM host then it would be a machine target to offload
-# work"). GATE: 'llm' not in group_names (group_vars/llm.yml: LLM hosts are
-# never machine targets) + fleet_windows_opencode_machine. Dormant today:
-# the only windows node IS the LLM host.
+# work"). GATE: 'llm_primary' not in group_names (group_vars/llm_primary.yml:
+# ALWAYS-ON LLM hosts are never machine targets; a tier-2 llm_backup host IS
+# a machine target — it runs an LLM AND does work) + fleet_windows_opencode_machine.
+# Dormant today: the only windows node IS the always-on LLM host.
 #
-# REPLACEMENT (owner principle 2026-20 — better ansible patterns replace
-# legacy): the Startup lnk -> hidden vbs -> renamed-powershell-exe supervisor
-# chain becomes ONE win_scheduled_task ("OpenCode Machine"). The chain's
-# pieces existed only to compensate for Startup-folder fragility, a closable
-# console window (0xC000013A lesson) and Task Manager visibility — the
-# scheduled task solves all three natively. opencode-machine.ps1's
-# crash-guarded pair-keeping loop (serve + machines worker) STAYS as the
-# task payload (owner-tested logic; PS 5.1). The renamed-exe trick is gone
-# by design: the task is visible in Task Scheduler under its name.
+# REPLACEMENT (Pass 2, machines-plugin): the Startup lnk -> hidden vbs ->
+# renamed-powershell-exe supervisor chain, then the ONE win_scheduled_task
+# running opencode-machine.ps1 (serve + daemon worker, crash-guarded), are
+# retired — the machines worker is now the machine-worker.js plugin inside
+# `opencode serve` (FLEET_WORKER_PLUGIN=1), so this lane only writes
+# machines.json + service.json and keeps the config / CLI current. No
+# supervisor, task, ps1 or machine-worker.mjs copy remains.
 
-# Gate shape: every task below carries `when: ['llm' not in group_names,
-# fleet_windows_opencode_machine]` — LLM hosts skip the whole file (they are
-# never machine targets; group_vars/llm.yml fleet_provision=false already
-# excludes them from the role today — the task-level gate is the belt).
+# Gate shape: every task below carries `when: ['llm_primary' not in group_names,
+# fleet_windows_opencode_machine]` — always-on LLM hosts skip the whole file
+# (they are never machine targets; group_vars/llm_primary.yml fleet_provision=false
+# already excludes them from the role today — the task-level gate is the belt).
+# A tier-2 llm_backup host does NOT match 'llm_primary', so it provisions its
+# machine normally (owner 2026-12-23: backup hosts run LLM + work at once).
 
 - name: legacy supervisor chain removed (lnk -> vbs -> renamed exe;
   #  best effort — fresh nodes have none; migrated nodes get the cleanup)
@@ -31,7 +32,7 @@
     - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachineHidden.vbs"
     - "{{ fleet_win_userprofile }}\\.config\\opencode\\OpenCodeMachine.exe"
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -43,10 +44,12 @@
   ansible.builtin.set_fact:
     fleet_win_oc_port: "{{ lib_sh | regex_search('OPENCODE_WIN_PORT=(\\d+)', '\\1') | first }}"
     fleet_win_oc_cors_raw: "{{ lib_sh | regex_search('OPENCODE_CORS_ORIGINS=\\([\\s\\S]*?\\)') }}"
+    fleet_win_oc_home_url: "{{ lib_sh | regex_search('OPENCODE_HOME_URL=(\\S+)', '\\1') | first }}"
+    fleet_win_oc_home_key: "{{ lib_sh | regex_search('OPENCODE_HOME_KEY=(\\S+)', '\\1') | first }}"
   vars:
     lib_sh: "{{ lookup('ansible.builtin.file', fleet_repo_root ~ '/setup/lib.sh') }}"
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -54,7 +57,7 @@
   ansible.builtin.set_fact:
     fleet_win_oc_cors: "{{ fleet_win_oc_cors_raw | regex_findall('\"([^\"]+)\"') }}"
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -63,11 +66,13 @@
     that:
       - fleet_win_oc_port | default('') != ''
       - fleet_win_oc_cors | default([]) | length > 0
+      - fleet_win_oc_home_url | default('') != ''
+      - fleet_win_oc_home_key | default('') != ''
     fail_msg: >-
       OPENCODE_WIN_PORT / OPENCODE_CORS_ORIGINS not found in setup/lib.sh —
       the constants section moved? Update roles/windows/tasks/opencode-machine.yml.
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -78,7 +83,7 @@
   failed_when: false
   changed_when: false
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -86,7 +91,7 @@
   ansible.windows.win_command:
     cmd: winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements --scope machine
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
     - "'No installed package' in win_node_check.stdout | default('') or 'No match' in win_node_check.stdout | default('')"
   tags: [windows]
@@ -102,19 +107,7 @@
     - oh-my-opencode-slim
     - plugins
   when:
-    - "'llm' not in group_names"
-    - fleet_windows_opencode_machine | bool
-  tags: [windows]
-
-- name: supervisor payload copied (machine-worker.mjs + opencode-machine.ps1)
-  ansible.windows.win_copy:
-    src: "{{ fleet_repo_root }}/setup/opencode/{{ item }}"
-    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\{{ item }}"
-  loop:
-    - machine-worker.mjs
-    - opencode-machine.ps1
-  when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -124,7 +117,7 @@
   register: win_npm_cli
   changed_when: "'added' in win_npm_cli.stdout | default('') or 'changed' in win_npm_cli.stdout | default('')"
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -144,7 +137,7 @@
   no_log: true
   changed_when: false
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
@@ -157,31 +150,17 @@
     dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\service.json"
   no_log: true
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]
 
-- name: OpenCode Machine scheduled task (replaces the Startup chain)
-  ansible.windows.win_scheduled_task:
-    name: OpenCode Machine
-    description: >-
-      Keeps `opencode serve --service` + the machines worker up (crash-
-      guarded loop in opencode-machine.ps1). Replaces the legacy Startup
-      lnk -> hidden vbs -> renamed-exe chain (owner principle 2026-20).
-    actions:
-      - path: powershell.exe
-        arguments: >-
-          -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden
-          -File "{{ fleet_win_userprofile }}\.config\opencode\opencode-machine.ps1"
-    triggers:
-      - type: onlogon
-    # Logon-context task: the npm CLI + config live in the user profile —
-    # same context as the old Startup chain. No restart-on-failure policy:
-    # opencode-machine.ps1's internal crash guard IS the supervisor.
-    # REVIEW NOTE (no Windows test target in fleet): verify the trigger
-    # schema + "run only when user is logged on" principal on first run
-    # (docs/windows-provisioning.md checklist).
+- name: machines.json written (plugin worker dials home; secret, no_log)
+  ansible.windows.win_copy:
+    content: |
+      {"url":"{{ fleet_win_oc_home_url }}","home":"{{ fleet_win_oc_home_key }}"}
+    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\machines.json"
+  no_log: true
   when:
-    - "'llm' not in group_names"
+    - "'llm_primary' not in group_names"
     - fleet_windows_opencode_machine | bool
   tags: [windows]

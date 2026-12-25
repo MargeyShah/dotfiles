@@ -64,14 +64,16 @@ Guidance for AI agents (and humans) working in this dotfiles repo.
 ## OpenCode service + shared config
 
 `app_opencode_service()` (`setup/lib.sh`) installs the fleet's opencode
-background service — **fleet hosts only** (`is_known_host`), **LLM hosts
-excepted** (`HOSTS_LLM` in `env.zsh` — see below) — systemd `--user`
+background service — **fleet hosts only** (`is_known_host`), **LLM-tier
+hosts excepted below the RAM floor** (`HOSTS_LLM_PRIMARY`/`HOSTS_LLM_BACKUP`
+in `env.zsh` — see below) — systemd `--user`
 on Linux/WSL, a launchd agent on macOS (no caffeinate wrap: worker Macs sleep,
 WoL wake on demand), and (from the WSL distro) a hidden `.vbs` Startup
 launcher chain on the Windows host (lnk -> vbs -> `OpenCodeMachine.exe`
 supervisor; its server exe resolved per start — prefer the desktop-app-bundled
 CLI, fallback npm) — plus the machines worker daemon that makes a paired peer
-`online`. Every fleet host except the LLM hosts runs its own managed server:
+`online`. Every fleet host except the LLM-tier hosts below the RAM floor
+runs its own managed server:
 `opencode serve --service` reads `~/.config/opencode/service.json` (hostname
 `0.0.0.0`, `OPENCODE_PORT`; the Windows node `OPENCODE_WIN_PORT`) so the host can
 be added under Settings > Servers — the server's password from the docker
@@ -80,17 +82,43 @@ secret, a peer's kept/generated. The shared non-secret config
 except the server (the server is authoritative and keeps its own config; a
 non-fleet device is never touched).
 
-**LLM hosts** (`HOSTS_LLM` — element-windows, the Basalt box) are excluded:
-they run Basalt only and are NEVER allocated work. No opencode
-service/machines provisioning — `wsl_outbound_opencode()` skips them, so
-`dotfilesup` never re-stages the Windows chain (the live one was removed at
-the 2026-12-18 demotion). They stay fully ssh-able (`wsl_outbound_ssh` still
-provisions identities/mesh) and sleepable: Basalt holds no power request, and
-WoL wake + the fleet-wake plugin (auto-wake for `element-win-strata` model
-requests) bring them back on demand. **Basalt provisioning is the carve-out,
-not an exception** (owner 2026-20): the `llm` group also *drives* Basalt
-management — `roles/basalt` (ansible, `--tags basalt`; not gated on
-`fleet_provision`) syncs `setup/basalt/basalt.ps1` to the install root,
+**LLM hosts — two tiers** (owner hierarchy 2026-12-23; lists in `env.zsh`):
+**TIER 1 always-on** (`HOSTS_LLM_PRIMARY` — element-windows, the Basalt box;
+cashew) and **TIER 2 backup/on-demand** (`HOSTS_LLM_BACKUP` — the scalable
+second set: LESS POWERFUL boxes (less VRAM) used as ALTERNATIVES when the
+always-on tier is unavailable or in use, so work is still processed; EMPTY
+today — hosts join when the owner designates them). Tier-1 hosts are
+excluded from work ONLY below the RAM floor (owner rule 2026-12-23: >= 8192
+MB raw free — the `free -m` free column, per HEAL-20261217-v4n). Below it
+their MACHINE SERVICES stay off: `wsl_outbound_opencode()` still syncs the
+Windows node's config + agent-def assets + npm CLI (the desktop app reads
+them — files only, no processes; owner 2026-12-23 refinement) but skips the
+machine services (no Windows serve/machines provisioning — `dotfilesup`
+never re-stages the chain; the live one was removed at the 2026-12-18
+demotion), and `sync_opencode_service()` stops + disables their worker/serve
+units. At/above the floor they provision like any other fleet host (cashew —
+HOSTS_LLM_PRIMARY + HOSTS_LINUX — gets the full machine install). Tier-2
+hosts are work machines FIRST: the machine server/machine code is ALWAYS
+configured on them (normal converge — the `llm_backup` ansible group keeps
+`fleet_provision: true`), so work can always be processed; they are NOT
+"never-work" — they can run an LLM and do work at the same time, and the
+SAME RAM floor guards their work allocation (below the floor: no allocation
++ services stop; the floor invariant covers both tiers — the shell tier
+helpers `is_llm_tier_work_allowed`/`llm_tier_services_should_stop` gate on
+`HOSTS_LLM_PRIMARY ∪ HOSTS_LLM_BACKUP`). They stay fully ssh-able
+(`wsl_outbound_ssh` still provisions identities/mesh) and sleepable: Basalt
+holds no power request, and WoL wake + the fleet-wake plugin (auto-wake for
+EVERY mapped LLM-host provider — `element-win-strata` AND `cashew-strata`;
+the map in the plugin grows with the LLM hosts, owner 2026-12-23: tier-2
+sleep is reusable) bring them back on demand. Model routing: the opencode
+configs carry BOTH providers (`element-win-strata` = Basalt tier-1 primary,
+`cashew-strata` = Strata on cashew, `qwen4-35b-a3b-balanced` @256K); when
+tier 1 is backed up (Basalt /health queue_limits waiting/refused), dispatch
+to cashew-strata instead — fleet-attrib already probes that queue.
+**Basalt provisioning is the carve-out, not an exception** (owner 2026-20):
+the `llm_primary` group also *drives* Basalt management — `roles/basalt` (ansible,
+`--tags basalt`; not gated on `fleet_provision`) syncs
+`setup/basalt/basalt.ps1` to the install root,
 re-asserts config locks (`configure`), registers the `basalt-power` task
 (`power-tasks`, headless admin token, fail-soft), and AUTO-updates when a
 new STABLE release exists (`fleet_basalt_update`; equality-only version
@@ -99,9 +127,9 @@ sleep-guard holds a `SetThreadExecutionState` blocker while busy and
 releases it when idle, and the lane sets the AC standby timeout
 (`fleet_basalt_sleep_timeout_min`) so native idle sleep can proceed —
 fleet-wake WoL covers the next request. Managing the model host itself is
-not work allocation — RAM/VRAM stay dedicated to the inference engine. The
-Linux/Bazzite branch of the lane is a documented gap pending the
-Basalt→Bazzite migration.
+not work allocation — below the floor, RAM/VRAM stay dedicated to the
+inference engine. The Linux/Bazzite branch of the lane is a documented gap
+pending the Basalt→Bazzite migration.
 The server's Basic password is derived from the docker secret
 `~/docker/secrets/oc_basic_auth` (base64 of `opencode:<password>`); it is never
 committed and never rotates. Host lists live in `dotfiles/zsh/env.zsh`.
@@ -109,11 +137,83 @@ Machine pairing (join strings, the Noise link, reset) is documented in
 `docs/opencode-machines.md`.
 
 Agent-asset propagation (verify per host after changes):
-- `dotfiles/.config/opencode/{commands,skills,oh-my-opencode-slim,plugins}` are the single source. Linux fleet hosts get them as managed force-takeover symlinks (`managed_dotfile_links`) at install/`dotfilesup` time; Windows hosts get recursive COPIES via `wsl_outbound_opencode()` — its copy list now includes `plugins/` (auto-loaded; `basalt-busy-wait.js` lives there). New assets reach a Windows box only when its WSL distro re-runs that provisioning; if the distro is unreachable, hand-transfer from any fleet box is the stopgap. LLM hosts (`HOSTS_LLM`) are skipped by that provisioning — element-windows gets no config copies (its Windows node is Basalt-only, demoted 2026-12-18).
+- `dotfiles/.config/opencode/{commands,skills,oh-my-opencode-slim,plugins}` are the single source. Linux fleet hosts get them as managed force-takeover symlinks (`managed_dotfile_links`) at install/`dotfilesup` time; Windows hosts get recursive COPIES via `wsl_outbound_opencode()` — its copy list now includes `plugins/` (auto-loaded; `fleet.js` lives there). New assets reach a Windows box only when its WSL distro re-runs that provisioning; if the distro is unreachable, hand-transfer from any fleet box is the stopgap. LLM-tier hosts below the RAM floor (`HOSTS_LLM_PRIMARY`) STILL get the asset copies + npm CLI (owner 2026-12-23 refinement: element-windows runs the OpenCode desktop app for work and reads the shared local config — files only, no processes); only the machine services (worker/serve) stay stopped there (its Windows node was demoted to Basalt-only services on 2026-12-18).
 - The `ctx-doctor`/`ctx-stats`/`ctx-upgrade` skills are VENDORED from the context-mode npm package (`~/.cache/opencode/npm/context-mode@latest/*/node_modules/context-mode/skills/`) so they surface as slash suggestions — the plugin registers its tools in-memory only. Re-vendor when context-mode updates.
 - The 38 openai/plugins skills (iOS/SwiftUI, macOS, web, Expo platform build/debug guidance) are VENDORED from github.com/openai/plugins — `dotfiles/scripts/vendor-openai-plugins.sh` + `.lock` (pinned SHA; skip list + sanitize ops; attribution; docs/openai-plugins.md). Re-pin deliberately (`--repin`) and review the diff — the script ABORTS on sanitize-anchor drift or a normalize structural surprise, and that abort is the review trigger. Propagation: the same skills/ symlink (Linux fleet hosts) + recursive copy (Windows hosts) as ctx-*; discovery keys on the skill DIR name (frontmatter `name` is a display label only).
-- `dotfiles/.config/opencode/plugins/fleet-attrib.js` — model-host error attribution: labels Basalt (element-win-strata) OOM/busy/down failures with a `[model-host]` context directive + live /health enrichment (loaded/loading, queue waiting/refused); observe-only (never touches retry decisions), complements basalt-busy-wait (PAUSE cadence) + fleet-wake (wake/retry). Harness: `dotfiles/.config/opencode/tests/fleet-attrib.harness.test.mjs` (`node --test`, 29/29). Windows hosts get it via the existing `wsl_outbound_opencode()` plugins/ copy list.
+- `dotfiles/.config/opencode/plugins/fleet.js` (attrib section) — model-host error attribution: labels Basalt (element-win-strata) + cashew (cashew-strata) model-host OOM/busy/down failures with a `[model-host]` context directive + live /health enrichment from each host's own open endpoint (Basalt: loaded/loading, queue waiting/refused; cashew Strata: status/loaded/model — its /health exposes no queue state); observe-only (never touches retry decisions), complements basalt-busy-wait (PAUSE cadence) + fleet-wake (wake/retry). Harness: `dotfiles/.config/opencode/tests/fleet-attrib.harness.test.mjs` (`node --test`, 35/35). Windows hosts get it via the existing `wsl_outbound_opencode()` plugins/ copy list.
+- `dotfiles/.config/opencode/plugins/fleet.js` (handoff section) — LLM-tier handoff awareness (owner 2026-12-23): reads the host-side state file `~/.local/state/fleet/llm-tier-state.json` (`FLEET_LLM_TIER_STATE` override) written by `setup/gpu/write-llm-tier-state.sh` (host-side policy — the plugin CONSUMES the signal, it does not re-implement the monitor); fires `[fleet-handoff]` (tier-2 below floor / WORK_HANDOFF_FORCED → route work to the `handoff_targets` snapshot, never dropped; handback on the true→false flip, `handoff_started_at` covers the restart gap) and `[fleet-llm-pause]` (tier-2 AND `in_use` — the host-side VRAM/game monitor's verdict). Verdicts mirror `lib_should_handoff_work` exactly; observe-only (directives, no gating, no ssh); fail-open on malformed state. Host identity cross-checked against `host_id()` — a wrong-host file redirects nothing. Harness: `dotfiles/.config/opencode/tests/fleet-handoff.harness.test.mjs` (`node --test`, 19/19). Windows hosts get it via the existing `wsl_outbound_opencode()` plugins/ copy list.
 - 2026-12-16: element-windows lacked the vendored ctx-* skills (its config copy predated vendoring and the element distro was unreachable for a re-run); hand-transferred meanwhile — motivates the verify-per-host rule.
+
+## LLM-host GPU policy — fleet_gpu_profiles (owner 2026-12-23)
+
+The per-host GPU/model policy dict lives in `ansible/group_vars/all.yml`
+(`fleet_gpu_profiles` + `fleet_gpu_profile_default`) — THE single source for
+the power/clock applier, the engine-selection/install lane and the model
+prune. Keyed by lowercased host_id; every subkey OPTIONAL (no-GPU /
+unified-memory hosts — Mac Studio — need no entry: the default profile is
+the no-op treatment, the schema forces no GPU fields). cashew: RTX 3080
+12GB, strata, 250/350 W, clock lock 210,1400 (-lgc/-rgc), qwen4-35b-a3b
+Balanced @256K int8 KV, compaction 20%/28000 (the Basalt-5090 precedent —
+buffer is PROPORTIONAL per model), preset `cashew-256k`, vision model
+prune-exempt. element-windows: RTX 5090, basalt, 400/600 W (basalt.ps1
+precedent), clock values owner-set later (null), models per the existing
+Basalt config (the 3-model retention set).
+
+- **Engine selection rule**: Blackwell / RTX 5xxx → basalt, everything else
+  → strata; no GPU → none. Derived at runtime by `setup/gpu/select-engine.sh`
+  (compute cap major ≥ 10, else the RTX 5xxx name rule); a mismatch vs the
+  declared `engine` field is reported loudly by the lane, never silently
+  reconciled. Deploy shape (owner decision): BOTH Terminal service +
+  AppImage/Gearlevel (`setup/gpu/strata-install.sh`; the AppImage tracks
+  releases via `gearlever --set-update-source Niko1221/Strata` — Tauri
+  AppImages carry no embedded zsync string).
+- **Shared power/clock applier**: `setup/gpu/fleet-gpu-policy.sh` (ONE
+  state-driven applier parameterized per GPU from the dict — expandable to
+  the 5090 build): active (model loaded) → `-pl active_w` + `-lgc`; idle →
+  `-rgc` + `-pl idle_w`. Linux/Bazzite: user units
+  `setup/systemd/user/fleet-gpu-policy.{service,timer}` (60 s tick; boot
+  tick re-applies — `-pl` resets on driver reload, `-lgc` is NOT persistent;
+  drift re-assert every 5 ticks) + the NOPASSWD sudoers drop-in for
+  `nvidia-smi -pl/-lgc/-rgc` ONLY (rendered by the `llm_engine` lane).
+  Windows mirrors the pattern INSIDE `setup/basalt/basalt.ps1 -Mode power`
+  (the elevated basalt-power task), which reads the same dict rendered as
+  `gpu-policy.json` next to the script (absent → the 400/600 defaults
+  stand). Mac / no nvidia-smi: clean no-op everywhere.
+- **State-file writer**: `setup/gpu/write-llm-tier-state.sh` writes
+  `~/.local/state/fleet/llm-tier-state.json` (EXACT schema per the
+  fleet-handoff.js contract: generated_at, host, tier, free_mb, floor_mb,
+  below_floor, in_use, handoff_targets, handoff_started_at) — the seam the
+  L2 plugin consumes. `free_mb` from `lib_llm_tier_free_mb` (raw free —
+  HEAL-20261217-v4n); `below_floor` from the floor; `in_use` from the
+  host-side VRAM/game monitor (non-engine compute app OR `inuse_procs`
+  match — the basalt.ps1 game-guard equivalent for Linux); `handoff_targets`
+  from HOSTS_WORK_HANDOFF. Wired into `sync_opencode_service` (converge
+  immediacy) AND the policy timer (60 s freshness). Non-LLM-tier hosts:
+  clean no-op.
+- **Ansible lane**: `roles/llm_engine` (gate: llm_primary OR llm_backup —
+  NOT fleet_provision, the basalt carve-out precedent): renders the conf /
+  windows json, installs the sudoers drop-in + policy units, selects +
+  runs the engine installer, prunes managed models to the allow-list
+  (vision models NEVER pruned — owner rule). Old path: `bazzite_core` →
+  `install_llm_engine` maps the engine + AppImage/Gearlevel into the
+  Bazzite fresh-install path (sudoers/conf stay the ansible lane's — the
+  old path has no YAML reader; the applier no-ops without a rendered conf).
+- **Per-host models**: a model exists only where its engine serves it
+  (Muse = Basalt/element-windows only; cashew-strata serves qwen4
+  today). Adding one = `fleet_gpu_profiles[host].models` (prune
+  allow-list) + a provider entry in the shared opencode.json + agent
+  opt-in via `opencode_agent_model` (host_vars override; default
+  `element-win-strata/muse-glimmer-512k`). The `new-model` skill carries
+  the full recipe (engine config → opencode.json → slim agents →
+  propagation → verification).
+- **Harness**: `setup/gpu/tests/fleet-gpu-policy.harness.sh` (state-file
+  schema + below_floor/in_use verdicts + handoff_targets + engine
+  selection + corrected launch flags + applier no-op paths; fake
+  free/nvidia-smi/sudo/ps/pgrep, HOME redirected — no host state touched).
+- Sync surface: `fleet_llm_work_min_free_mb` (all.yml) ==
+  `LLM_WORK_MIN_FREE_MB` (env.zsh + lib.sh); handoff targets are NOT
+  duplicated in ansible — HOSTS_WORK_HANDOFF (env.zsh) is the single
+  source.
 
 ## The SSH roster — q() / fzf
 
@@ -159,35 +259,41 @@ Entry conventions:
 
 ## Work allocation
 
-- Allocatable build/work machines: cashew, Pine, Pistachio — plus their
-  container workers (`cashew-ctr`, `pine-ctr`, `pistachio-ctr`) as they come
-  online. `pine-ctr` = the Apple container (owner-reported 2026-19).
-- RAM relief: Pistachio's RAM guard kills lanes below ~2 GB raw free —
-  heavy loops (gradle, emulator, large builds) offload to container
-  workers on OTHER machines (`cashew-ctr`, `pine-ctr`); `pistachio-ctr`
-  shares this host's RAM (isolation only, no relief). "As they come
-  online" is literal: verify via the machine list before dispatch; wake
-  the host first (`wake <alias>`, docs/wake.md). Status: cashew-ctr
-  proven (docs/opencode-machines.md §cashew-ctr); pine-ctr VERIFIED
-  2026-12-19 — Apple container 1.8.0 via brew on Pine (owner kept brew
-  after the version-parity check vs the GitHub release), both workers
-  online (docs/opencode-machines.md §pine-ctr).
-- NEVER allocate work to `element-windows` (LLM host — Basalt only, HOSTS_LLM
-  demotion) or `element` (WSL distro — RAM-for-Basalt lever, idle-stops by
-  design). The prohibition covers EVERY device in HOSTS_LLM (owner 2026-20):
-  all RAM/VRAM is dedicated to the inference engine. The llm group's Basalt
-  provisioning lane (`roles/basalt`) manages the host ITSELF — script sync,
-  config, power task, updates — and that is not work allocation.
-- Machine-path tool calls (`<machine>:/path`, shell workdir) name paired
-  machines; if a named roster host is offline → `wake <alias>` (wake-api on
-  Pistachio, `docs/wake.md`) then retry — best effort, capped, honest.
+Hard rules only — mechanics + history live in `docs/opencode-machines.md`;
+the routing/wake/handoff rules are enforced by the `fleet` plugin.
+
+- Allocatable: cashew, Pine, Pistachio + container workers (`cashew-ctr`,
+  `pine-ctr`, `pistachio-ctr`). RAM relief: Pistachio's guard kills lanes
+  below ~2 GB raw free — heavy loops (gradle, emulator, large builds) go to
+  container workers on OTHER machines; `pistachio-ctr` shares this host's
+  RAM (isolation only, no relief). Verify a worker is online before
+  dispatch; wake first if asleep (`wake <alias>`, docs/wake.md).
+- LLM hosts, TWO tiers (owner 2026-12-23; lists in `env.zsh`): TIER 1
+  always-on (`HOSTS_LLM_PRIMARY` — element-windows + its Windows node,
+  cashew); TIER 2 backup/on-demand (`HOSTS_LLM_BACKUP` — less powerful
+  boxes; EMPTY today). BOTH work-eligible ONLY at/above the RAM floor:
+  >= 8192 MB RAW FREE (`free -m` free column, HEAL-20261217-v4n). Below it:
+  no work, worker+serve stopped, RAM/VRAM stay with the engine. Tier-2
+  hosts are work machines FIRST (machine server always configured) and can
+  run an LLM + work at once — the floor is their only guard. `element`
+  (WSL) idle-stops by design. The llm_primary Basalt lane manages the host
+  ITSELF, not work allocation. Growth: add a hostname to HOSTS_LLM_BACKUP
+  (+ OS-class list) — the inventory derives the group.
+- Work handoff (owner 2026-12-23): a TIER-2 host doing machine work hands
+  queued/pending work off — never drops it — below the floor or when
+  saturated/LLM-busy. Targets: `HOSTS_WORK_HANDOFF` (env.zsh; today Pine +
+  Pistachio). D17: Pine keeps Apple priority; non-Apple work may land on
+  pine-ctr / pistachio-ctr when Pine isn't doing Apple work. Predicate:
+  `should_handoff_work` / `lib_should_handoff_work`; `WORK_HANDOFF_FORCED=1`
+  = manual hook. HONEST GAP: no live queue — a dispatch rule
+  (docs/opencode-machines.md §Work handoff).
+- Machine-path calls name paired machines; offline → `wake <alias>` then
+  retry (wake-api on Pistachio, best effort, capped).
 - Machine shell jobs: never pass a NON-EXISTING machine path as the shell
-  workdir — home-side bug (v2.5.1) drops the worker link ("Lost connection
-  to <machine>", repro 5/5). Owner-approved pattern (2026-12-18): existing
-  workdir + `mkdir -p` inside the command; file tools via machine paths are
-  unaffected.
-- element-win-strata (Basalt) failures are MODEL-HOST conditions — the
-  fleet-attrib plugin labels them; don't debug local resources for them.
+  workdir (v2.5.1 home bug drops the worker link, repro 5/5) — existing
+  workdir + `mkdir -p` inside the command.
+- element-win-strata (Basalt) failures are MODEL-HOST conditions —
+  fleet-attrib labels them; don't debug local resources.
 
 ## WSL fleet boxes — SSH both ways
 
@@ -209,9 +315,11 @@ skipped — leaves Windows unprovisioned; re-run the distro install (or
 provisions the Windows host as its own opencode node — config + npm CLI + a
 local `opencode serve` and the machines worker, kept up by ONE supervisor
 chain: a Startup `.lnk` ("OpenCode Machine") -> hidden `.vbs` ->
-`OpenCodeMachine.exe` running `opencode-machine.ps1` — EXCEPT on LLM hosts
-(`HOSTS_LLM`: element-windows' Windows node is Basalt-only, never allocated
-work, never re-provisioned) — see "OpenCode service + shared config".
+`OpenCodeMachine.exe` running `opencode-machine.ps1` — EXCEPT on always-on
+LLM hosts (`HOSTS_LLM_PRIMARY`) below the RAM floor (owner rule 2026-12-23:
+>= 8192 MB raw free; below it element-windows' Windows node keeps its
+Basalt-only machine services — the config/agent-def assets still sync, owner
+refinement the same day) — see "OpenCode service + shared config".
 
 - The WSL box's **networking mode** (`networkingMode` in `.wslconfig`, detected
   by comparing the distro's primary IP with the Windows host's LAN IP) decides

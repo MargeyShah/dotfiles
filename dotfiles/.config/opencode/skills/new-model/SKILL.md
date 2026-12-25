@@ -1,0 +1,151 @@
+---
+name: new-model
+description: Use when adding a new LLM model to the fleet (Basalt on element-windows or Strata on cashew/other LLM hosts) and making it the opencode default or an agent model — "add Muse", "new model", "switch default model", "add qwen5", "add muse to cashew/strata". Covers the engine pack/config, the shared opencode.json provider entry (limit + reasoning effort trims), slim agent mapping, fleet_gpu_profiles allowlist, propagation/reload to every host, and verification. Models are per-host: a model exists only where its engine serves it.
+metadata:
+  provenance: fleet-learning
+  captured: 2026-12-24
+---
+
+# New model — engine → opencode → agents → fleet
+
+One model, four surfaces. Miss one and the fleet disagrees about what
+exists. Worked examples on disk: Muse Glimmer 1.5 (Basalt,
+element-windows, 2026-12-24) and Qwen4-35B-A3B Balanced (Strata, cashew).
+
+## 1. Decide engine + host first
+
+- **Blackwell / RTX 5xxx → basalt; everything else → strata; no GPU → none.**
+  `setup/gpu/select-engine.sh` derives it from `nvidia-smi` (compute cap
+  ≥ 10, else the RTX 5xxx name rule). A mismatch vs the declared `engine`
+  in `fleet_gpu_profiles` is reported loudly — never silently reconciled.
+- `ansible/group_vars/all.yml` `fleet_gpu_profiles` is the **single
+  source** for engine, GPU, power/clock, port, and the per-host model
+  allowlist (`models:` — the llm_engine lane prunes managed models to
+  it; vision models are NEVER pruned).
+- A model lives only where its engine serves it. cashew doesn't have
+  Muse and shouldn't until Strata supports it — that's the normal
+  state, not a gap. Agents opt into a host's model via
+  `opencode_agent_model` (see §4).
+
+## 2. Engine side
+
+### Basalt (element-windows)
+
+Install root `$B` = `C:\Users\Margey\Apps\Personal\Basalt`; repo
+`setup/basalt/basalt.ps1` → `<install>\basalt.ps1`. Engine v0.11.0
+(since 2026-12-24). Daemon + server on `0.0.0.0:16394`.
+
+1. Pack into `<install>\bin\models\*.basalt`.
+2. `bin\basalt_config.json` — add a `models[]` entry:
+
+   | Field | Rule |
+   |---|---|
+   | `model` | `models/<pack>.basalt` |
+   | `alias` | `<model-slug>-<ctx>` (e.g. `muse-glimmer-512k`) — this becomes the opencode model id |
+   | `max-context` | the pack's real context (524288 for 512K) |
+   | `kv` | pack's KV type (`int8` for Muse; `nvfp4` for Qwen4) |
+   | `vision` | `dynamic` (packs are vision-capable) |
+   | `max-running` | 3 |
+   | reasoning tuning | **only if the pack/engine wants it** — Qwen4 carries `reasoning-effort`/`reasoning-budget-tokens`/`thinking-loop-tokens`/`answer-room`/`ple-io: direct` (Qwen-specific); Muse shipped with engine defaults. Don't copy Qwen's tuning onto a different family. |
+
+3. Engine locks stay global: `engine.idle-unload = 300`,
+   `server.queue-timeout = 300` (queue-timeout is 0.8.0+ only).
+4. Back up first: `basalt_config.json.bak-<date>`, `flags.toml.bak-<date>`
+   (see `docs/basalt.md`). Restart the daemon (basalt-power task
+   re-applies the 400 W cap).
+
+### Strata (cashew / other Linux LLM hosts)
+
+1. Add the model to `fleet_gpu_profiles[<host>].models` in
+   `ansible/group_vars/all.yml` (family, build, context, kv, parallel,
+   drafting, vram_reserve_mib, compaction — copy the precedent entry
+   for the same family).
+2. Render/launch via `setup/gpu/strata-render-launch.sh` — **corrected
+   flags**: `--context` (not `--max-context`), `--kv int8` (not `q8_0`),
+   `--drafting dflash2`. `strata-install.sh` deploys BOTH terminal
+   service + AppImage/Gearlever.
+3. Port: cashew uses **8081** (Steam's steamwebhelper holds 8080).
+   Rendered as `FLEET_GPU_PORT` from the profile; the unit omits
+   `--port` when unset.
+
+## 3. opencode config — shared + server mirror
+
+Edit **both** `dotfiles/.config/opencode/opencode.json` (shared fleet
+config) and the server-local `~/.config/opencode/opencode.json` on
+Pistachio (authoritative; differs only by the `mcp.caveman` block —
+preserve it). Provider blocks: `element-win-strata` →
+`http://192.168.0.222:16394/v1`, `cashew-strata` → cashew's Strata
+port (8081). Model entry:
+
+- **Name**: `"<Model> <version> <variant> (<CTX>)"` — **no quantizer
+  in the display name** (e.g. `Muse Glimmer 1.5 30B Uncensored
+  (512K)`; the quantizer lives in the engine config's `kv`). The
+  `(512K)`/`(256K)` suffix is the context.
+- **limit**: copy the precedent for the *same context size* — never
+  invent. 512K precedent: `context 524288, input 400000, output
+  32768`. 256K precedent: `context 262144, input 245760, output
+  32768`.
+- **capabilities.reasoning.effort**: mirror the live `/v1/models`
+  `reasoning.supported_efforts`, then add the fleet's client trims
+  (Qwen4 precedent): keep the fleet order
+  `["none", "low", "medium", "high", "xhigh", "max"]` even when the
+  server doesn't list `none`/`max` — variants only request what the
+  server supports, and the trims are harmless. **Verify** every agent
+  variant (§4) is in the live `supported_efforts`.
+- Default model: `model` + `agent.title` in the same file.
+
+## 4. Agents — all of them
+
+`dotfiles/.config/opencode/oh-my-opencode-slim.json` — **all 10
+agents** (orchestrator, explorer, oracle, designer, fixer,
+design-expert, security-expert, librarian, council, observer) point at
+the new model; **variants stay shared**: orchestrator/designer/fixer/
+design-expert/security-expert = `high`, oracle = `xhigh`,
+explorer/librarian/council/observer = `medium`.
+
+Prefer the per-host knob over editing the static file: set
+`opencode_agent_model` in `host_vars/<host>/vars.yml` (default in
+`ansible/group_vars/all.yml`: `element-win-strata/muse-glimmer-512k`)
+and let the opencode role render the slim json per host. The static
+dotfiles file is the fresh_install fallback. Windows hosts keep the
+static copy via the windows lane.
+
+Verify coverage: `grep -rn "element-win-strata/\|cashew-strata/"
+dotfiles/.config/opencode` (excl. `tests/`) — every agent + default +
+title must point at the new model; `commands/` normally carry no model.
+
+## 5. Propagation + reload
+
+- **Ansible converge** is the formal path: managed links take over
+  `opencode.json` (gate `known_not_server`, force) and
+  commands/skills/plugins (gate `known`); the opencode role renders
+  the slim json per host.
+- **Stopgaps** (manual, same content): tar the asset tree into a
+  host's `~/.scripts/dotfiles/.config/opencode` (symlinked active
+  config), Windows node into `C:\Users\<user>\.config\opencode` via
+  `tar.exe`, WSL distro via `wsl.exe ... bash -lc`. Remote worktrees
+  show local changes until commit+push — expected.
+- **Reload**: servers hot-reload via the config-dir watcher — confirm
+  `model.updated`/`provider.updated`/`agent.updated` in the host log.
+  Restart only if no reload (systemd `opencode-serve` /
+  launchd `com.margeyshah.opencode-serve` / Windows supervisor).
+
+## 6. Verify end-to-end
+
+1. Engine: `/health` (`status ok`, model loaded, `max_context`,
+   `images true`) and `/v1/models` (alias, `context_length`, loaded
+   `kv`, `slots`, `video`, `supported_efforts`/`default_effort`).
+2. opencode: `opencode models` shows the provider/model on every host;
+   a smoke prompt through the agent (e.g. reply `MUSE-OK`).
+3. Tests: `node --test dotfiles/.config/opencode/tests/*.harness.test.mjs`
+   (fleet-wake / fleet-attrib / fleet-handoff) — all green.
+4. Keep the old pack + config backups until the new model is proven
+   in daily use; then delete stale packs (Qwen3.8 removal freed
+   ~42 GiB on element-windows).
+
+## Growth path (new host / new engine support)
+
+When Strata gains a model the fleet wants: add it to
+`fleet_gpu_profiles[<host>].models` + a provider entry in the shared
+opencode.json, and let hosts opt in with `opencode_agent_model` — no
+per-host special cases, no re-layout of the shared config.

@@ -1,1 +1,2 @@
 # 36 0 * * *      /home/margey/exporter/run.sh >/tmp/chatexport.log 2>/tmp/chatexporterror.log
+17 4 * * * $HOME/.scripts/setup/cleanup/fleet-cleanup.sh >/dev/null 2>&1

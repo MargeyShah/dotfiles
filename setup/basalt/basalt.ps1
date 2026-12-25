@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Single manager for the Basalt LLM server on this host: environment
     setup, server lifecycle, game/VRAM guard, GPU power policy, and the
@@ -46,7 +46,11 @@
                     child runs or free VRAM drops below the threshold. No power.
       power         resident loop (ELEVATED, the basalt-power task): the GPU
                     power cap — 400 W loaded / 600 W idle, legacy power-watch
-                    semantics. Exits non-zero if not elevated.
+                    semantics. Overridable per GPU via gpu-policy.json next
+                    to this script (rendered by the ansible llm_engine lane
+                    from fleet_gpu_profiles; absent -> defaults stand), incl.
+                    an optional clock lock/restore (-lgc/-rgc, fail-soft).
+                    Exits non-zero if not elevated.
       power-tasks   ONE-TIME (elevated): register the merged basalt-power task
                     and remove the legacy basalt-power-watch/resume tasks.
       gamecheck     read-only diagnostic: run the game-detection logic ONCE
@@ -172,6 +176,16 @@ $BusyStates = @($ActiveStates | Where-Object { $_ -ne 'idle' }) # engine-busy (i
 $ActiveW = 400          # power cap while a model is loaded
 $IdleW = 600            # power cap when unloaded (RTX 5090 card default)
 $ConfirmPolls = 2       # consecutive idle polls before dropping the cap
+# Fleet GPU policy override (owner 2026-12-23 — extend the power task to the
+# per-GPU fleet_gpu_profiles dict): gpu-policy.json next to this script,
+# rendered by the ansible llm_engine lane (Windows branch) from
+# ansible/group_vars/all.yml. Keys: power_active_w, power_idle_w,
+# clock_lock (nvidia-smi -lgc "min,max" MHz), clock_restore (-rgc). ABSENT /
+# unparsable -> the defaults above stand (this script alone remains
+# complete). The elevated basalt-power task re-reads on its next restart.
+$GpuPolicyFile = Join-Path $B 'gpu-policy.json'
+$script:ClockLock = $null       # null = no clock policy (skip lock AND restore)
+$script:ClockRestore = $null
 
 $script:ApiKey = ''
 $script:LastMetricsError = 'no metrics attempt yet'
@@ -398,6 +412,42 @@ function Set-PowerLimit {
         if ($code -eq 0) { $script:IntendedPower = $Watts; return $true }
     } catch {
         Write-PowerLog ("nvidia-smi -pl {0} failed: {1}" -f $Watts, $_.Exception.Message)
+    }
+    return $false
+}
+
+# ---- GPU clock policy (ONLY -Mode power, elevated — same scope as -pl) ----
+# Fleet gpu-policy.json clock_lock/clock_restore (null = no clock policy:
+# these are clean no-ops). GeForce -lgc is community-verified, NOT
+# officially documented (Volta+ per the manual) — a failure is LOGGED,
+# never fatal, and the power loop keeps running (fail-soft, owner rule:
+# the cap is the primary control).
+function Set-GpuClock {
+    param([string]$Why)
+    if (-not $script:ClockLock) { return $true }
+    try {
+        $raw = & nvidia-smi -lgc $script:ClockLock 2>&1
+        $code = $LASTEXITCODE
+        $out = (($raw | ForEach-Object { "$_" }) -join ' ').Trim()
+        Write-PowerLog ("nvidia-smi -lgc {0} ({1}) -> exit {2} {3}" -f $script:ClockLock, $Why, $code, $out)
+        return ($code -eq 0)
+    } catch {
+        Write-PowerLog ("nvidia-smi -lgc failed: {0}" -f $_.Exception.Message)
+    }
+    return $false
+}
+
+function Reset-GpuClock {
+    param([string]$Why)
+    if (-not $script:ClockLock) { return $true }   # no policy -> nothing to restore
+    $undo = if ($script:ClockRestore) { $script:ClockRestore } else { '-rgc' }
+    try {
+        $raw = & nvidia-smi $undo 2>&1
+        $code = $LASTEXITCODE
+        Write-PowerLog ("nvidia-smi {0} ({1}) -> exit {2}" -f $undo, $Why, $code)
+        return ($code -eq 0)
+    } catch {
+        Write-PowerLog ("nvidia-smi {0} failed: {1}" -f $undo, $_.Exception.Message)
     }
     return $false
 }
@@ -1895,10 +1945,28 @@ function Invoke-Power {
         Remove-Item -LiteralPath $PowerStopFile -Force -ErrorAction SilentlyContinue
     }
 
+    # Fleet GPU policy override (gpu-policy.json — ansible llm_engine lane
+    # renders it from fleet_gpu_profiles; absent/unparsable -> defaults stand).
+    if (Test-Path -LiteralPath $GpuPolicyFile) {
+        try {
+            $gp = Get-Content -LiteralPath $GpuPolicyFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            if ($gp.PSObject.Properties['power_active_w'] -and $gp.power_active_w) { $script:ActiveW = [int]$gp.power_active_w }
+            if ($gp.PSObject.Properties['power_idle_w'] -and $gp.power_idle_w) { $script:IdleW = [int]$gp.power_idle_w }
+            if ($gp.PSObject.Properties['clock_lock'] -and $gp.clock_lock) { $script:ClockLock = [string]$gp.clock_lock }
+            if ($gp.PSObject.Properties['clock_restore'] -and $gp.clock_restore) { $script:ClockRestore = [string]$gp.clock_restore }
+            Write-PowerLog ("fleet gpu-policy override: active={0}W idle={1}W clockLock={2}" -f $script:ActiveW, $script:IdleW, ($(if ($script:ClockLock) { $script:ClockLock } else { 'none' })))
+        } catch {
+            Write-PowerLog ("gpu-policy.json unparsable ({0}); defaults stand" -f $_.Exception.Message)
+        }
+    }
+
     Write-PowerLog ("starting: active={0}W idle={1}W confirmPolls={2} poll=5s" -f $ActiveW, $IdleW, $ConfirmPolls)
 
     # Entry reset: guarantees the default (idle) limit even if the last session
-    # died at the cap (legacy watcher semantics).
+    # died at the cap (legacy watcher semantics). Clocks: -lgc is NOT
+    # persistent across reboots/driver reloads — the entry reset restores
+    # them (the loop re-locks when a model loads).
+    $null = Reset-GpuClock 'entry: clocks unlocked'
     $null = Set-PowerLimit $IdleW 'entry: restore default'
 
     $idleStreak = 0
@@ -1923,10 +1991,12 @@ function Invoke-Power {
                     if ($ActiveStates -contains $state) {
                         $idleStreak = 0
                         $null = Set-PowerLimit $ActiveW "model loaded: $model=$state"
+                        $null = Set-GpuClock "model loaded: $model=$state"
                     } elseif ($IdleStates -contains $state) {
                         $idleStreak++
                         if ($idleStreak -ge $ConfirmPolls) {
                             $null = Set-PowerLimit $IdleW "model asleep/unloaded: $model=$state"
+                            $null = Reset-GpuClock "model asleep/unloaded: $model=$state"
                         }
                     }
                     # Unknown state(s): hold (default-to-safe).
@@ -1949,7 +2019,9 @@ function Invoke-Power {
             Start-Sleep -Seconds 5
         }
     } finally {
-        # Graceful exit: restore the default limit (legacy watcher semantics).
+        # Graceful exit: restore the default limit + clocks (legacy watcher
+        # semantics).
+        $null = Reset-GpuClock 'exit: clocks unlocked'
         $null = Set-PowerLimit $IdleW 'exit: restore default'
         if ($mutex -and $mutexHeld) {
             try { $mutex.ReleaseMutex() } catch { }

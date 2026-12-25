@@ -1,7 +1,9 @@
 ---
 # roles/opencode — CLI + background service, native. Gates: fleet hosts only
-# (fleet_is_known), never LLM hosts (group-level fleet_provision=false covers
-# the whole role), never inside a Distrobox (config-only there — it
+# (fleet_is_known), never always-on LLM hosts (group-level fleet_provision=false
+# in llm_primary.yml covers the whole role; tier-2 llm_backup hosts DO get
+# this role — their machine server is always configured, owner 2026-12-23),
+# never inside a Distrobox (config-only there — it
 # auto-connects when used). The service.json / serve-env / worker-daemon
 # pieces touch secret material (basic-auth password from the docker secret) —
 # Phase 2 secrets (bw lookup) scope; documented gap, unit-level convergence
@@ -96,6 +98,30 @@
 
 # ---------- mac: launchd agent ----------
 
+# Pine incident 2026-12-24: keep the desktop app's bundled CLI off the port the managed launchd agent owns (see setup/lib.sh sync_opencode_service).
+- name: desktop-app CLI off the managed port (mac; the launchd agent owns it)
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      port="$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/opencode/service.json"))).get("port", 4096))' 2>/dev/null || echo 4096)"
+      pid="$(lsof -nP -tiTCP:$port -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+      if [ -n "$pid" ]; then
+        holder="$(ps -o command= -p $pid || true)"
+        case "$holder" in
+          *"$HOME/.opencode/bin/opencode"*) echo "ok: managed binary holds :$port" ;;
+          *) echo "stopping desktop-app CLI on :$port: $holder"; kill $pid ;;
+        esac
+      else
+        echo "ok: port :$port free"
+      fi
+  register: mac_port_reconcile
+  changed_when: "'stopping' in mac_port_reconcile.stdout"
+  failed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
 - name: launchd plist installed (mac)
   ansible.builtin.copy:
     src: "{{ fleet_repo_dir }}/setup/launchd/com.margeyshah.opencode-serve.plist"
@@ -117,6 +143,16 @@
   when:
     - fleet_is_known | bool
     - fleet_family == 'mac'
+  tags: opencode
+
+- name: oh-my-opencode-slim rendered (per-host agent model)
+  ansible.builtin.template:
+    src: oh-my-opencode-slim.json.j2
+    dest: "{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.json"
+    mode: "0644"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
   tags: opencode
 
 # Review finding 6: installer temp cleaned.

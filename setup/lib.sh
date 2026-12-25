@@ -68,6 +68,8 @@ OPENCODE_SECRET_NAME=oc_basic_auth
 # (from any ocjoin_). LAN URL; peers dial it directly.
 OPENCODE_HOME_URL=ws://192.168.0.2:4096/api/experimental/machine/link
 OPENCODE_HOME_KEY=RrFIVnqIFZ9UHl0Ama6nDqq-jd8vN1ZCtHTHBbbz0JA
+# wake-api base URL (Pistachio; same default as fleet.js / dotfiles/zsh/wol.zsh).
+WAKE_API_URL="http://${PISTACHIO_IP}:8086"
 # CORS origins the OpenCode app is served from: the Traefik domain, the fleet's
 # LAN servers, and loopback. Every host allows all of them (exact origins only —
 # the server does not expand wildcards) so the app can connect to any server as
@@ -195,12 +197,123 @@ is_known_host() {
         "${HOSTS_WSL[@]}" "${HOSTS_LINUX[@]}" "${HOSTS_MAC[@]}"
 }
 
-# True if this host is an LLM host (HOSTS_LLM in env.zsh — a Basalt-only box,
-# never allocated work). The Windows-node opencode provisioning skips these:
-# they stay ssh-able (wsl_outbound_ssh is separate) and sleepable.
-is_llm_host() {
+# True if this host is a TIER-1 always-on LLM host (HOSTS_LLM_PRIMARY in
+# env.zsh — membership only; work eligibility adds the RAM floor below).
+# Below the floor the Windows-node opencode provisioning skips these (they
+# stay ssh-able — wsl_outbound_ssh is separate — and sleepable).
+is_llm_primary_host() {
     load_host_lists || return 1
-    in_host_list "$(host_id)" "${HOSTS_LLM[@]}"
+    in_host_list "$(host_id)" "${HOSTS_LLM_PRIMARY[@]}"
+}
+
+# True if this host is a TIER-2 backup/on-demand LLM host (HOSTS_LLM_BACKUP
+# in env.zsh). Tier-2 hosts are work machines FIRST (machine server always
+# configured — the llm_backup ansible group provisions them like any work
+# host; they can run an LLM and do work at the same time). They are NOT
+# "never-work": the RAM floor below is their only work guard.
+is_llm_backup_host() {
+    load_host_lists || return 1
+    in_host_list "$(host_id)" "${HOSTS_LLM_BACKUP[@]}"
+}
+
+# True for ANY LLM-tier host (tier 1 always-on OR tier 2 backup/on-demand) —
+# the RAM-floor policy below covers both tiers.
+lib_llm_tier_host() {
+    is_llm_primary_host || is_llm_backup_host
+}
+
+# ---------- LLM-tier RAM floor (owner rule 2026-12-23) ----------
+# An LLM-tier host — always-on (HOSTS_LLM_PRIMARY: element-windows' WSL
+# distro + its Windows node, cashew) OR backup/on-demand (HOSTS_LLM_BACKUP)
+# — may be allocated work ONLY while it has at least LLM_WORK_MIN_FREE_MB of
+# RAW FREE memory; below that floor it must not be allocated work and its
+# machine services (worker + serve) are stopped. Tier 2 is work-capable
+# (NOT "never-work") — its machine server stays configured and the floor is
+# the only work guard; at/above the floor it provisions + works like any
+# work host. Raw free (the `free -m` free column) is the metric of record —
+# HEAL-20261217-v4n: the fleet RAM guards measure raw free, not available
+# (a cache-heavy host shows low raw free with high available; the fix is
+# drop_caches, not an available-based gate).
+# LOCAL copies on purpose: lib.sh sources env.zsh for the host LISTS only —
+# it must not silently depend on zsh-side syntax for policy decisions.
+LLM_WORK_MIN_FREE_MB="${LLM_WORK_MIN_FREE_MB:-8192}"
+
+# Echo the current host's raw free memory in MB, or nothing when it cannot
+# be detected. Linux/WSL: the free column of `free -m` (the
+# total/used/free table's THIRD column — awk field $4, because the `Mem:`
+# row label occupies field 1; $3 would be USED). macOS: vm_stat free pages
+# x page size (built-in-safe). Undetectable => callers degrade to eligible
+# (never block work/provisioning on a measurement failure).
+lib_llm_tier_free_mb() {
+    local pages size
+    if [ "$(uname)" = "Darwin" ]; then
+        pages="$(vm_stat 2>/dev/null | awk '/^Pages free/ {gsub(/\./, "", $3); print $3}')"
+        size="$(sysctl -n hw.pagesize 2>/dev/null)"
+        [ -n "$pages" ] && [ -n "$size" ] || return 1
+        echo $(( pages * size / 1024 / 1024 ))
+    else
+        free -m 2>/dev/null | awk '/^Mem:/ {print $4}'
+    fi
+}
+
+# True when the current host may be allocated work: non-LLM-tier hosts
+# always; LLM-tier hosts (BOTH tiers — tier 2 is work-capable, never
+# blanket-excluded) only at/above the RAM floor. Undetectable free memory
+# degrades to eligible.
+lib_llm_tier_work_allowed() {
+    lib_llm_tier_host || return 0
+    local free_mb
+    free_mb="$(lib_llm_tier_free_mb)" || free_mb=""
+    case "$free_mb" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$free_mb" -ge "$LLM_WORK_MIN_FREE_MB" ]
+}
+
+# True when the current host is an LLM-tier host (BOTH tiers) BELOW the floor
+# with free memory detectable: its machine services (worker + serve) must be
+# stopped. Undetectable free memory: do NOT stop (degrade to eligible).
+lib_llm_tier_stop_services() {
+    lib_llm_tier_host || return 1
+    local free_mb
+    free_mb="$(lib_llm_tier_free_mb)" || free_mb=""
+    case "$free_mb" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$free_mb" -lt "$LLM_WORK_MIN_FREE_MB" ]
+}
+
+# ---------- Work handoff (owner rule 2026-12-23) ----------
+# A TIER-2 LLM host (HOSTS_LLM_BACKUP) that is ALSO doing machine work must
+# be able to hand that work off when it goes below the RAM floor (its
+# machine services stop) or is otherwise saturated/LLM-busy: pending work
+# goes to the HOSTS_WORK_HANDOFF target list, never dropped. HONEST SCOPE:
+# there is NO live scheduler/queue in the repo — predicate + documented
+# dispatch rule (docs/opencode-machines.md §Work handoff). The
+# "saturated/LLM-busy" signal has no automatic measurement yet:
+# WORK_HANDOFF_FORCED=1 in the host env is the manual hook until a real
+# saturation component exists. LOCAL copies on purpose (same reason as the
+# tier helpers above): lib.sh sources env.zsh for the host LISTS only — it
+# must not silently depend on zsh-side syntax for policy decisions.
+# Tier-1 and non-LLM hosts never hand off (tier-1 behavior unchanged).
+
+# True when <host> (already normalized, see host_id) is a work-handoff target.
+lib_is_work_handoff_target() {
+    load_host_lists || return 1
+    in_host_list "$1" "${HOSTS_WORK_HANDOFF[@]}"
+}
+
+# Echo the work-handoff target list, one hostname per line — the dispatch
+# rule's fallback set (docs/opencode-machines.md §Work handoff).
+lib_work_handoff_targets() {
+    load_host_lists || return 1
+    printf '%s\n' "${HOSTS_WORK_HANDOFF[@]}"
+}
+
+# True when the current host should hand off its queued/pending work: a
+# tier-2 (HOSTS_LLM_BACKUP) host that is below the RAM floor OR has
+# WORK_HANDOFF_FORCED set (manual saturation hook). Tier-1 / non-LLM hosts
+# never hand off.
+lib_should_handoff_work() {
+    is_llm_backup_host || return 1
+    [ -n "${WORK_HANDOFF_FORCED:-}" ] && return 0
+    lib_llm_tier_stop_services
 }
 
 # True if this is a Linux desktop host. Delegates to env.zsh's
@@ -1592,32 +1705,39 @@ wsl_ensure_host_loopback() {
     echo "Set hostAddressLoopback=true in .wslconfig — run 'wsl --shutdown' (then reopen the distro) so the Windows host can reach the distro's opencode server."
 }
 
-# Provision the Windows host as its own opencode node: copy the shared config
-# (the CLI and the desktop client both read %USERPROFILE%\.config\opencode), keep
-# the CLI current via npm (the existing install), and drop ONE startup chain in
-# the per-user Startup folder ("OpenCode Machine.lnk" -> hidden vbs ->
-# OpenCodeMachine.exe supervisor, which keeps `opencode serve` + the machines
-# worker up) so it starts at logon — no admin needed, and Task Manager shows
-# one obvious entry. WSL-only, local-only, idempotent.
+# Provision the Windows host as its own opencode node in TWO parts (owner
+# 2026-12-23, refined the same day): (1) CONFIG/AGENT-DEF ASSET SYNC — copy
+# the shared config (the CLI and the desktop client both read
+# %USERPROFILE%\.config\opencode), the agent defs/commands/skills/plugins, and
+# keep the CLI current via npm — ALWAYS on every WSL fleet host regardless of
+# the RAM floor: the Windows node runs the OpenCode desktop app for work and
+# the desktop client reads the shared local config; these are files — no
+# processes, no RAM residency. (2) MACHINE SERVICES — machines.json (for
+# the machines worker plugin inside `opencode serve`) — FLOOR-GATED: below
+# the RAM floor it stays stopped (RAM/VRAM dedicated to the inference
+# engine). service.json and the "OpenCode Serve" logon task are ALWAYS-RUN
+# instead (primary LLM host: serve at startup, no worker). The old Startup-chain
+# supervisor (lnk -> vbs -> OpenCodeMachine.exe running
+# opencode-machine.ps1, which kept serve + the daemon worker up) is
+# retired: the plugin runs inside serve, so no supervisor is needed.
+# WSL-only, local-only, idempotent.
 wsl_outbound_opencode() {
     [[ "$OS" == "wsl" ]] || return 0
     [ -n "$WIN_PS" ] || return 0
 
-    # LLM hosts (HOSTS_LLM — e.g. element-windows, the Basalt box) are never
-    # work nodes: no opencode serve/machines provisioning, no stay-awake pin.
-    # The Windows node stays ssh-able (wsl_outbound_ssh is separate) and
-    # sleepable (WoL wake on demand), so dotfilesup never re-stages the chain.
-    if is_llm_host; then
-        echo "Skipping Windows opencode provisioning (${HOST:-$(hostname)} is an LLM host — Basalt only, never allocated work)"
-        return 0
-    fi
-
-    local win_dir cfg_src startup
+    local win_dir cfg_src cfg startup
     win_dir="$(wsl_win_dir)"
     [ -n "$win_dir" ] && [ -d "$win_dir" ] || return 0
     wsl_ensure_host_loopback "$win_dir"
     cfg_src="$PROJECT_DIR/dotfiles/.config/opencode/opencode.json"
     [ -f "$cfg_src" ] || return 0
+
+    # --- ALWAYS-RUN (floor or no floor): config + agent-def asset sync ------
+    # Rationale: the Windows host runs the OpenCode desktop app for work; the
+    # desktop client reads the shared local config; agent defs must stay in
+    # sync with the fleet single source. These are FILES — no processes, no
+    # RAM residency — so the RAM floor (a work-allocation rule) does not gate
+    # them.
 
     # Shared config (both the CLI and the desktop client read it) MINUS the
     # dir policies: Windows' directory layout differs, so the Unix-path
@@ -1654,41 +1774,16 @@ PY
         'if (Get-Command npm -ErrorAction SilentlyContinue) { & npm install -g "@opencode/cli@latest" 2>$null | Out-Null }' \
         2>/dev/null || true
 
-    # ONE hidden start-at-logon supervisor chain (replaces the two independent
-    # vbs restart loops): Startup "OpenCode Machine.lnk" -> OpenCodeMachineHidden.vbs
-    # (hidden launch, wscript window-style 0 — a resident loop must not live in
-    # a closable console window; 0xC000013A lesson, basalt.ps1) -> OpenCodeMachine.exe
-    # (a renamed powershell.exe copy = the obvious Task Manager name) running
-    # opencode-machine.ps1, which keeps the pair up with crash-guarded restarts.
-    # Windows cannot run a bare .vbs from the Startup folder, so Startup holds a
-    # .lnk whose TARGET is the .vbs (as start_basalt.vbs does): Task Manager >
-    # Startup apps then shows the chain name, not wscript.exe. The desktop app
-    # no longer runs a background server, so the node runs its own
-    # `opencode serve --service` (reading service.json; it binds 0.0.0.0 on
-    # OPENCODE_WIN_PORT and shares the mirrored LAN IP with the WSL distro, so
-    # they cannot share a port).
+    # --- ALWAYS-RUN: serve at startup (primary LLM host, no worker) ---------
+    # The Windows node is a primary LLM host: `opencode serve --service`
+    # runs at logon regardless of the RAM floor (RAM/VRAM stay with the
+    # inference engine, so no machines worker — that stays floor-gated
+    # below). serve --service reads service.json; fleet.json role "llm"
+    # (same schema as ensure_fleet_config) tells fleet.js there is no
+    # worker here. All files/processes here are the serve itself, not a
+    # work allocation, so the floor does not gate them.
     cfg="$win_dir/.config/opencode"
-    startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
-    mkdir -p "$cfg" "$startup"
-    cp -f "$PROJECT_DIR/setup/opencode/machine-worker.mjs" "$cfg/machine-worker.mjs"
-    cp -f "$PROJECT_DIR/setup/opencode/opencode-machine.ps1" "$cfg/opencode-machine.ps1"
-    # Hidden launcher (basalt BasaltPowerHidden.vbs shape): one-shot, hidden
-    # (window-style 0), no wait (False) — the restart loops live in
-    # opencode-machine.ps1, so no loop is needed here. Paths resolve at runtime
-    # (the old vbs convention), so the file is user-independent.
-    {
-        printf " ' OpenCode Machine supervisor - hidden launcher (the Startup lnk target).\r\n"
-        printf " ' Generated by setup/lib.sh (wsl_outbound_opencode); do not edit by hand.\r\n"
-        printf 'Set sh = CreateObject("WScript.Shell")\r\n'
-        printf 'q = Chr(34)\r\n'
-        printf 'dir = sh.ExpandEnvironmentStrings("%%USERPROFILE%%") & "\\.config\\opencode"\r\n'
-        printf 'cmd = q & dir & "\\OpenCodeMachine.exe" & q & " -NoProfile -ExecutionPolicy Bypass -File " & q & dir & "\\opencode-machine.ps1" & q\r\n'
-        printf 'sh.Run cmd, 0, False\r\n'
-    } > "$cfg/OpenCodeMachineHidden.vbs"
-    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
-    # machines.json holds the home link key — secret; match the Linux 600
-    # convention (install audit F5).
-    chmod 600 "$cfg/machines.json"
+    mkdir -p "$cfg"
     # The Windows node's own managed server config (`serve --service`): bind
     # 0.0.0.0 on OPENCODE_WIN_PORT so it can be added as a server in the app;
     # keep its existing password (never rotate) or generate one on first write.
@@ -1700,63 +1795,76 @@ PY
     # service.json holds the server password — secret; 600 like the Linux twin
     # (ensure_opencode_service_json), install audit F5.
     chmod 600 "$cfg/service.json"
-    # Migration from the two-loop chain: the old Startup entries + vbs files.
-    # The old loops' CHILD processes are NOT killed here — the orchestrator
-    # handles the live switchover on the host; until then the new supervisor
-    # detects the old children by name + commandline and does not duplicate
-    # them.
+    # fleet.json: role "llm" (new value alongside home|client — fleet.js
+    # treats non-client as no worker); home_url/wake_api_url/aliases mirror
+    # ensure_fleet_config verbatim (aliases are registry keys, case matters).
+    printf '{"role":"llm","home_url":"%s","wake_api_url":"%s","aliases":["element-windows","cashew","Pine","element"],"features":{"machines":true,"wake":true,"guard":true,"attrib":true,"handoff":true,"busy_wait":true,"docs_guard":true,"worker":false}}\n' \
+        "$OPENCODE_HOME_URL" "$WAKE_API_URL" > "$cfg/fleet.json"
+    chmod 600 "$cfg/fleet.json"
+    # "OpenCode Serve" scheduled task: hidden, restart 3x/1min on failure,
+    # AtLogOn for the current user (no admin needed). Prefer the
+    # desktop-app-bundled CLI (same CLI the app uses), fallback to the npm
+    # `opencode` on PATH; skip re-creating when action already matches.
+    "$WIN_PS" -NoProfile -NonInteractive -Command '
+        $cli = "$env:LOCALAPPDATA\Programs\OpenCode Rune\opencode-cli.exe"
+        if (-not (Test-Path $cli)) { $cli = (Get-Command opencode -ErrorAction SilentlyContinue).Source }
+        if (-not $cli) { return }
+        $existing = Get-ScheduledTask -TaskName "OpenCode Serve" -ErrorAction SilentlyContinue
+        if ($existing -and $existing.Actions.Count -gt 0 -and $existing.Actions[0].Execute -eq $cli -and $existing.Actions[0].Arguments -eq "serve --service") { return }
+        $action = New-ScheduledTaskAction -Execute $cli -Argument "serve --service"
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        $settings = New-ScheduledTaskSettingsSet -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName "OpenCode Serve" -Action $action -Trigger $trigger -Settings $settings -Force
+    ' 2>/dev/null || true
+
+    # --- FLOOR-GATED: machine services ---------------------------------------
+    # Owner rule (2026-12-23, refined): an LLM-tier host (always-on OR backup
+    # — both tiers) is work-eligible only at/above the RAM floor (>=
+    # $LLM_WORK_MIN_FREE_MB raw free — raw free is the metric of record,
+    # HEAL-20261217-v4n). Below it only machines.json stays unwritten
+    # (RAM/VRAM dedicated to the inference engine) — the config/agent-def
+    # assets, service.json and the "OpenCode Serve" task above DID sync, so
+    # serve still starts at logon with no worker; the node stays ssh-able
+    # (wsl_outbound_ssh is separate) and sleepable (WoL wake on demand).
+    # At/above the floor,
+    # provision the services like any other box (tier-2 backup hosts included
+    # — they are work machines). (Stopping a live Windows supervisor from
+    # here would need a new remote-shutdown path — out of scope; the logged
+    # skip is the honest below-floor signal.)
+    if ! lib_llm_tier_work_allowed; then
+        echo "Skipping Windows opencode machines.json provisioning (${HOST:-$(hostname)} is an LLM-tier host below the ${LLM_WORK_MIN_FREE_MB} MB raw-free floor — no work allocation; no worker, but service.json + the OpenCode Serve logon task DID sync, so serve starts at logon)"
+        return 0
+    fi
+
+    # Plugin mode: no supervisor chain. The machines worker is the
+    # machine-worker.js plugin inside `opencode serve --service` (which
+    # reads service.json, written always-run above, and the machines.json
+    # written next), so the node needs only the two JSON files + the
+    # stay-awake pin. service.json/fleet.json and the "OpenCode Serve"
+    # task are NOT here — they are always-run above (serve at startup).
+    startup="$win_dir/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup"
+    printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
+    # machines.json holds the home link key — secret; match the Linux 600
+    # convention (install audit F5).
+    chmod 600 "$cfg/machines.json"
+    # Migration: the old two-loop / supervisor-chain entries + vbs files.
+    # Their CHILD processes are NOT killed here — the orchestrator handles
+    # the live switchover on the host.
     rm -f "$startup/opencode-serve.vbs" "$startup/opencode-serve.lnk" "$startup/opencode-serve.cmd" \
         "$startup/opencode-machine-worker.vbs" "$startup/opencode-machine-worker.lnk" "$cfg/opencode-machine-worker.vbs" \
         "$startup/OpenCode Server.lnk" "$startup/OpenCode Worker.lnk" \
+        "$startup/OpenCode Machine.lnk" "$cfg/OpenCodeMachineHidden.vbs" "$cfg/OpenCodeMachine.exe" \
+        "$cfg/opencode-machine.ps1" "$cfg/machine-worker.mjs" \
         "$cfg/OpenCodeServer.vbs" "$cfg/OpenCodeWorker.vbs"
-    # Stage the chain on the Windows side: the renamed powershell.exe copy
-    # (smoke-tested, basalt Ensure-DaemonExe shape), then the ONE Startup lnk.
-    # No stderr suppression: real errors must stay visible in the install log;
-    # expected non-fatal warnings are Write-Host'd (stdout).
-    "$WIN_PS" -NoProfile -NonInteractive -Command '
-$ErrorActionPreference = "Continue"
-$cfg = Join-Path $env:USERPROFILE ".config\opencode"
-$exe = Join-Path $cfg "OpenCodeMachine.exe"
-$startup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
-
-# (1) Renamed powershell.exe copy: the supervisor process shows as
-# "OpenCodeMachine" in Task Manager (the BasaltMonitor.exe trick). A RUNNING
-# supervisor locks its own exe, so a re-run may fail to overwrite it — the
-# existing copy is then already correct; warn and move on (the smoke test
-# below confirms whatever is on disk).
-try {
-    Copy-Item (Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe") $exe -Force -ErrorAction Stop
-} catch {
-    Write-Host "WARN: could not refresh OpenCodeMachine.exe ($($_.Exception.Message)); keeping the existing copy"
-}
-
-# (2) Smoke test (basalt shape): a powershell.exe run outside its native
-# directory may fail to load the engine; warn (non-fatal), never fail the run.
-try {
-    & $exe -NoProfile -NonInteractive -Command "exit 0" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "WARN: OpenCodeMachine.exe exited $LASTEXITCODE - the powershell.exe copy may not run outside System32\WindowsPowerShell\v1.0; the Startup chain may not start the supervisor"
-    }
-} catch {
-    Write-Host "WARN: OpenCodeMachine.exe smoke test failed: $($_.Exception.Message); the Startup chain may not start the supervisor"
-}
-
-# (3) The ONE Startup lnk: target = the hidden vbs, WindowStyle = 7 (the
-# convention the docs describe).
-$sh = New-Object -ComObject WScript.Shell
-$lnk = $sh.CreateShortcut((Join-Path $startup "OpenCode Machine.lnk"))
-$lnk.TargetPath = Join-Path $cfg "OpenCodeMachineHidden.vbs"
-$lnk.WindowStyle = 7
-$lnk.Description = "OpenCode Machine: keeps the opencode server + the machines worker up"
-$lnk.Save()
-' || echo "WARN: could not stage the OpenCode Machine startup chain"
 
     # Stay up while on AC.
     "$WIN_PS" -NoProfile -NonInteractive -Command 'powercfg /change standby-timeout-ac 0 2>$null' 2>/dev/null || true
 
-    # Clean up the earlier admin-only scheduled task if present.
+    # Clean up the earlier admin-only scheduled task if present. Only
+    # "opencode-serve" — the new "OpenCode Serve" logon task (always-run
+    # above) must survive; deleting it here would undo the startup serve.
     "$WIN_PS" -NoProfile -NonInteractive -Command \
-        'Get-ScheduledTask -TaskName "opencode-serve","OpenCode Serve" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue' \
+        'Get-ScheduledTask -TaskName "opencode-serve" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue' \
         2>/dev/null || true
 }
 
@@ -2796,6 +2904,16 @@ opencode_password_from_secret() {
 # Write ~/.config/opencode/serve.env: the machines flag always, the server
 # password when derivable. Managed (rewritten only when it differs), so it never
 # rotates and stays in sync with the Traefik secret.
+# FLEET_WORKER_PLUGIN=1 (machines worker as a plugin inside `serve`, not a
+# daemon unit): this function is called only from sync_opencode_service's
+# Linux path, after configure_opencode_worker and only past the known-host,
+# Distrobox and LLM-tier RAM-floor gates — the same condition that applies
+# the worker install — so the flag needs no extra gate here. (macOS serves
+# from its launchd plist's own EnvironmentVariables, not serve.env.)
+# BACKSTOP_TOUCH (fleet-keep-awake.sh's worker-activity file — rewritten by
+# the plugin on every inbound message) rides the same caller condition,
+# except is_server hosts (Pistachio, the machines home — no worker, role
+# "home"): the below-floor early return never reaches this function either.
 ensure_opencode_serve_env() {
     local envf="$HOME/.config/opencode/serve.env" tmp pw
     pw="$(opencode_password_from_secret)"
@@ -2803,6 +2921,10 @@ ensure_opencode_serve_env() {
     {
         echo "# Managed by fresh_install.sh -- do not edit."
         echo "OPENCODE_FLAGS=${OPENCODE_MACHINES_FLAG}"
+        echo "FLEET_WORKER_PLUGIN=1"
+        if ! is_server 2>/dev/null; then
+            echo "BACKSTOP_TOUCH=$HOME/.local/state/opencode/worker-activity"
+        fi
         [ -n "$pw" ] && echo "OPENCODE_SERVER_PASSWORD=${pw}"
     } > "$tmp"
     mkdir -p "$(dirname "$envf")"
@@ -2842,6 +2964,37 @@ ensure_opencode_service_json() {
     rm -f "$tmp"
 }
 
+# Write ~/.config/opencode/fleet.json: the one managed plugin config file
+# fleet.js reads at setup() (env > fleet.json > hardcoded defaults).
+# Managed (rewritten only when it differs), chmod 600, like service.json.
+# $1 role: "client" when the worker install applies (called right after
+# configure_opencode_worker, past the known-host/Distrobox/LLM-floor gates),
+# "home" otherwise (serve hosts without a running worker, e.g. the LLM-tier
+# below-floor early return). is_server hosts (Pistachio, HOSTS_SERVER) are
+# always "home" — the machines home itself. Schema:
+#   {role, home_url, wake_api_url, aliases[], features{}}
+# features: all true except worker (worker stays env-gated via
+# FLEET_WORKER_PLUGIN=1 in serve.env, written by ensure_opencode_serve_env).
+# aliases: mirror of ~/docker/stacks/wake-api/registry.json keys, verbatim
+# (case matters: "Pine") — static here because Windows hosts get config
+# COPIES without ~/docker, so the registry is not read at runtime.
+ensure_fleet_config() {
+    is_known_host || return 0
+    local role="${1:-home}"
+    case "$role" in home|client) ;; *) role=home ;; esac
+    if is_server 2>/dev/null; then role=home; fi
+    local f tmp
+    f="$HOME/.config/opencode/fleet.json"
+    tmp="$(mktemp)"
+    printf '{"role":"%s","home_url":"%s","wake_api_url":"%s","aliases":["element-windows","cashew","Pine","element"],"features":{"machines":true,"wake":true,"guard":true,"attrib":true,"handoff":true,"busy_wait":true,"docs_guard":true,"worker":false}}\n' \
+        "$role" "$OPENCODE_HOME_URL" "$WAKE_API_URL" > "$tmp"
+    mkdir -p "$(dirname "$f")"
+    if [ ! -f "$f" ] || ! cmp -s "$tmp" "$f"; then
+        install -m 600 "$tmp" "$f"
+    fi
+    rm -f "$tmp"
+}
+
 # Adopting the shared opencode config means a box must not keep a stale local
 # commands/skills/plugins set (e.g. a copy of the server's caveman setup). Back
 # them up and remove them; per-box state (service.json/cli.json) is left alone.
@@ -2871,31 +3024,32 @@ clear_opencode_local_config() {
 
 # Host-config half (no step). Skipped inside a Distrobox and on hosts without a
 # user systemd, so it degrades cleanly where it does not apply.
-# Install the machines worker daemon (makes a paired peer `online`) + its
-# service. Linux/WSL: systemd --user; macOS: launchd. Windows is installed by
-# wsl_outbound_opencode. The daemon needs bun (installed as a dep).
+# Write machines.json for the machines worker plugin (makes a paired peer
+# `online`); the Windows twin is written by wsl_outbound_opencode.
+# NOTE (owner rule 2026-12-23): a tier-2 LLM+work host BELOW the RAM floor
+# never reaches this function — sync_opencode_service stops + disables the
+# services and returns early; its queued/pending work is handed off to the
+# HOSTS_WORK_HANDOFF targets there (not dropped; see
+# docs/opencode-machines.md §Work handoff). At/above the floor it provisions
+# like any work host (tier-2 hosts are work machines FIRST).
 configure_opencode_worker() {
-    local cfg="$HOME/.config/opencode" src="$PROJECT_DIR/setup/opencode/machine-worker.mjs"
-    [ -f "$src" ] || return 0
+    # Plugin mode (Pass 2, machines-plugin): the worker is the
+    # dotfiles/.config/opencode/plugins/machine-worker.js plugin inside
+    # `opencode serve` (FLEET_WORKER_PLUGIN=1 in serve.env, written by
+    # ensure_opencode_serve_env), so this function only writes the
+    # machines.json the plugin reads. The daemon worker
+    # (setup/opencode/machine-worker.mjs, systemd --user / launchd unit)
+    # is retired for hosts — the .mjs file itself stays for container
+    # workers (setup/opencode/container-worker/entrypoint.sh execs it
+    # directly). Pre-existing installed units are left alone here (no
+    # stop/disable on converge); stop/disable them once at switchover so
+    # daemon + plugin do not flap the one peer key.
+    local cfg="$HOME/.config/opencode"
     mkdir -p "$cfg"
-    install -m 0644 "$src" "$cfg/machine-worker.mjs"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
     # machines.json holds the home link key — secret; 600 like service.json
     # (install audit F5), not the old world-readable 644.
     chmod 600 "$cfg/machines.json"
-    if [[ "$FAMILY" == "mac" ]]; then
-        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" \
-            "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
-        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-machine-worker" 2>/dev/null || true
-        launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist" 2>/dev/null || true
-        return 0
-    fi
-    systemctl --user show-environment >/dev/null 2>&1 || return 0
-    install_user_unit "$PROJECT_DIR/setup/systemd/user/opencode-machine-worker.service" \
-        "$HOME/.config/systemd/user/opencode-machine-worker.service"
-    systemctl --user daemon-reload
-    systemctl --user enable opencode-machine-worker.service
-    systemctl --user restart opencode-machine-worker.service
 }
 
 # Container machine worker (opt-in per host): set OC_CONTAINER_WORKER=<name>
@@ -2924,16 +3078,83 @@ sync_opencode_service() {
         echo "skip opencode service (inside a Distrobox; config-only, auto-connects when used)"
         return 0
     fi
-    # Fleet WSL boxes: the Windows host is its own opencode node too.
+    # LLM-tier state file (owner 2026-12-23 — the fleet-handoff plugin's
+    # seam): the host-side policy writer runs on converge too, for immediacy
+    # between the fleet-gpu-policy timer's 60 s ticks. Non-LLM-tier hosts
+    # are a clean no-op inside the script (the state file describes the
+    # LLM-tier policy surface only).
+    if [ -f "$PROJECT_DIR/setup/gpu/write-llm-tier-state.sh" ]; then
+        bash "$PROJECT_DIR/setup/gpu/write-llm-tier-state.sh" >/dev/null 2>&1 || true
+    fi
+    # Fleet WSL boxes: the Windows host is its own opencode node too. Owner
+    # 2026-12-23 refinement: the call sits ABOVE the floor gate — the
+    # config/agent-def asset sync inside is files-only (the desktop app reads
+    # the shared local config) and must run on every fleet host regardless of
+    # the RAM floor; only the machine-services half is floor-gated, inside
+    # wsl_outbound_opencode. (No-op on non-WSL hosts.)
     wsl_outbound_opencode
-    # Worker daemon (makes a paired peer online) on linux/wsl/mac.
+    # Owner rule (2026-12-23): an LLM-tier host (always-on OR backup — both
+    # tiers) is work-eligible only at/above the RAM floor (>=
+    # $LLM_WORK_MIN_FREE_MB raw free). Below it: stop the machine services
+    # (worker + serve) and disable them so they stay stopped across reboots —
+    # skip the re-enable/restart provisioning below entirely. At/above the
+    # floor (or not an LLM-tier host): normal provisioning — cashew
+    # (HOSTS_LLM_PRIMARY + HOSTS_LINUX) gets the full machine install once
+    # its RAM clears the floor; tier-2 backup hosts are work machines and get
+    # the same full install at/above the floor. (systemctl --user is a
+    # no-op-safe best effort: hosts without user systemd simply keep no
+    # units; no LLM host is a mac today.)
+    if lib_llm_tier_stop_services; then
+        echo "LLM-tier host below the ${LLM_WORK_MIN_FREE_MB} MB raw-free floor — stopping opencode machine services (worker + serve), skipping re-enable"
+        systemctl --user stop opencode-machine-worker.service opencode-serve.service 2>/dev/null || true
+        systemctl --user disable opencode-machine-worker.service opencode-serve.service 2>/dev/null || true
+        # Owner rule (2026-12-23): a tier-2 LLM+work host below the floor must
+        # NOT drop its queued/pending machine work — hand it off to the
+        # work-handoff targets. No live queue exists in the repo, so this is
+        # the honest signal: the operator/orchestrator dispatches pending work
+        # to the target list (docs/opencode-machines.md §Work handoff).
+        # Tier-1 hosts never hand off (behavior unchanged: no new work
+        # allocation below the floor).
+        if lib_should_handoff_work; then
+            local handoff_targets
+            handoff_targets="$(lib_work_handoff_targets | tr '\n' ' ')"
+            echo "tier-2 LLM+work host below floor — hand off queued/pending machine work to: ${handoff_targets:-<no HOSTS_WORK_HANDOFF targets configured>} (not dropped; docs/opencode-machines.md §Work handoff)"
+        fi
+        # Worker stopped below the floor — fleet.json role is "home" (serve
+        # host without a running worker) until the next above-floor converge.
+        ensure_fleet_config home
+        return 0
+    fi
+    # Worker plugin config (machines.json; makes a paired peer online) on linux/wsl/mac.
     configure_opencode_worker
+    # Managed fleet.json, client role: same condition as configure_opencode_worker.
+    ensure_fleet_config client
     # Container worker (opt-in via OC_CONTAINER_WORKER; no-op unset).
     configure_opencode_container_worker
     if [[ "$FAMILY" == "mac" ]]; then
         local plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
         install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$plist"
         ensure_opencode_service_json
+        # Desktop-app reconciliation (Pine incident 2026-12-24; class:
+        # docs/opencode-heals.md HEAL-20261216-mfh): the OpenCode desktop app
+        # spawns its BUNDLED CLI (rune-opencode.stable/cli/<ver>/opencode-cli
+        # serve --service) which binds the managed port from service.json; the
+        # launchd agent's binary then exits 0 on the busy port and KeepAlive
+        # crash-loops every ~10 s (10k+ restarts on Pine before the fix). The
+        # MANAGED agent owns the port: stop a holder that is NOT the managed
+        # binary before bootstrapping. The desktop app should connect to the
+        # managed server (Settings > Servers), not run its own.
+        local oc_port oc_pid oc_holder
+        oc_port="$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/opencode/service.json"))).get("port", 4096))' 2>/dev/null || echo 4096)"
+        oc_pid="$(lsof -nP -tiTCP:"$oc_port" -sTCP:LISTEN 2>/dev/null | head -1)"
+        if [[ -n "$oc_pid" ]]; then
+            oc_holder="$(ps -o command= -p "$oc_pid" 2>/dev/null)"
+            if [[ "$oc_holder" != *"$HOME/.opencode/bin/opencode"* ]]; then
+                echo "desktop-app CLI holding :$oc_port ($oc_holder) — stopping it so the managed launchd agent owns the port"
+                kill "$oc_pid" 2>/dev/null || true
+                sleep 2
+            fi
+        fi
         launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
         launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
         # Worker Macs sleep by design (WoL wake on demand) — no sleep pin:
@@ -3421,12 +3642,61 @@ provision_container() {
         bash "$SCRIPT_DIR/fresh_install.sh" --profile "$profile" --yes
 }
 
+# LLM-host engine + GPU policy surface — the OLD-PATH entry (the ansible
+# llm_engine role is the converge-path counterpart: same artifacts, same
+# single sources — fleet_gpu_profiles in ansible/group_vars/all.yml +
+# setup/gpu/*.sh). Owner decisions 2026-12-23: deploy shape = BOTH Terminal
+# service + AppImage/Gearlevel, mapped into the Bazzite fresh-install path
+# (called from bazzite_core below). Gate: LLM-tier host (HOSTS_LLM_PRIMARY /
+# HOSTS_LLM_BACKUP); every step degrades to a logged no-op where a control
+# does not apply. NOTE: the nvidia-smi sudoers drop-in + the gpu-policy
+# conf are the ansible lane's (the old path has no YAML reader — without a
+# rendered conf the power applier no-ops with a warning; converge the host
+# to get the full policy surface).
+install_llm_engine() {
+    step "llm-engine: selection + GPU policy"
+    lib_llm_tier_host || { echo "not an LLM-tier host — engine/GPU policy skipped"; return 0; }
+    # GPU policy unit + timer (state-driven power/clock applier + the
+    # LLM-tier state-file writer — the fleet-handoff plugin's seam).
+    # User systemd is optional (no-op-safe best effort, same as the
+    # opencode units).
+    if systemctl --user show-environment >/dev/null 2>&1; then
+        install_user_unit "$SCRIPT_DIR/systemd/user/fleet-gpu-policy.service" \
+            "$HOME/.config/systemd/user/fleet-gpu-policy.service"
+        install_user_unit "$SCRIPT_DIR/systemd/user/fleet-gpu-policy.timer" \
+            "$HOME/.config/systemd/user/fleet-gpu-policy.timer"
+        systemctl --user daemon-reload
+        systemctl --user enable --now fleet-gpu-policy.timer 2>/dev/null || true
+    fi
+    # Engine selection (owner rule: Blackwell/RTX 5xxx -> basalt, otherwise
+    # -> strata; no GPU -> none).
+    local engine
+    engine="$(bash "$SCRIPT_DIR/gpu/select-engine.sh" 2>/dev/null)" || engine=""
+    case "$engine" in
+        strata)
+            # Terminal engine (install.sh -> headless service) AND the
+            # AppImage via Gearlevel (Bazzite; no-op off-Bazzite) — both
+            # inside strata-install.sh, idempotent.
+            bash "$SCRIPT_DIR/gpu/strata-install.sh" \
+                || echo "WARN: strata install reported failures (see above)"
+            ;;
+        basalt)
+            echo "engine: basalt — Windows-only today (the basalt lane manages it);"
+            echo "      linux/bazzite Basalt is a documented gap (docs/basalt.md)."
+            ;;
+        *)
+            echo "engine: none — no NVIDIA GPU detected (unified-memory no-op treatment)"
+            ;;
+    esac
+}
+
 # Core host steps: run for every Bazzite profile.
 bazzite_core() {
     sync_fstab
     install_podman_docker
     install_host_zsh
     grant_flameshot_portal
+    install_llm_engine
     create_container
 }
 

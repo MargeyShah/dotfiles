@@ -9,12 +9,14 @@ management script `setup/basalt/basalt.ps1` (repo) → deployed to
 Self-hosted LLM server on element-windows (RTX 5090):
 
 - Install root `$B` = `C:\Users\Margey\Apps\Personal\Basalt`.
-- Engine **v0.8.0** (since 2026-12-16); OpenAI + Anthropic APIs on
-  `:16394` (LAN). A Traefik route `basalt.<domain>` exists but is
-  internal-only.
+- Engine **v0.11.0** (since 2026-12-24; upgraded from v0.8.0 — Muse
+  Glimmer 1.5 support); OpenAI + Anthropic APIs on `:16394` (LAN). A Traefik
+  route `basalt.<domain>` exists but is internal-only.
 - Fleet provider `element-win-strata` in the shared opencode config. Models:
-  **qwen4-512k** (primary; max-running 3, ple-io direct), qwen3.8-256k,
-  qwen3.8-512k.
+  **muse-glimmer-512k** (primary/default — Muse Glimmer 1.5 30B NVFP4
+  Uncensored pack, added 2026-12-24: 512K, int8 KV, vision dynamic),
+  qwen4-512k (max-running 3, ple-io direct). The qwen3.8-256k/512k pair was
+  removed 2026-12-24 (config entries + packs).
 - Config locks from the 2026-12-16 window: `engine.idle-unload = 300`,
   `server.queue-timeout = 300`. **`server.queue-timeout` is 0.8.0+ only** —
   older engines reject the key at startup.
@@ -84,6 +86,23 @@ up after 5 attempts, resets when the server holds ≥ 60 s uptime.
   2026-12-16).
 - Zip items `data/ docs/ tools/ LICENSE README` are NOT wholesale-replaced —
   existing host copies are left for operator review.
+- **Pitfall (2026-12-24, v0.8.0 → v0.11.0):** a release can CHANGE an
+  existing `data\` file. `data\flags.toml` (the flag schema the server's
+  config parser reads) was stale v0.8.0 after the update and the server
+  crashed on start with `AttributeError: 'Namespace' object has no attribute
+  'vision_cache_mib'` (`config check` hit the same). Fix: back up the host
+  `data\flags.toml`, compare structurally against the zip's copy (no custom
+  keys on the host in this case), replace it with the zip's — then
+  `basalt.exe config check` passes and the server starts.
+- **Over-ssh pitfall:** Win32-OpenSSH kills the ssh session's child tree on
+  teardown, so a daemon launched by `basalt.ps1 restart`/`update` inside an
+  ssh command dies when the session closes. Launch it detached instead:
+  `Invoke-CimMethod Win32_Process Create` with
+  `wscript.exe "<B>\bin\BasaltDaemonHidden.vbs"` (or the scheduled
+  `basalt-power` task, which is already detached). Also: the elevated power
+  task holds `bin\BasaltMonitor.exe` (a renamed powershell.exe copy); stop
+  the task + process before an update's `Ensure-DaemonExe` copy, or it fails
+  with "file in use by another process".
 
 ## Game/VRAM detection + the e2e test process
 
@@ -143,13 +162,16 @@ Sticky continuity is **in-daemon memory** — `gamecheck` runs start fresh; use
   setup layer (`basalt.ps1`, config, living docs). Engine files (`serve/`,
   `docs/`, `tools/`, the exes) are release artifacts — gitignored, never
   committed.
-## Fleet convergence — the ansible llm lane (owner 2026-20)
+## Fleet convergence — the ansible llm_primary lane (owner 2026-20)
 
-The `llm` group DRIVES Basalt management (`roles/basalt`; gate: `'llm' in
-group_names` + windows family branch — NOT `fleet_provision`, which stays
-false for build lanes). Work allocation remains forbidden for every
-HOSTS_LLM box: RAM/VRAM stay dedicated to the inference engine; managing
-the model host itself is the carve-out, not work.
+The `llm_primary` group DRIVES Basalt management (`roles/basalt`; gate:
+`'llm_primary' in group_names` + windows family branch — NOT
+`fleet_provision`, which stays false for build lanes). Below the RAM floor,
+work allocation remains forbidden for every HOSTS_LLM_PRIMARY box: RAM/VRAM
+stay dedicated to the inference engine; managing the model host itself is
+the carve-out, not work. (Tier-2 `llm_backup` hosts do NOT drive this lane
+today — owner-gated growth path; they run an LLM AND do work, machine
+server always configured.)
 
 What the lane cascades per converge (`--tags basalt`, or the umbrella
 `provisioning`; rides `--tags wake` like every roster host — the box
@@ -194,7 +216,7 @@ Gaps + owner steps:
   the daemon).
 - **Linux/Bazzite branch**: the manager script is PowerShell-only (engine is
   cross-platform Python) — documented gap; the branch lands with the
-  Basalt→Bazzite migration when HOSTS_LLM moves.
+  Basalt→Bazzite migration when HOSTS_LLM_PRIMARY moves.
 - **Deprovision**: the lane's artifacts leave with the machine (basalt-power
   + legacy tasks, Startup lnk, synced script — `deprovision_windows`); the
   engine + models under the install root are OWNER data (checklist decision,

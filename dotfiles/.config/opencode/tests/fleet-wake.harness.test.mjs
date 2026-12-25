@@ -19,12 +19,15 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FLEETWAKE = path.join(here, "..", "plugins", "fleet-wake.js");
+const FLEETWAKE = path.join(here, "..", "plugins", "fleet.js");
 
 const PROVIDER = "element-win-strata";
 const ALIAS = "element-windows";
+const ALT_PROVIDER = "cashew-strata";
+const ALT_ALIAS = "cashew";
 const DEFAULT_BASE = "http://192.168.0.2:8086"; // Pistachio wake-api
 const WAKE_URL = `${DEFAULT_BASE}/wake/${ALIAS}`;
+const ALT_WAKE_URL = `${DEFAULT_BASE}/wake/${ALT_ALIAS}`;
 
 // The plugin logs by design (console.error); capture instead of printing so
 // harness output stays assertions-only — and so the "honest logged false"
@@ -108,6 +111,9 @@ async function loadPlugin() {
 // Fresh plugin instance (module state is per-import) on a stub ctx.
 async function freshPlugin() {
   logs = [];
+  // Only wake on: every other feature off.
+  for (const k of ['FLEET_MACHINES_PLUGIN', 'FLEET_GUARD_PLUGIN', 'FLEET_ATTRIB_PLUGIN', 'FLEET_HANDOFF_PLUGIN', 'FLEET_BUSY_WAIT_PLUGIN', 'FLEET_DOCS_GUARD_PLUGIN', 'FLEET_WORKER_PLUGIN']) process.env[k] = "0";
+  delete process.env.FLEET_WAKE_PLUGIN;
   const { ctx, hooks } = makeCtx();
   const plugin = await loadPlugin();
   await plugin.setup(ctx);
@@ -130,8 +136,14 @@ function fireRetry(hooks, event) {
   return event;
 }
 
-async function fireModelRequest(hooks) {
-  for (const { cb } of hooks["model.request"] ?? []) await cb({});
+// Scope-aware, mirroring the runtime {providerID} filter: a hook with no
+// options (or a matching providerID) fires; a hook scoped to another
+// provider does not. The default keeps existing call sites on the
+// element-win-strata path.
+async function fireModelRequest(hooks, providerID = PROVIDER) {
+  for (const { cb, options } of hooks["model.request"] ?? []) {
+    if (!options || options.providerID === providerID) await cb({});
+  }
 }
 
 // Let the retry hook's unawaited wake .then() land.
@@ -148,12 +160,15 @@ after(() => {
 
 test("plugin shape: id fleet-wake; model.request provider-scoped, retry unscoped", async () => {
   const { hooks, plugin } = await freshPlugin();
-  assert.equal(plugin.id, "fleet-wake");
-  assert.ok(hooks["model.request"]?.length === 1, "model.request hook registered");
+  assert.equal(plugin.id, "fleet");
+  assert.ok(
+    hooks["model.request"]?.length === 2,
+    "one model.request hook per mapped LLM host",
+  );
   assert.deepEqual(
-    hooks["model.request"][0].options,
-    { providerID: PROVIDER },
-    "wake-before-dispatch is scoped to the critical-path provider",
+    new Set(hooks["model.request"].map((h) => h.options?.providerID)),
+    new Set([PROVIDER, ALT_PROVIDER]),
+    "each model.request hook is scoped to exactly one mapped LLM host",
   );
   assert.ok(hooks.retry?.length === 1, "retry hook registered");
   assert.equal(
@@ -170,6 +185,25 @@ test("model.request wakes the alias via the default wake-api before dispatch", a
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, WAKE_URL);
   assert.equal(calls[0].method, "POST");
+});
+
+test("model.request on the cashew-strata scope wakes ONLY the cashew alias", async () => {
+  const { hooks } = await freshPlugin();
+  const calls = stubWakeApi();
+  await fireModelRequest(hooks, ALT_PROVIDER);
+  assert.equal(calls.length, 1, "exactly one wake — element-windows NOT woken");
+  assert.equal(calls[0].url, ALT_WAKE_URL);
+  assert.equal(calls[0].method, "POST");
+});
+
+test("scoping isolation: element-win then cashew dispatch wake each alias once", async () => {
+  const { hooks } = await freshPlugin();
+  const calls = stubWakeApi();
+  await fireModelRequest(hooks); // default scope: element-win-strata
+  await fireModelRequest(hooks, ALT_PROVIDER);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, WAKE_URL);
+  assert.equal(calls[1].url, ALT_WAKE_URL);
 });
 
 test("WAKE_API_URL override is honoured — read at call time, after load", async () => {
@@ -204,6 +238,17 @@ test("60s up-cache: a second dispatch within the TTL skips the round-trip", asyn
   await fireModelRequest(hooks);
   await fireModelRequest(hooks);
   assert.equal(calls.length, 1, "second model.request hit the up-cache");
+});
+
+test("up-cache is per alias: a cached element-win hit does not cache cashew", async () => {
+  const { hooks } = await freshPlugin();
+  const calls = stubWakeApi();
+  await fireModelRequest(hooks); // element-win confirmed up -> up-cache entry
+  await fireModelRequest(hooks); // cached -> no call
+  assert.equal(calls.length, 1, "second element-win dispatch hit the up-cache");
+  await fireModelRequest(hooks, ALT_PROVIDER); // different alias -> still wakes
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, ALT_WAKE_URL);
 });
 
 test("single-flight: concurrent dispatches share one in-flight wake", async () => {
@@ -265,6 +310,21 @@ test("retry rescue: HOST_DOWN on the provider -> retry decision (15s) + wake fir
   assert.equal(calls[0].url, WAKE_URL);
 });
 
+test("retry rescue covers cashew-strata — wake fired at the cashew alias", async () => {
+  const { hooks } = await freshPlugin();
+  const calls = stubWakeApi();
+  const event = fireRetry(
+    hooks,
+    retryEvent(
+      { message: "fetch failed: EHOSTUNREACH", type: "" },
+      { model: { providerID: ALT_PROVIDER, id: "m" } },
+    ),
+  );
+  assert.deepEqual(event.decision, { retry: true, delay: 15_000 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, ALT_WAKE_URL);
+});
+
 test("retry rescue: model absent on connection failure — error.providerID carries the match", async () => {
   const { hooks } = await freshPlugin();
   stubWakeApi();
@@ -289,6 +349,20 @@ test("retry: other providers untouched — no scope creep (model wins over error
     ),
   );
   assert.equal(event.decision, undefined, "model.providerID match gates every action");
+});
+
+test("retry: unmapped provider (no PROVIDER_ALIASES entry) stays untouched", async () => {
+  const { hooks } = await freshPlugin();
+  const calls = stubWakeApi();
+  const event = fireRetry(
+    hooks,
+    retryEvent(
+      { message: "ECONNREFUSED", type: "", providerID: "anthropic" },
+      { model: null }, // error.providerID fallback carries an unmapped id
+    ),
+  );
+  assert.equal(event.decision, undefined, "no map entry -> no action, no wake");
+  assert.equal(calls.length, 0);
 });
 
 test("retry: non-HOST_DOWN errors on the provider are untouched", async () => {

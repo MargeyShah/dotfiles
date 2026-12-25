@@ -6,13 +6,15 @@
 
 - name: Detect fleet family + context facts (from ansible facts, never env.zsh)
   ansible.builtin.set_fact:
+    # Windows: ansible.windows setups report os_family 'Windows' (2.20+) or
+    # the legacy 'Windows NT' — accept both.
     fleet_family: >-
-      {{ 'windows' if ansible_os_family == 'Windows NT'
+      {{ 'windows' if (ansible_os_family | default('')) in ['Windows', 'Windows NT']
          else 'mac' if ansible_os_family == 'Darwin'
          else 'bazzite' if ansible_distribution == 'Bazzite'
-         else 'wsl' if 'microsoft' in (ansible_kernel | lower)
+         else 'wsl' if 'microsoft' in ((ansible_kernel | default('')) | lower)
          else 'ubuntu' }}
-    fleet_in_container: "{{ 'CONTAINER_ID' in ansible_facts.env }}"
+    fleet_in_container: "{{ 'CONTAINER_ID' in (ansible_facts.env | default({})) }}"
     fleet_is_known: "{{ inventory_hostname in groups.get('rostered', []) }}"
     fleet_is_server: "{{ inventory_hostname in groups.get('server', []) }}"
     fleet_linux_desktop: >-

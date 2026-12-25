@@ -21,9 +21,12 @@
 # 2026-19: fully ansible-native, no shell-lib bridges; the old path stays
 # working in parallel). A default run (no --tags) converges every applicable
 # lane on every host with fleet_provision true — steady state across the
-# fleet. LLM hosts (group llm: fleet_provision false) and opted-out hosts
-# (host_vars overlay, e.g. Macadamia until its python upgrade) are skipped
-# entirely. docs/ansible-fleet.md "Provisioning lanes" is the reference.
+# fleet. Always-on LLM hosts (group llm_primary: fleet_provision false) and
+# opted-out hosts (host_vars overlay, e.g. Macadamia until its python
+# upgrade) are skipped entirely; backup/on-demand LLM hosts (group
+# llm_backup) converge like any work host — their machine server is always
+# configured (owner 2026-12-23 two-tier model). docs/ansible-fleet.md
+# "Provisioning lanes" is the reference.
 #
 # The generated inventory (ansible/inventory/fleet.py) never includes the
 # control node, so `hosts: all` IS the fleet — no localhost guard needed.
@@ -94,7 +97,7 @@
   pre_tasks:
     - name: Gather facts (provisioning lanes only)
       ansible.builtin.setup:
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # Family/context facts live in the shared task file (the deprovision
     # play needs them too — single source, DRY). Static import (not
@@ -103,7 +106,7 @@
     # tags apply to the inner task.
     - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
       ansible.builtin.import_tasks: tasks/family-facts.yml
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
     # 3): apt arch lines must match dpkg, or gh/docker-ce become uninstallable.
@@ -163,17 +166,29 @@
     - role: family_mac
       when: fleet_provision | bool and (fleet_family == 'mac')
       tags: [family_mac, provisioning]
-    # --- windows node lane (HOSTS_WINDOWS roster; family fact = Windows NT) --
+    # --- windows node lane (HOSTS_WINDOWS roster; family fact = Windows /
+    #     Windows NT — ansible.windows.setup reports 'Windows' on 2.20+) ---
     - role: windows
       when: fleet_provision | bool and (fleet_family == 'windows')
       tags: [windows, provisioning]
-    # --- basalt lane (llm group DRIVES it — owner 2026-20: the model host's
-    #     own management is not work allocation; RAM/VRAM stay dedicated to
-    #     the inference engine. NOT gated on fleet_provision — llm hosts keep
-    #     it false for the build lanes.) --------------------------------------
+    # --- basalt lane (llm_primary group DRIVES it — owner 2026-20: the model
+    #     host's own management is not work allocation; RAM/VRAM stay
+    #     dedicated to the inference engine. Tier-2 llm_backup hosts do NOT
+    #     drive this lane today — owner-gated growth path. NOT gated on
+    #     fleet_provision — llm_primary hosts keep it false for the build
+    #     lanes.) ----------------------------------------------------------
     - role: basalt
-      when: "'llm' in group_names"
+      when: "'llm_primary' in group_names"
       tags: [basalt, provisioning]
+    # --- llm_engine lane (BOTH LLM tiers: engine selection + GPU policy —
+    #     NOT gated on fleet_provision, the basalt carve-out precedent: the
+    #     model host's own management is not work allocation; owner
+    #     2026-12-23. Renders fleet_gpu_profiles -> gpu-policy.conf/json,
+    #     installs the power/clock applier + state-file units, selects the
+    #     engine (Blackwell->basalt, else->strata) — docs/ansible-fleet.md.) ---
+    - role: llm_engine
+      when: "'llm_primary' in group_names or 'llm_backup' in group_names"
+      tags: [llm_engine, provisioning]
 
 - name: Restore pass — pull the NAS backup home (opt-in via --tags restore)
   hosts: all

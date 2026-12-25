@@ -24,6 +24,8 @@
         <string>__HOME__/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:__HOME__/.local/bin</string>
         <key>OPENCODE_FLAGS</key>
         <string>machines</string>
+        <key>FLEET_WORKER_PLUGIN</key>
+        <string>1</string>
     </dict>
 
     <key>RunAtLoad</key>

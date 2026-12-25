@@ -1,7 +1,9 @@
 // Headless opencode "machines" worker daemon (Link.connect + wire.ts).
 // Dials the home, completes Noise_XX_25519_AESGCM_SHA256, sends Hello, and
 // serves ToWorker frames: process run (output-file or streamed), stdin, attach,
-// kill, release. Reconnects on drop. Reads ~/.config/opencode/machines.json
+// kill, release. Reconnects on drop AND on a stale half-open link (inbound
+// silence beyond WORKER_STALE_MINUTES, default 15, with no jobs in flight —
+// a dead TCP connection never fires ws close). Reads ~/.config/opencode/machines.json
 // ({url, home}) and the peer key at ~/.local/state/opencode/machine/home-key.
 //
 //   bun machine-worker.mjs      (linux/mac)
@@ -70,6 +72,21 @@ const log = (...a) => console.error(new Date().toISOString(), ...a);
 // Files + §Next increments.
 const ACTIVITY_FILE = process.env.BACKSTOP_TOUCH || "";
 const IDLE_MIN = Number(process.env.BACKSTOP_IDLE_MINUTES || 0);
+// Stale-link watchdog (native workers only): a half-open TCP connection
+// (peer slept, network dropped without FIN/RST) NEVER fires ws "close", so
+// the serve loop below blocks forever on readMsg() while KeepAlive keeps the
+// process up — alive but unreachable (the 2026-12-21 incident: worker up
+// since Saturday, route offline for days, no log to show why). With no
+// spawned jobs, treat inbound silence beyond STALE_MS as dead: throw so the
+// outer loop reconnects. Jobs in flight are never reaped (quiet builds emit
+// no inbound frames; their exit frame is lost on a dead link — home-side
+// timeouts cover that). Backstop (container) workers disable this (0):
+// their idle self-stop already ends the process, and reconnect churn would
+// fight it. The window re-arms per frame (it measures inbound silence); a
+// healthy-but-silent idle link is recycled at the window edge — one cheap
+// handshake per idle window, harmless because no jobs are in flight by
+// definition.
+const STALE_MS = IDLE_MIN > 0 ? 0 : Number(process.env.WORKER_STALE_MINUTES || 15) * 60000;
 let lastActivity = Date.now();
 let liveJobs = 0; // spawned children still running (their exit event = done)
 const touchActivity = () => {
@@ -126,6 +143,21 @@ async function runOnce() {
 
   const sendMsg = (obj) => { const msg = Buffer.from(JSON.stringify(obj)); const n = Math.max(1, Math.ceil(msg.length/PIECE)); for (let i=0;i<n;i++){ const slice=msg.subarray(i*PIECE, i*PIECE+PIECE); const fr=Buffer.alloc(1+slice.length); fr[0] = (i+1)*PIECE>=msg.length ? 0 : 1; Buffer.from(slice).copy(fr,1); sendRaw(send.enc(fr)); } };
   const readMsg = async () => { const pieces=[]; for(;;){ const d = await recv(); if (!d) throw new Error("closed"); const fr=receive.dec(d); const tag=fr[0]; pieces.push(fr.subarray(1)); if(tag===0) return JSON.parse(Buffer.concat(pieces).toString("utf8")); } };
+  // Stale-link race (see STALE_MS above): resolve with the next frame, or
+  // reject when the silence window expires with no jobs in flight — the
+  // half-open case a ws "close" event can never catch. While jobs run, the
+  // window re-arms (a quiet build emits no inbound frames; reconnecting
+  // mid-job would kill its output stream).
+  const recvOrStale = () => new Promise((resolve, reject) => {
+    if (STALE_MS <= 0) return readMsg().then(resolve, reject);
+    let timer;
+    const arm = () => { timer = setTimeout(() => {
+      if (liveJobs === 0) { try { ws.close(); } catch {} reject(new Error("stale link: no inbound frames for " + Math.round(STALE_MS / 60000) + "min — reconnecting")); }
+      else arm();
+    }, STALE_MS); };
+    arm();
+    readMsg().then((m) => { clearTimeout(timer); resolve(m); }, (e) => { clearTimeout(timer); reject(e); });
+  });
 
   sendMsg({ type: "hello", protocol: 3, os: os.platform(), arch: os.arch(), home: os.homedir(), instance: crypto.randomUUID(), processes: [], links: [], version: "0.2.0", capabilities: ["output-file"] });
   log("connected; hello sent");
@@ -133,7 +165,7 @@ async function runOnce() {
   const procs = new Map();
   const exitMsg = (id, rec) => { const base = { type:"exit", id, bytes: rec.bytes, lines: rec.lines }; return rec.code === null ? { ...base, code: null, signal: rec.signal } : { ...base, code: rec.code }; };
   for (;;) {
-    const msg = await readMsg();
+    const msg = await recvOrStale();
     lastActivity = Date.now(); touchActivity();
     if (msg.type === "start") {
       const rec = { bytes: 0, lines: 0, outputFile: msg.outputFile, code: undefined, signal: undefined };
@@ -198,7 +230,14 @@ if (IDLE_MIN > 0) {
   }, Math.min(30000, Math.max(10000, IDLE_MIN * 15000)));
 }
 
+// Outer reconnect loop: fixed 3s normally; exponential backoff (3s -> 60s
+// cap) while attempts keep failing fast, so a down home does not spam the
+// log every 3s. A successful run resets the backoff.
+let reconnectDelay = 3000;
 for (;;) {
-  try { await runOnce(); } catch (e) { log("link ended:", e.message); }
-  await new Promise((r) => setTimeout(r, 3000));
+  try { await runOnce(); reconnectDelay = 3000; } catch (e) {
+    log("link ended:", e.message);
+    reconnectDelay = Math.min(reconnectDelay * 2, 60000);
+  }
+  await new Promise((r) => setTimeout(r, reconnectDelay));
 }

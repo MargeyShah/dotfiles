@@ -1,0 +1,664 @@
+// fleet-guard harness — stubs the v2 plugin API (ctx.session.hook /
+// ctx.session.get / ctx.tool.hook / ctx.permission.hook capture), loads
+// fleet.js (guard section) fresh per test (data: URL import — the plugins are .js
+// without a package.json type field, and data: URLs are always ESM), and
+// asserts the deny/allow/tripwire/reminder behaviour.
+//
+// Run: node --test dotfiles/.config/opencode/tests/fleet-guard.harness.test.mjs
+// (or from this dir: node --test)
+//
+// Structure mirrors fleet-attrib.harness.test.mjs (stub ctx, per-shape
+// scenarios, fresh instance per test, counted pass/fail).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import os from "node:os";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const GUARD = path.join(here, "..", "plugins", "fleet.js");
+const DEMO_DIR = path.join(os.homedir(), "projects/demo-org/demo-app");
+
+// The plugin logs by design (console.error); keep harness output to
+// assertions only.
+const realError = console.error;
+console.error = () => {};
+
+// ---------------------------------------------------------------- fixtures
+let tmpRoot;
+let driftLog;
+
+before(async () => {
+  tmpRoot = await mkdtemp(path.join(os.tmpdir(), "fleet-guard-harness-"));
+  driftLog = path.join(tmpRoot, "drift.jsonl");
+  // The plugin resolves the drift log at call time; the env override keeps
+  // tripwires out of the real ~/.local/state tree.
+  process.env.FLEET_GUARD_DRIFT_LOG = driftLog;
+});
+
+after(async () => {
+  console.error = realError;
+  delete process.env.FLEET_GUARD_DRIFT_LOG;
+  if (tmpRoot) await rm(tmpRoot, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------- stubs
+// opts: { directory } — what ctx.session.get reports for every session;
+//       { getThrows } — make ctx.session.get reject (fail-open probe).
+function makeCtx(opts = {}) {
+  const hooks = { session: {}, tool: {}, permission: {} };
+  const ctx = {
+    location: { directory: "/repo" },
+    session: {
+      hook: async (name, cb) => {
+        (hooks.session[name] ??= []).push(cb);
+      },
+      get: async () => {
+        if (opts.getThrows) throw new Error("session.get unavailable");
+        return { data: { directory: opts.directory ?? "/unknown/project" } };
+      },
+    },
+    tool: {
+      hook: async (name, cb) => {
+        (hooks.tool[name] ??= []).push(cb);
+      },
+    },
+    permission: {
+      hook: async (name, cb) => {
+        (hooks.permission[name] ??= []).push(cb);
+      },
+    },
+  };
+  return { ctx, hooks };
+}
+
+// A unique trailing comment per load: identical data: URLs hit Node's module
+// cache (one shared instance), which would leak module state (maps, caches)
+// across tests. Distinct source -> distinct instance -> per-test isolation.
+let loadCount = 0;
+async function loadPlugin() {
+  const src = await readFile(GUARD, "utf8");
+  const unique = `${src}\n// harness instance #${loadCount++}\n`;
+  const mod = await import(
+    `data:text/javascript;base64,${Buffer.from(unique).toString("base64")}`
+  );
+  return mod.default;
+}
+
+async function freshPlugin(opts = {}) {
+  // Only guard on: every other feature off.
+  for (const k of ['FLEET_MACHINES_PLUGIN', 'FLEET_WAKE_PLUGIN', 'FLEET_ATTRIB_PLUGIN', 'FLEET_HANDOFF_PLUGIN', 'FLEET_BUSY_WAIT_PLUGIN', 'FLEET_DOCS_GUARD_PLUGIN', 'FLEET_WORKER_PLUGIN']) process.env[k] = "0";
+  delete process.env.FLEET_GUARD_PLUGIN;
+  const { ctx, hooks } = makeCtx(opts);
+  const plugin = await loadPlugin();
+  await plugin.setup(ctx);
+  return { ctx, hooks };
+}
+
+// ---------------------------------------------------------------- helpers
+async function driftRecords() {
+  try {
+    const text = await readFile(driftLog, "utf8");
+    return text
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+async function clearDrift() {
+  await rm(driftLog, { force: true });
+}
+
+async function fireSession(hooks, name, event) {
+  for (const h of hooks.session[name] ?? []) await h(event);
+}
+
+// The host refuses the call when a before-hook throws — mirror that by
+// letting the throw propagate to the test.
+async function fireToolBefore(hooks, event) {
+  for (const h of hooks.tool["execute.before"] ?? []) await h(event);
+}
+
+async function fireToolAfter(hooks, event) {
+  for (const h of hooks.tool["execute.after"] ?? []) await h(event);
+}
+
+async function firePermission(hooks, event) {
+  for (const h of hooks.permission["evaluate"] ?? []) await h(event);
+}
+
+const ctxEvent = (agent, sid = "ses_x") => ({
+  sessionID: sid,
+  agent,
+  model: {},
+  system: [],
+  messages: [],
+  tools: {},
+});
+
+const toolEvent = (tool, input, extra = {}) => ({
+  tool,
+  sessionID: "ses_x",
+  agent: undefined,
+  messageID: "msg_x",
+  id: "call_x",
+  input,
+  ...extra,
+});
+
+// Seed the agent-identity map via the context hook (v2 chat.message
+// equivalent). Also drives the nudge path — harmless for rule tests.
+async function seedAgent(hooks, agent, sid = "ses_x") {
+  await fireSession(hooks, "context", ctxEvent(agent, sid));
+}
+
+const nudgeParts = (event) =>
+  (event.system ?? []).filter(
+    (p) => p && typeof p.text === "string" && p.text.startsWith("[fleet-guard]"),
+  );
+
+// ---------------------------------------------------------------- tests
+// ── Rule 1: edit-deny (orchestrator code edits) ──
+
+test("orchestrator + edit CODE (*.rs) -> deny + edit-deny tripwire", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("edit", { path: "/repo/src/main.rs", oldString: "a", newString: "b" }, { agent: "orchestrator" }),
+      ),
+    /schedule and delegate/,
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "edit-deny" && /main\.rs/.test(r.detail)),
+    "edit-deny record logged",
+  );
+});
+
+test("orchestrator + write CODE (*.swift), agent learned via context hook -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await seedAgent(hooks, "orchestrator");
+  // No agent on the tool event — the learned map must carry the decision.
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("write", { path: "/repo/apps/ios/App/View.swift", content: "x" }),
+      ),
+    /schedule and delegate/,
+  );
+});
+
+test("orchestrator + patch touching a CODE file -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent(
+          "patch",
+          {
+            patch:
+              "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n",
+          },
+          { agent: "orchestrator" },
+        ),
+      ),
+    /schedule and delegate/,
+  );
+});
+
+test("orchestrator + apply_patch alias -> deny (raw tool name matched)", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent(
+          "apply_patch",
+          { patch: "*** Begin Patch\n*** Add File: NewThing.kt\n+fun x() {}\n*** End Patch\n" },
+          { agent: "orchestrator" },
+        ),
+      ),
+    /schedule and delegate/,
+  );
+});
+
+test("orchestrator + edit DOCS (*.md) -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/README.md", oldString: "a", newString: "b" }, { agent: "orchestrator" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(!recs.some((r) => r.kind === "edit-deny"), "no edit-deny record");
+});
+
+test("orchestrator + edit .scratch/** -> allowed (docs win)", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(
+    hooks,
+    toolEvent("write", { path: ".scratch/plan.md", content: "x" }, { agent: "orchestrator" }),
+  );
+  // Relative path resolves against ctx.location.directory (/repo).
+});
+
+test("orchestrator + edit **/TODO* -> allowed; DOCS beats CODE", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/packages/discord-rs/TODO.md", oldString: "a", newString: "b" }, { agent: "orchestrator" }),
+  );
+});
+
+test("lane (designer/fixer) + edit CODE -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await seedAgent(hooks, "designer");
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/apps/ios/App/View.swift", oldString: "a", newString: "b" }),
+  );
+  await seedAgent(hooks, "fixer", "ses_f");
+  const evt = toolEvent("edit", { path: "/repo/crates/demo-web/src/main.ts", oldString: "a", newString: "b" });
+  evt.sessionID = "ses_f";
+  await fireToolBefore(hooks, evt);
+});
+
+test("unknown agent + edit CODE -> allowed + unknown-agent tripwire (fail-open)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  // No agent on the event, nothing learned for the session.
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/src/main.rs", oldString: "a", newString: "b" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "unknown-agent" && /main\.rs/.test(r.detail)),
+    "unknown-agent fail-open tripwire logged",
+  );
+});
+
+test("orchestrator + edit UNCATEGORIZED path -> allowed + uncategorized-path tripwire", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/data/mystery.db", oldString: "a", newString: "b" }, { agent: "orchestrator" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "uncategorized-path" && /mystery\.db/.test(r.detail)),
+    "uncategorized-path tripwire logged",
+  );
+});
+
+// ── Rule 2: routing-deny (heavy work on host) ──
+
+test("bash ./gradlew (any known agent) -> deny, redirect to cashew", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  // Routing is not orchestrator-specific: a fixer lane hits it too.
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "cd apps/android && ./gradlew testDebugUnitTest" }, { agent: "fixer" }),
+      ),
+    /cashew/,
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "routing-deny" && /gradle/.test(r.detail)),
+    "routing-deny record logged",
+  );
+});
+
+test("bash gradle (bare) -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("bash", { command: "gradle assembleRelease" }, { agent: "designer" }),
+      ),
+    /cashew/,
+  );
+});
+
+test("bash xcodebuild -> deny, redirect to PINE (preferred Apple target)", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "xcodebuild -project App.xcodeproj -scheme App build" }, { agent: "designer" }),
+      ),
+    /PINE/,
+  );
+});
+
+test("bash Apple family: xcrun/simctl/pod/devicectl/idb/sideload/.xcworkspace -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  const cases = [
+    "xcrun simctl boot iPhone-15",
+    "pod install",
+    "devicectl list devices",
+    "idb list-targets",
+    "./scripts/ios-sideload.sh",
+    "open MyApp.xcworkspace",
+    "sudo xcodebuild -version",
+    "FOO=1 ./gradlew --version", // env prefix stripped; gradle head still matches
+  ];
+  for (const command of cases) {
+    await assert.rejects(
+      () =>
+        fireToolBefore(
+          hooks,
+          toolEvent("shell", { command }, { agent: "fixer" }),
+        ),
+      /PINE|cashew/,
+      `expected deny for: ${command}`,
+    );
+  }
+});
+
+test("swift build/test: allowed on linux (SwiftPM exempt), denied on simulated darwin", async () => {
+  // Linux hosts: swift is cross-platform SwiftPM work (apps/shared-core) — allow.
+  const { hooks } = await freshPlugin();
+  for (const command of ["swift build", "swift test", "swift run app"]) {
+    await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "fixer" }));
+  }
+  // Simulated darwin host: the Apple redirect still applies.
+  process.env.FLEET_GUARD_PLATFORM = "darwin";
+  try {
+    const { hooks: darwinHooks } = await freshPlugin();
+    for (const command of ["swift build", "swift test"]) {
+      await assert.rejects(
+        () => fireToolBefore(darwinHooks, toolEvent("shell", { command }, { agent: "fixer" })),
+        /PINE/,
+        `expected deny on darwin for: ${command}`,
+      );
+    }
+  } finally {
+    delete process.env.FLEET_GUARD_PLATFORM;
+  }
+});
+
+test("bash ssh to fleet machines -> deny; ssh elsewhere -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  for (const host of ["pine", "cashew-ctr", "element-win", "user@cashew"]) {
+    await assert.rejects(
+      () =>
+        fireToolBefore(
+          hooks,
+          toolEvent("shell", { command: `ssh ${host} uptime` }, { agent: "fixer" }),
+        ),
+      /machines route/,
+      `expected deny for ssh ${host}`,
+    );
+  }
+  // Flag-heavy forms.
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "ssh -t element-win powershell.exe" }, { agent: "fixer" }),
+      ),
+    /machines route/,
+  );
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "ssh -i ~/.ssh/id_ed25519 margey@pine ls" }, { agent: "fixer" }),
+      ),
+    /machines route/,
+  );
+  // Non-fleet hosts stay allowed (light/irrelevant work).
+  await fireToolBefore(
+    hooks,
+    toolEvent("shell", { command: "ssh otherhost uptime" }, { agent: "fixer" }),
+  );
+  await fireToolBefore(
+    hooks,
+    toolEvent("shell", { command: "ssh git@github.com whoami" }, { agent: "fixer" }),
+  );
+  await fireToolBefore(
+    hooks,
+    toolEvent("shell", { command: "ssh -i ~/.ssh/id_ed25519 build@10.0.0.9 make" }, { agent: "fixer" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.every((r) => !(r.kind === "routing-deny" && /otherhost|github|10\.0\.0\.9/.test(r.detail))),
+    "non-fleet ssh produced no routing-deny",
+  );
+});
+
+test("bash light work (cargo test, rsync, just) -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const light = [
+    "cargo test",
+    "cargo build --release",
+    "rsync -a src/ dest/",
+    "just check",
+    "ssh worker1 make -j2", // non-fleet host
+  ];
+  for (const command of light) {
+    await fireToolBefore(
+      hooks,
+      toolEvent("shell", { command }, { agent: "fixer" }),
+    );
+  }
+  const recs = await driftRecords();
+  assert.ok(
+    !recs.some((r) => r.kind === "routing-deny"),
+    "light work produced no routing-deny",
+  );
+});
+
+test("unknown agent + heavy command -> allowed + unknown-agent tripwire", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await fireToolBefore(
+    hooks,
+    toolEvent("shell", { command: "./gradlew test" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "unknown-agent" && /gradle/.test(r.detail)),
+    "unknown-agent fail-open tripwire logged for heavy command",
+  );
+});
+
+// ── (c) permission tripwire ──
+
+test("permission.evaluate -> tripwire logged, effect never touched", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const event = {
+    action: "edit",
+    effect: "allow",
+    sessionID: "ses_x",
+    agent: "fixer",
+    resources: ["/repo/crates/demo-engine/src/lib.rs"],
+  };
+  await firePermission(hooks, event);
+  assert.equal(event.effect, "allow", "effect untouched");
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some(
+      (r) => r.kind === "permission" && /effect=allow/.test(r.detail) && r.tool === "edit",
+    ),
+    "permission record logged",
+  );
+});
+
+// ── (e) bypass-suspect (execute.after) ──
+
+test("orchestrator shell redirect to CODE path -> bypass-suspect logged (not denied)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await seedAgent(hooks, "orchestrator");
+  await fireToolAfter(
+    hooks,
+    toolEvent("shell", { command: "echo hack > /repo/crates/demo-engine/src/main.rs" }, { agent: "orchestrator", status: "completed" }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "bypass-suspect" && /main\.rs/.test(r.detail)),
+    "bypass-suspect record logged",
+  );
+});
+
+test("tee to CODE path -> bypass-suspect; docs target / lane agent -> silent", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await seedAgent(hooks, "orchestrator");
+  await fireToolAfter(
+    hooks,
+    toolEvent("shell", { command: "echo x | tee /repo/crates/demo-web/src/main.ts" }, { agent: "orchestrator", status: "completed" }),
+  );
+  await fireToolAfter(
+    hooks,
+    toolEvent("shell", { command: "echo x > /repo/README.md" }, { agent: "orchestrator", status: "completed" }),
+  );
+  await fireToolAfter(
+    hooks,
+    toolEvent("shell", { command: "echo x > /repo/crates/demo-engine/src/lib.rs" }, { agent: "fixer", status: "completed" }),
+  );
+  const recs = await driftRecords();
+  const suspects = recs.filter((r) => r.kind === "bypass-suspect");
+  assert.equal(suspects.length, 1, "exactly one bypass-suspect (tee, code path, orchestrator)");
+  assert.match(suspects[0].detail, /main\.ts/);
+});
+
+// ── (d) stack-aware skill reminder (context hook) ──
+
+test("demo-app directory -> reminder lists native+rust+web skills, NOT expo*", async () => {
+  const { hooks } = await freshPlugin({ directory: DEMO_DIR });
+  await clearDrift();
+  const event = ctxEvent("designer", "ses_d");
+  await fireSession(hooks, "context", event);
+  const parts = nudgeParts(event);
+  assert.equal(parts.length, 1, "exactly one [fleet-guard] part");
+  const text = parts[0].text;
+  for (const skill of [
+    "ios-swiftui",
+    "swiftui-ui-patterns",
+    "android-compose",
+    "webapp-frontend",
+    "backend-rust",
+    "access-pattern",
+    "impeccable",
+  ]) {
+    assert.ok(text.includes(skill), `reminder lists ${skill}`);
+  }
+  assert.ok(!/expo/i.test(text), "no expo* skill in the reminder (owner: demo-app does not use Expo)");
+  assert.match(text, /agent: designer/, "reminder tagged with the agent");
+  // Second assembly: no stacking (once per session).
+  const event2 = ctxEvent("designer", "ses_d");
+  await fireSession(hooks, "context", event2);
+  assert.equal(nudgeParts(event2).length, 0, "no duplicate reminder");
+});
+
+test("unknown directory -> no reminder, no throw", async () => {
+  const { hooks } = await freshPlugin({ directory: "/some/other/project" });
+  const event = ctxEvent("fixer", "ses_u");
+  await fireSession(hooks, "context", event);
+  assert.equal(nudgeParts(event).length, 0, "default stack entry -> no reminder");
+});
+
+test("orchestrator session -> no reminder", async () => {
+  const { hooks } = await freshPlugin({ directory: DEMO_DIR });
+  const event = ctxEvent("orchestrator", "ses_o");
+  await fireSession(hooks, "context", event);
+  assert.equal(nudgeParts(event).length, 0, "orchestrator excluded");
+});
+
+test("session.get throws -> reminder path fails open (no throw, no part)", async () => {
+  const { hooks } = await freshPlugin({ getThrows: true, directory: DEMO_DIR });
+  const event = ctxEvent("fixer", "ses_e");
+  await fireSession(hooks, "context", event);
+  assert.equal(nudgeParts(event).length, 0, "fail-open: no reminder");
+  // The location fallback (/repo) is not in the manifest either -> default
+  // entry -> still no reminder, and still no throw.
+});
+
+// ── fail-open + bounds ──
+
+test("malformed events never throw", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(hooks, {});
+  await fireToolBefore(hooks, { tool: "edit", input: null });
+  await fireToolBefore(hooks, { tool: "shell", input: {} });
+  await fireToolBefore(hooks, { tool: undefined, sessionID: undefined, input: undefined });
+  await fireToolAfter(hooks, {});
+  await fireSession(hooks, "context", {});
+  await fireSession(hooks, "model.request", {});
+  await firePermission(hooks, {});
+});
+
+test("agent map is FIFO-capped (512) — oldest session evicted -> fail-open", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  // Seed 513 distinct sessions; the oldest (ses_0) must be evicted.
+  for (let i = 0; i < 513; i++) {
+    await fireSession(hooks, "context", ctxEvent("orchestrator", `ses_${i}`));
+  }
+  // ses_0 no longer known -> an edit on it fails open with a tripwire.
+  await fireToolBefore(
+    hooks,
+    toolEvent("edit", { path: "/repo/src/main.rs", oldString: "a", newString: "b" }, { sessionID: "ses_0", agent: undefined }),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "unknown-agent"),
+    "evicted session treated as unknown (fail-open)",
+  );
+  // A recent session (ses_512) is still known -> deny still fires.
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("edit", { path: "/repo/src/other.rs", oldString: "a", newString: "b" }, { sessionID: "ses_512", agent: undefined }),
+      ),
+    /schedule and delegate/,
+  );
+});
+
+test("degraded host: no ctx.tool domain -> setup survives, rules inactive", async () => {
+  const hooks = { session: {}, permission: {} };
+  const ctx = {
+    location: { directory: "/repo" },
+    session: {
+      hook: async (name, cb) => {
+        (hooks.session[name] ??= []).push(cb);
+      },
+    },
+    permission: {
+      hook: async (name, cb) => {
+        (hooks.permission[name] ??= []).push(cb);
+      },
+    },
+    // NOTE: no ctx.tool at all.
+  };
+  for (const k of ['FLEET_MACHINES_PLUGIN', 'FLEET_WAKE_PLUGIN', 'FLEET_ATTRIB_PLUGIN', 'FLEET_HANDOFF_PLUGIN', 'FLEET_BUSY_WAIT_PLUGIN', 'FLEET_DOCS_GUARD_PLUGIN', 'FLEET_WORKER_PLUGIN']) process.env[k] = "0";
+  delete process.env.FLEET_GUARD_PLUGIN;
+  const plugin = await loadPlugin();
+  await plugin.setup(ctx); // must not throw
+  // Session-side still works (agent learning / reminder path alive).
+  const event = ctxEvent("designer", "ses_deg");
+  for (const h of hooks.session["context"] ?? []) await h(event);
+});

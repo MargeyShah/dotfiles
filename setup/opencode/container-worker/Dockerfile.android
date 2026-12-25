@@ -1,0 +1,128 @@
+# oc-worker-proj-demo — Android verification image for the demo-app
+# buildout (apps-mobile-first-1to1; cashew-ctr offload — owner directive
+# 2026-12-21: "come up with a base image and share it there").
+#
+# WHY NOT `FROM oc-worker-base:latest` (the project-image.sh convention):
+# the N4-pinned Swift 6.4.4 toolchain (the exact host install, Ubuntu
+# 26.04 / Pistachio) requires GLIBC_2.43; the worker base is Debian
+# bookworm (glibc 2.36), and no official 6.4.4 distro build targets it
+# (ubuntu2204/2404/centos9 = 404; only amazonlinux2023 exists — a
+# distro-mismatch risk not worth taking on a pinned toolchain). This
+# image therefore rebases on ubuntu:26.04 (glibc 2.43 — exact match,
+# verified against the toolchain's symbol requirements) and reinstalls
+# the node-22 worker runtime + the two worker files the base carries.
+# Deviation recorded 2026-12-21; formalize via project-image.sh when
+# the fleet doc pass runs.
+#
+# Scope (v2, 2026-12-21): the FULL android loop — testDebugUnitTest AND
+# assembleDebug. The v1 exclusion (NDK r30 + the Android Swift SDK
+# bundle, ~3.5 GB machine-local pins, ruling-A3 culture) is IN per the
+# owner directive ("4 cashew-ctr" — APK offload): the pins ride as
+# rsync-staged context layers (ndk/, swift-sdks/; x86_64 host == cashew
+# arch — the same staging culture as swift-src/). The v2 acceptance
+# test is the prime's assembleDebug (android-triple bridge cross-build
+# + APK packaging).
+#
+# Build on cashew (context = the stage dir: Dockerfile.android +
+# machine-worker.mjs + entrypoint.sh + swift-src/ + ndk/ + swift-sdks/
+# + m2/ + proj/):
+#   podman build -t oc-worker-proj-demo:<dep-hash> -f Dockerfile.android .
+# dep-hash = sha256(12 hex) over the gradle/manifest state files
+# (project-image.sh convention; current: fa9625e0e247). Rotate the tag
+# on state change; PRUNE stale tags after rotation (cleanup discipline:
+# `podman image prune -f` for dangling build layers + drop old proj
+# tags; the host's unrelated stopped containers are NOT ours to prune).
+
+FROM docker.io/library/ubuntu:26.04
+
+ARG NODE_VERSION=22.24.0
+
+# --- system deps: JDK 17 (the project's compat pin) + build-essential
+# (swift-build's manifest link needs the gcc runtime files — crtbeginS.o,
+# libgcc — that libgcc-NN-dev carries) + the swift driver's ldd-verified
+# system libs (ncurses6, tinfo6, sqlite3, libxml2-16 — swift-build's
+# libxml2.so.16, the 26.04 package name — gmp10). The long libcurl TLS
+# stack (gnutls/krb5/nettle/ldap/...) rides libcurl4t64's deps.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl unzip tar gzip git build-essential \
+      binutils libc6-dev tzdata \
+      libncurses6 libtinfo6 libsqlite3-0 libz3-4 libedit2 \
+      libpython3-dev libcurl4t64 libxml2-16 libgmp10 \
+      openjdk-17-jdk-headless \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+# --- node 22: the machine-worker runtime (the worker base's role here)
+# NOTE: the BINARY tarball needs the platform suffix — the bare
+# node-vX.Y.Z.tar.gz is the SOURCE tree (v4 burned a cycle on exactly
+# that: the layer "succeeded" extracting sources, no bin/node).
+RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
+      | tar -xz -C /opt --strip-components=1
+RUN test -x /opt/bin/node
+ENV PATH=/opt/bin:${PATH}
+RUN ln -sf /opt/bin/node /usr/local/bin/node \
+ && ln -sf /opt/bin/npm /usr/local/bin/npm \
+ && ln -sf /opt/bin/npx /usr/local/bin/npx
+
+# --- Swift 6.4.4: the EXACT N4-pinned host toolchain (glibc-matched;
+# staged on cashew at swift-src/6.4.4 by rsync from the Pistachio host)
+COPY swift-src/6.4.4 /opt/swift
+ENV DEMO_SWIFT_TOOLCHAIN_BIN=/opt/swift/usr/bin
+ENV PATH=/opt/swift/usr/bin:${PATH}
+
+# --- Android SDK (AGP 8.13.2 / compileSdk 36; build-tools AGP
+# auto-resolves its pinned default — licenses pre-accepted)
+ENV ANDROID_HOME=/opt/android-sdk
+RUN mkdir -p ${ANDROID_HOME}/cmdline-tools \
+ && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/ct.zip \
+ && unzip -q /tmp/ct.zip -d ${ANDROID_HOME}/cmdline-tools \
+ && mv ${ANDROID_HOME}/cmdline-tools/cmdline-tools ${ANDROID_HOME}/cmdline-tools/latest \
+ && rm /tmp/ct.zip \
+ && (yes 2>/dev/null | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true) \
+ && ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-36" >/dev/null
+
+# --- NDK r30 (the N4 pin): the Android bridge cross-build's sysroot —
+# collect-android-natives.sh resolves libc++_shared.so from it (the
+# Swift runtime dylibs NEED it; Android does not provide it). Staged by
+# rsync from the host (~/Android/Sdk/ndk/30.0.16248370, x86_64).
+COPY ndk/30.0.16248370 /opt/android-sdk/ndk/30.0.16248370
+ENV DEMO_ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370
+
+# --- Android Swift SDK bundle (the N4 pin): swift-driver's --swift-sdk
+# NAME resolution AND the gradle default runtime-libdir BOTH resolve
+# from ~/.swiftpm/swift-sdks/<name>.artifactbundle (HOME=/root here) —
+# the bundle must sit at the default location; no property overrides.
+# Staged by rsync from the host (~/.swiftpm/swift-sdks/, x86_64).
+COPY swift-sdks/swift-6.4.4-RELEASE_android.artifactbundle /root/.swiftpm/swift-sdks/swift-6.4.4-RELEASE_android.artifactbundle
+
+# --- worker files (entrypoint stages the identity seed from stdin;
+# node on PATH; the seed never enters the image)
+COPY machine-worker.mjs /worker/machine-worker.mjs
+COPY entrypoint.sh /worker/entrypoint.sh
+RUN chmod 755 /worker/entrypoint.sh
+
+ENTRYPOINT ["/worker/entrypoint.sh"]
+
+# --- mavenLocal seed: swiftkit-core 0.7.0 is SELF-PUBLISHED to ~/.m2
+# (settings.gradle.kts N4-B note: "a fresh machine must run the publish
+# step before the app resolves" — the published artifacts ride here,
+# same versions the N4 pin names). Container HOME=/root -> the prime
+# run's searched file:/root/.m2/repository.
+COPY m2/repository /root/.m2/repository
+
+# --- project tree (FULL committed layout — the drift pins walk up from
+# the test cwd to the repo root for seed/ + packages/ templates) + the
+# dependency prime. The prime IS the acceptance test: the full unit
+# suite must pass inside the image build (host bridge .so via
+# swiftBridgeHostSo + every dependency resolved into GRADLE_USER_HOME —
+# the dependency cache is what SURVIVES job runs; the ctr-job.sh
+# clear-first sync wipes the project-tree build state per window, so
+# incrementality there is per-window, not across windows) AND the v2
+# scope's own gate — assembleDebug (android-triple bridge cross-build
+# via swiftBridgeAndroidSo + the runtime-dylib closure from the SDK
+# bundle + APK packaging) must succeed too.
+ENV GRADLE_USER_HOME=/opt/gradle-home
+COPY proj/ /opt/proj/
+RUN cd /opt/proj/apps/android && ./gradlew --no-daemon testDebugUnitTest assembleDebug

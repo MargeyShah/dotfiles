@@ -1,0 +1,16 @@
+[Unit]
+Description=Fleet keep-awake (sleep inhibitor while Strata engine or machines worker is busy — setup/gpu/keep-awake.sh)
+# Loopback /health probe + local activity file only; no network needed.
+After=local-fs.target
+
+[Service]
+Type=simple
+# keep-awake.sh creates the activity/state parent dirs itself; stdout is
+# the journal (Type=simple). %h/.scripts — the repo path every fleet unit
+# points at (fleet-gpu-policy.service precedent).
+ExecStart=/usr/bin/env bash %h/.scripts/setup/gpu/keep-awake.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

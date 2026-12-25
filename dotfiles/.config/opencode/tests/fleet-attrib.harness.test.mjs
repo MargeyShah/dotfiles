@@ -1,8 +1,9 @@
 // fleet-attrib harness — stubs the opencode plugin API (ctx.session.hook
-// capture) and global fetch (Basalt /health + wake-api), loads the plugins
-// fresh per test (data: URL import — the plugins are .js without a
-// package.json type field, and data: URLs are always ESM), and asserts the
-// attribution directive's behaviour across every Basalt failure shape.
+// capture) and global fetch (Basalt /health + cashew /health + wake-api),
+// loads the plugins fresh per test (data: URL import — the plugins are .js
+// without a package.json type field, and data: URLs are always ESM), and
+// asserts the attribution directive's behaviour across every Basalt AND
+// cashew failure shape.
 //
 // Run: node --test dotfiles/.config/opencode/tests/fleet-attrib.harness.test.mjs
 // (or from this dir: node --test)
@@ -18,9 +19,10 @@ import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PLUGINS = path.join(here, "..", "plugins");
-const ATTRIB = path.join(PLUGINS, "fleet-attrib.js");
-const BUSYWAIT = path.join(PLUGINS, "basalt-busy-wait.js");
-const FLEETWAKE = path.join(PLUGINS, "fleet-wake.js");
+const FLEET = path.join(PLUGINS, "fleet.js");
+const ATTRIB = "attrib";
+const BUSYWAIT = "busy";
+const FLEETWAKE = "wake";
 
 // The plugins log by design (console.error); keep harness output to
 // assertions only.
@@ -46,6 +48,24 @@ const HEALTH_BODY = {
     waiting: 2,
     refused: { full: 0, timeout: 1 },
   },
+};
+
+// cashew's Strata /health (open, no auth) — VERIFIED shape: live probe
+// 2026-12-23 + Strata source terminal/serve/server.py /health handler.
+// NOTE: no queue_limits / loading — Strata's open /health exposes only
+// status/max_context/model/family/images/api_key/image_generation/loaded/
+// service; the queue counters live behind the Bearer key, which the
+// observe-only plugin never seeks. Enrichment asserts on what IS public.
+const STRATA_HEALTH_BODY = {
+  status: "ok",
+  max_context: 262144,
+  model: "qwen4-35b-a3b-balanced",
+  family: "qwen4",
+  images: true,
+  api_key: true,
+  image_generation: false,
+  loaded: true,
+  service: "strata",
 };
 
 // Route: /wake/... answers up (fleet-wake), /health answers per scenario.
@@ -92,13 +112,19 @@ async function loadPlugin(file) {
 }
 
 // Fresh plugin instance (module state is per-import) registered on a stub
-// ctx. Optionally co-register siblings for interaction tests.
+// ctx. All features now live in one fleet.js: `files` selects which feature
+// flags are on (others =0), and a single setup() registers exactly those.
+const ALL_FLAGS = ['FLEET_MACHINES_PLUGIN', 'FLEET_WAKE_PLUGIN', 'FLEET_GUARD_PLUGIN', 'FLEET_ATTRIB_PLUGIN', 'FLEET_HANDOFF_PLUGIN', 'FLEET_BUSY_WAIT_PLUGIN', 'FLEET_DOCS_GUARD_PLUGIN', 'FLEET_WORKER_PLUGIN'];
+const FILE_FLAGS = { attrib: "FLEET_ATTRIB_PLUGIN", busy: "FLEET_BUSY_WAIT_PLUGIN", wake: "FLEET_WAKE_PLUGIN" };
 async function freshPlugin(files = [ATTRIB]) {
-  const { ctx, hooks } = makeCtx();
+  for (const k of ALL_FLAGS) process.env[k] = "0";
   for (const f of files) {
-    const plugin = await loadPlugin(f);
-    await plugin.setup(ctx);
+    const flag = FILE_FLAGS[f];
+    if (flag) process.env[flag] = "1";
   }
+  const { ctx, hooks } = makeCtx();
+  const plugin = await loadPlugin(FLEET);
+  await plugin.setup(ctx);
   return { ctx, hooks };
 }
 
@@ -142,7 +168,7 @@ async function triggerAndGetDirective(error, opts = {}) {
 
 test("plugin shape: id fleet-attrib, registers retry + context hooks", async () => {
   const { hooks } = await freshPlugin();
-  assert.equal((await loadPlugin(ATTRIB)).id, "fleet-attrib");
+  assert.equal((await loadPlugin(FLEET)).id, "fleet");
   assert.ok(hooks.retry?.length === 1, "retry hook registered");
   assert.ok(hooks.context?.length === 1, "context hook registered");
 });
@@ -484,6 +510,136 @@ test("health fetch is single-flight + cached (one probe per burst)", async () =>
   // Concurrent context assemblies share one probe (single-flight + 5s cache).
   await Promise.all([fireContext(hooks), fireContext(hooks), fireContext(hooks)]);
   assert.equal(healthCalls, 1);
+});
+
+// ---------------------------------------------------------------- cashew
+// (the SECOND model host — cashew-strata / Strata on cashew, 8081)
+
+test("cashew-strata 503 server_error triggers + Strata directive shape", async () => {
+  const { directive } = await triggerAndGetDirective(
+    {
+      message: "this instance is draining; retry against the next instance",
+      type: "server_error",
+      status: 503,
+    },
+    {
+      model: { providerID: "cashew-strata", id: "m" },
+      fetchOpts: { health: STRATA_HEALTH_BODY },
+    },
+  );
+  assert.match(directive, /\[model-host\] cashew-strata \(Strata @ cashew, 192\.168\.0\.166\) failed with HTTP 503 \(server_error\)\./);
+  assert.match(directive, /This is a MODEL-HOST condition — do NOT debug or restart anything on this machine\./);
+  // Per-provider health URL (cashew's own endpoint, port 8081 — Steam owns 8080 there).
+  assert.match(directive, /Precheck: GET http:\/\/192\.168\.0\.166:8081\/health \(no auth\): status, loaded, model\./);
+  // A cashew event never claims Basalt.
+  assert.doesNotMatch(directive, /Basalt|element-win|192\.168\.0\.222/);
+});
+
+test("cashew-strata 429 rate_limit_error (Strata queue/admission shape) triggers", async () => {
+  // Strata source (terminal/serve/server.py): QueueWaitExpired -> 429
+  // rate_limit_error (code queue_wait_timeout); admission_full ->
+  // rate_limit_error. Same generic type as Basalt — provider-gated to a
+  // mapped model host, no Strata-only strings invented.
+  const { directive } = await triggerAndGetDirective(
+    {
+      message: "the inference queue wait deadline expired; retry later",
+      type: "rate_limit_error",
+      status: 429,
+    },
+    {
+      model: { providerID: "cashew-strata", id: "m" },
+      fetchOpts: { health: STRATA_HEALTH_BODY },
+    },
+  );
+  assert.match(directive, /cashew-strata \(Strata @ cashew, 192\.168\.0\.166\) failed with HTTP 429 \(rate_limit_error\)\./);
+});
+
+test("cashew enrichment: status/loaded/model from the open /health; no invented queue fields", async () => {
+  const { directive } = await triggerAndGetDirective(
+    { message: "the engine is not running", type: "server_error", status: 503 },
+    {
+      model: { providerID: "cashew-strata", id: "m" },
+      fetchOpts: { health: STRATA_HEALTH_BODY },
+    },
+  );
+  assert.match(directive, /Live health: status=ok, loaded=true, model=qwen4-35b-a3b-balanced\./);
+  // Strata's open /health exposes NO queue state (source-verified) — the
+  // directive must not invent loading/waiting/refused numbers.
+  assert.doesNotMatch(directive, /waiting=|refused\.|loading=/);
+  assert.doesNotMatch(directive, /health precheck failed/);
+});
+
+test("cashew connection-refused triggers + wake cashew line", async () => {
+  const { directive } = await triggerAndGetDirective(
+    { message: "fetch failed: ECONNREFUSED 192.168.0.166:8081", type: "" },
+    { model: { providerID: "cashew-strata", id: "m" } },
+  );
+  assert.match(directive, /failed with fetch failed/);
+  assert.match(directive, /wake cashew/);
+  assert.match(directive, /the host may be asleep/);
+  assert.doesNotMatch(directive, /wake element-windows/);
+});
+
+test("provider-gating: Basalt-specific strings on cashew events are NOT claimed as Basalt", async () => {
+  // (a) GpuBusy text + 503 on a cashew event: attributed via the GENERIC
+  // 503 signal (Strata source: GpuBusy/EngineStarting -> 503 server_error),
+  // but the directive makes no Basalt-vocabulary claim (no GpuBusy token).
+  const { hooks } = await freshPlugin();
+  stubFetch({ health: STRATA_HEALTH_BODY });
+  await fireRetry(hooks, retryEvent(
+    { message: "GpuBusy: free VRAM 120 MiB < min_free_vram_mib 4096", type: "server_error", status: 503 },
+    { providerID: "cashew-strata", id: "m" },
+  ));
+  const ctxEvent = await fireContext(hooks);
+  const parts = attribParts(ctxEvent.system);
+  assert.equal(parts.length, 1);
+  assert.match(parts[0].text, /cashew-strata \(Strata @ cashew/);
+  assert.doesNotMatch(parts[0].text, /Basalt|element-win|GpuBusy|192\.168\.0\.222/);
+
+  // (b) Basalt-unique text ALONE (no status/type) on a cashew event: stays
+  // silent — neither a Basalt claim nor a speculative cashew claim.
+  const fresh = await freshPlugin();
+  stubFetch({});
+  await fireRetry(fresh.hooks, retryEvent(
+    { message: "GpuBusy: free VRAM 120 MiB < min_free_vram_mib 4096", type: "" },
+    { providerID: "cashew-strata", id: "m" },
+  ));
+  const silent = await fireContext(fresh.hooks);
+  assert.equal(attribParts(silent.system).length, 0);
+});
+
+test("per-provider health URLs: Basalt failure probes 16394, cashew failure probes 8081", async () => {
+  const { hooks } = await freshPlugin();
+  const probed = [];
+  fetchImpl = async (url) => {
+    const u = String(url);
+    probed.push(u);
+    if (u.includes("16394"))
+      return { ok: true, status: 200, json: async () => HEALTH_BODY };
+    if (u.includes("8081"))
+      return { ok: true, status: 200, json: async () => STRATA_HEALTH_BODY };
+    throw new Error(`unexpected fetch: ${u}`);
+  };
+  // Basalt failure -> ITS OWN URL probed, Basalt shape parsed.
+  await fireRetry(hooks, retryEvent({ message: "GpuBusy", type: "", status: 503 }));
+  const basaltCtx = await fireContext(hooks);
+  assert.deepEqual(probed, ["http://192.168.0.222:16394/health"]);
+  assert.match(basaltCtx.system[0].text, /waiting=2/);
+  // Then a cashew failure: the label tracks the most recently attributed
+  // failure (names cashew), the probe goes to CASHEW's URL — not one
+  // hardcoded URL for both hosts — and the per-URL cache does not cross
+  // hosts (Strata shape parsed, not Basalt's).
+  await fireRetry(hooks, retryEvent(
+    { message: "the engine is not running", type: "server_error", status: 503 },
+    { providerID: "cashew-strata", id: "m" },
+  ));
+  const cashewCtx = await fireContext(hooks);
+  assert.deepEqual(probed, [
+    "http://192.168.0.222:16394/health",
+    "http://192.168.0.166:8081/health",
+  ]);
+  assert.match(cashewCtx.system[0].text, /\[model-host\] cashew-strata \(Strata @ cashew/);
+  assert.match(cashewCtx.system[0].text, /model=qwen4-35b-a3b-balanced/);
 });
 
 after(() => {

@@ -467,3 +467,42 @@ Owner decision (2026-12-17): the wake-api container gains
   mirroring `wake`, `-m 90` (sits above the server's 60s cap). Named
   `sleepy`, NOT `sleep`: a zsh function named `sleep` would shadow the
   coreutils binary interactively.
+
+## 2026-12-24 — wrong element-windows MAC fixed; long-build wake diagnosis
+
+**Symptom (owner report):** long-running builds on other opencode machines
+(cashew/Pine, up to ~an hour) finish and then wake "doesn't work as
+intended" — model dispatch hangs/fails for a long stretch instead of waking
+the LLM host.
+
+**Root cause:** `WAKE_MAC_ELEMENT_WINDOWS` in the gitignored `~/docker/.env`
+held a MAC that matched **no adapter** on Element-Windows (stale/other-NIC
+value). The active NIC (`Ethernet 3`, Realtek PCIe 5GbE, `192.168.0.222`)
+has a different MAC (confirmed via `Get-NetAdapter` and the Pistachio ARP
+table; the real value lives only in `~/docker/.env` — never in git). The
+wake-api sent every magic packet to the wrong MAC, so a box in S3 never
+received a valid WoL frame — wake-api probes timed out (Dec 19: 8
+timeouts; other multi-hour sleeps the same). cashew and Pine's
+`WAKE_MAC_*` values matched their active NICs; only element-windows was
+wrong.
+
+**Why it looks exactly like the long-build report:** during a quiet build
+there are no model requests, so element-windows idle-unloads the model
+(300 s) and then AC idle-sleeps (15 min) like any machine. When the build
+finishes the session's next model request hits the `fleet-wake` plugin:
+`POST /wake/element-windows` waits up to 300 s, the wrong-MAC WoL never
+wakes the box, the POST returns 504, dispatch proceeds and fails, the retry
+hook waits 15 s and bumps the attempt (`RETRY_CAP = 6`) — each retry
+re-enters the 300 s wait, so the session can spin for tens of minutes
+before surfacing an error.
+
+**Fix (2026-12-24):** corrected `WAKE_MAC_ELEMENT_WINDOWS` in
+`~/docker/.env` to the active Ethernet 3 MAC (backup
+`.env.bak-wake-mac-20261224`) and recreated the `wake-on-lan` container
+(`docker compose up -d --no-deps wake-on-lan` from `~/docker`); container
+env verified, `/status/element-windows` healthy. Ethernet 3 already has
+`WakeOnMagicPacket Enabled` + `Shutdown Wake-On-Lan Enabled`; S3 is the only
+sleep state (hibernation off, so no S3→hibernate conversion). A live
+sleep→wake test was NOT run (Basalt is the fleet's model host —
+owner-triggered when no session is active).
+

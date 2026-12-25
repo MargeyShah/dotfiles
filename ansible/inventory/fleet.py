@@ -69,7 +69,7 @@ def parse_ssh_config(path):
             if cur is None:
                 continue
             key, _, val = line.strip().partition(" ")
-            if key in ("HostName", "User", "Port", "HostKeyAlias"):
+            if key in ("HostName", "User", "Port", "HostKeyAlias", "IdentityFile"):
                 hosts[cur][key] = val
     return {name: h for name, h in hosts.items() if "HostName" in h}
 
@@ -146,6 +146,12 @@ def build():
         }
         if "Port" in h:
             hv["ansible_port"] = int(h["Port"])
+        if "IdentityFile" in h:
+            # The roster pins IdentityFile per alias block; ansible dials the
+            # raw HostName IP, which does NOT match the alias block in
+            # ~/.ssh/config — without this the default identity is all ssh
+            # gets (broke fleet-wide after the id_ed25519 -> _mesh rename).
+            hv["ansible_ssh_private_key_file"] = h["IdentityFile"]
         if "HostKeyAlias" in h:
             hv["ansible_ssh_host_key_alias"] = h["HostKeyAlias"]
         hv["fleet_aliases"] = h.get("aliases", [name])

@@ -14,6 +14,13 @@ that repo's AGENTS.md; this file is the small always-on layer — keep it short.
 - Sessions are disposable: durable state (plans, progress, decisions) lives
   in files in the repo, not in the conversation. One task per session;
   restart/resize is fine when the state is on disk.
+- Backstop: a daily fleet cleanup cron (`setup/cleanup/fleet-cleanup.sh`,
+  installed via `setup/cron/margey`) sweeps `/tmp/opencode/*` older than
+  7 days, opencode `snapshot/`/`shell/` data older than 14 days, and
+  deepwork `scratch-target-*` older than 14 days — lanes still clean up
+  their own; the timer is a backstop, not a license to leave scratch.
+  Git worktrees and `.scratch/` are never auto-deleted (unmerged work /
+  durable state — review by hand).
 
 ## Output contract
 
@@ -45,4 +52,10 @@ capture through the distro.
   valve for heavy loops): `~/.scripts/AGENTS.md` §Work allocation is the
   single source; mechanics in `~/.scripts/docs/opencode-machines.md`.
   Verify a worker is online (machine list) before dispatch; wake the
-  host first if asleep (`docs/wake.md`).
+  host first if asleep (`docs/wake.md`). The fleet-guard routing hook
+  enforces this offload — Apple work → pine, gradle → cashew, raw-ssh
+  fleet work → the machines route — always-redirect with no per-call
+  RAM gate (owner decision 2026-12-21). Enforcement lives in the `fleet` plugin
+  (roster line + wake-before-dispatch for machine-path
+  tools); the prose is policy only. On mac the managed serve owns `:4096` — the installer
+  reconciles the desktop app's bundled CLI (docs/opencode-machines.md).

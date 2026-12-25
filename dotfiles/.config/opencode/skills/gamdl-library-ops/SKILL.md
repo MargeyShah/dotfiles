@@ -37,7 +37,7 @@ identifiers).
 | gamdl config | `~/docker/apps/gamdl/gamdl_conf/config.yml` (mounted at `/config/.gamdl/`) |
 | Nightly job | root crontab `0 0 * * *` → `~/docker/scripts/gamdl-daily.sh` |
 | gamdl fork | `~/projects/<gh-owner>/gamdl` (<gh-owner>/gamdl; upstream `glomatico/gamdl`) |
-| Compat symlink (scripts reference it) | `~/gamdl-handoff-artifacts` → `library-cleanup/` |
+| Tier-2 docs/artifacts | `library-cleanup/` inside the fork (gitignored; manifests, backups, archives — symlink layer removed 2026-12-20, use the canonical fork path) |
 
 ## Ground rules (never violate)
 

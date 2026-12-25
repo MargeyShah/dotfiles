@@ -3,10 +3,12 @@
 # (dials :22 via the `Element-Windows element-windows` ssh-config block; the
 # WSL distro identity shares the hostname — HOSTS_WSL covers that one).
 #
-# Today: an LLM host (HOSTS_LLM) — group-level fleet_provision=false keeps
-# every lane dormant (owner: LLM hosts are never allocated). The windows
-# lane activates when a non-LLM windows box joins HOSTS_WINDOWS, or when
-# the owner explicitly converges this node.
+# Today: an ALWAYS-ON LLM host (HOSTS_LLM_PRIMARY, llm_primary group) —
+# group-level fleet_provision=false keeps every lane dormant (owner: below
+# the RAM floor always-on LLM hosts are model-only). The windows lane
+# activates when a non-always-on-LLM windows box joins HOSTS_WINDOWS
+# (tier-2 llm_backup hosts included — owner 2026-12-23 two-tier model), or
+# when the owner explicitly converges this node.
 
 # SMB mappings (owner 2026-20): the myPlex share + NAS IP are documented in
 # setup/emudeck/README.md (cross-device narrative — that doc stays the

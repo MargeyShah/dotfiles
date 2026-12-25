@@ -1,0 +1,41 @@
+[Unit]
+Description=Strata launch (%h/.local/share/strata — rendered from fleet_gpu_profiles preset)
+# Strata ships NO systemd unit (plan edge case) — this is the authored
+# wrapper: `strata launch --preset <id> --access lan --api-key-env STRATA_API_KEY
+# --port <p> --no-tui` (the supported headless server path). Rendered by
+# setup/gpu/strata-install.sh from the fleet_gpu_profiles preset
+# (cashew-256k today). __STRATA_PORT__ renders the profile's port as
+# `--port <n>`; an empty/absent FLEET_GPU_PORT omits the flag ENTIRELY
+# (Strata default 8080) — never a bare `--port `.
+# Fleet reachability: the opencode provider cashew-strata routes to this
+# API off-box; default access binds local, so bind the LAN.
+# Stable key: generated once by strata-install.sh (~/.config/fleet/
+# strata_api_key.env, 600) and supplied at every launch via EnvironmentFile
+# + --api-key-env STRATA_API_KEY; the preset and the shared configs never
+# embed the secret (owner 2026-12-23: never regenerate per start — without
+# a key Strata makes one up on every start, and keyless on --access lan is
+# exactly that vetoed behavior, hence the REQUIRED EnvironmentFile).
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Type=oneshot + RemainAfterExit (NOT simple+Restart): `strata launch
+# --no-tui` DAEMONIZES BY DESIGN — "serve, print the address and return":
+# the exec'd process exits 0 while the server lives on. Type=simple read
+# that exit as death and Restart= flapped (live cashew 2026-12-23: "Main
+# process exited, status=2/INVALIDARGUMENT" then restart storms). The
+# oneshot shape keeps the unit active (exited) and ExecStop tears the
+# server down; the ExecStop preset comes from the same __STRATA_PRESET__
+# token as ExecStart.
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h
+Environment=HOME=%h
+# REQUIRED (no leading dash): the unit must not start keyless — the key is
+# stable (generated once by strata-install.sh) and fed via --api-key-env below.
+EnvironmentFile=%h/.config/fleet/strata_api_key.env
+ExecStart=__HOME__/.local/bin/strata launch --preset __STRATA_PRESET__ --access lan --api-key-env STRATA_API_KEY __STRATA_PORT__ --no-tui
+ExecStop=__HOME__/.local/bin/strata launch --stop --preset __STRATA_PRESET__
+
+[Install]
+WantedBy=default.target

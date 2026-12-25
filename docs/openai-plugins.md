@@ -121,8 +121,10 @@ box's local opencode config:
 
 - Propagation is the existing skills/ machinery: managed force-takeover
   symlink (Linux fleet hosts, `managed_dotfile_links` in setup/lib.sh) +
-  recursive copy (Windows hosts, `wsl_outbound_opencode`). LLM hosts
-  (HOSTS_LLM) are skipped by design. Verify per host after a re-pin
+  recursive copy (Windows hosts, `wsl_outbound_opencode`). The Windows copy
+  runs on every WSL fleet host regardless of the RAM floor (files only, no
+  processes — owner 2026-12-23 refinement; only the machine services are
+  floor-gated). Verify per host after a re-pin
   (standing rule).
 - The appdev loop defers platform guidance to these skills:
   docs/opencode-appdev.md (Build stage) carries the group map; the

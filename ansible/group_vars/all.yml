@@ -34,6 +34,38 @@ fleet_provision: true
 # sensible value per roster group; host_vars/<host>/vars.yml overrides.
 fleet_profile: dotfiles
 
+# ---------- LLM tier (owner hierarchy 2026-12-23) --------------------------
+# fleet_llm_work_min_free_mb: the RAW-FREE RAM floor for LLM-tier work
+# allocation (owner rule 2026-12-23 — the `free -m` free column is the
+# metric of record, HEAL-20261217-v4n). BOTH tiers: llm_primary (always-on
+# model hosts) and llm_backup (backup/on-demand — work-capable, NOT
+# "never-work"). Below the floor: no work allocation + machine services
+# stop (the floor invariant covers both tiers). Runtime enforcement is the
+# shell side (env.zsh LLM_WORK_MIN_FREE_MB + the lib.sh tier helpers — keep
+# in sync); this var is the ansible-side declarative surface for
+# work-eligibility lanes.
+fleet_llm_work_min_free_mb: 8192
+
+# ---------- Work handoff (owner rule 2026-12-23) --------------------------
+# A TIER-2 LLM host (HOSTS_LLM_BACKUP in env.zsh) that is ALSO doing machine
+# work must be able to hand that work off when it goes below the RAM floor
+# (its machine services stop) or is otherwise saturated/LLM-busy: pending
+# work goes to the handoff targets, never dropped. Targets are NOT
+# duplicated here — HOSTS_WORK_HANDOFF in env.zsh is the single source and
+# the inventory derives the `work_handoff` group from it (Pine + Pistachio
+# today; both are also in their OS-class lists). Runtime enforcement is the
+# shell side (env.zsh should_handoff_work + lib.sh lib_should_handoff_work —
+# keep in sync); these vars are the ansible-side declarative surface. D17
+# preserved on the dispatch side: fleet_work_handoff_apple_priority_host
+# keeps Apple work on Pine (native build/test/sim/sideload target); Pine
+# accepts non-Apple work as normal when not doing specific Apple work, and
+# non-Apple work may land on pine-ctr / pistachio-ctr. HONEST GAP: no live
+# queue/scheduler exists in the repo — handoff is a dispatch rule
+# (docs/opencode-machines.md §Work handoff); WORK_HANDOFF_FORCED=1 is the
+# manual saturation hook until a real LLM-busy/saturation signal exists.
+fleet_work_handoff_enabled: true
+fleet_work_handoff_apple_priority_host: "Pine"
+
 # ---------- Package map (resolve_pkg semantics, v2 native shape) ----------
 # Logical name -> per-family package spec. A missing key for a family = not
 # installed there. Fields:
@@ -137,7 +169,9 @@ fleet_dotfile_links:
       gate: known_not_server, force: true }
   # Generalized agent pattern (owner decision 2026-12-11): top-level assets,
   # ALL known hosts INCLUDING the server (separate additive file).
-  - { src: "dotfiles/.config/opencode/oh-my-opencode-slim.json", dst: ".config/opencode/oh-my-opencode-slim.json", gate: known }
+  # oh-my-opencode-slim.json is NOT linked: rendered per-host by the opencode
+  # role from opencode_agent_model (see templates/oh-my-opencode-slim.json.j2);
+  # the static dotfiles copy is the fresh_install fallback.
   - { src: "dotfiles/.config/opencode/commands",         dst: ".config/opencode/commands",         gate: known, force: true }
   - { src: "dotfiles/.config/opencode/skills",           dst: ".config/opencode/skills",           gate: known, force: true }
   - { src: "dotfiles/.config/opencode/oh-my-opencode-slim", dst: ".config/opencode/oh-my-opencode-slim", gate: known }
@@ -145,6 +179,13 @@ fleet_dotfile_links:
   - { src: "dotfiles/.config/opencode/plugins",          dst: ".config/opencode/plugins",          gate: known, force: true }
   - { src: "dotfiles/.zshrc",                            dst: ".zshrc",                            gate: always }
   - { src: "dotfiles/ssh/config",                        dst: ".ssh/config",                       gate: always }
+
+# opencode_agent_model — the model for ALL oh-my-opencode-slim agents on this
+# host; override per host in host_vars/<host>/vars.yml to point at any
+# provider model (Basalt or cashew-strata). Rendered by the opencode role
+# (template) — the shared static file is the fresh_install fallback; Windows
+# hosts keep the static copy via the windows lane.
+opencode_agent_model: "element-win-strata/muse-glimmer-512k"
 
 # ---------- CRUD / removal semantics (owner directive 2026-19) --------------
 # Full CRUD: everything the fleet ADDS must be removable. Two levels:
@@ -193,3 +234,183 @@ fleet_deprovision_packages: false    # uninstall fleet-installed packages
 fleet_managed_marker: "# fleet-managed (ansible)"
 fleet_managed_block_begin: "# BEGIN fleet-managed (ansible)"
 fleet_managed_block_end: "# END fleet-managed (ansible)"
+
+# ---------- LLM-host GPU policy (owner 2026-12-23) --------------------------
+# fleet_gpu_profiles: the per-host GPU/model policy dict — THE declarative
+# source for the GPU power/clock applier, the engine-selection/install lane
+# and the model-hygiene prune (roles/llm_engine renders it into
+# ~/.config/fleet/gpu-policy.conf on the target; setup/gpu/*.sh consume that
+# conf — DRY: the dict is the single source, the conf is derived, never the
+# reverse). Keyed by LOWERCASED host_id (host_id() = first segment of
+# HOST/hostname, see dotfiles/zsh/env.zsh).
+#
+# ENGINE SELECTION RULE (owner 2026-12-23): Blackwell / RTX 5xxx -> basalt,
+# everything else -> strata. setup/gpu/select-engine.sh derives it from
+# nvidia-smi (compute cap major >= 10, else the RTX 5xxx name rule); the
+# `engine` field below states the intended pick (the derivation is the
+# runtime check — a mismatch is reported loudly by the lane).
+#
+# SCHEMA — every subkey is OPTIONAL (a host may omit any of them; the
+# renderer emits empty values and setup/gpu/*.sh degrade to no-op where a
+# control does not apply — Mac Studio / unified-memory hosts need NO entry:
+# fleet_gpu_profile_default IS the no-GPU treatment, power/clock no-op):
+#   engine: basalt | strata | null
+#   gpu: {name, vram_gb, compute_cap}          # absent = no GPU
+#   power: {active_w, idle_w}                  # cap while a model is loaded /
+#                                              # when idle (basalt.ps1 400/600
+#                                              # precedent; cashew 250/350)
+#   clock: {lock, restore}                     # lock: nvidia-smi -lgc "min,max"
+#                                              # (MHz); restore: how to undo
+#                                              # (-rgc). null = no clock policy.
+#                                              # -lgc is NOT persistent across
+#                                              # reboots/driver reloads — the
+#                                              # applier re-applies at boot and
+#                                              # re-asserts on drift.
+#   vram_loaded_mib: int                       # VRAM-used threshold that
+#                                              # counts as "model loaded"
+#                                              # (default 2048 in the scripts)
+#   inuse_procs: [names]                       # game/other process names
+#                                              # (basalt.ps1 -GameProcesses
+#                                              # equivalent for Linux) that
+#                                              # mark the host IN USE
+#   engine_procs: [regex-parts]                # process names that count as
+#                                              # the LLM engine itself (its
+#                                              # VRAM is NOT "in use")
+#   preset: name                               # strata preset id (launch unit)
+#   models:                                    # per-model subdict — the
+#     <key>:                                   # prune allow-list source:
+#       family: id                             # every prune_allowlist entry
+#       build: Compact|Balanced|Ultra          # plus every vision_model key
+#       context: int                           # is kept; anything else on the
+#       kv: int8|fp16|...                      # host is pruned (NEVER a
+#       parallel: int                          # vision model — owner rule).
+#       drafting: auto|mtp|dflash2|off         # cashew precedent: buffer is
+#       vram_reserve_mib: int                  # PROPORTIONAL per model
+#       compaction:                            # (opencode docs) — Basalt-5090
+#         buffer: "20%"                        # precedent 20% + 28000 tokens.
+#         keep_tokens: int
+#         auto: bool
+#       vision_model: bool                     # exempt from prune
+#       prune_allowlist: [model ids]
+#
+# SYNC SURFACE (keep in sync — same values, two declarations): the RAM floor
+# fleet_llm_work_min_free_mb above == LLM_WORK_MIN_FREE_MB in
+# dotfiles/zsh/env.zsh + setup/lib.sh; the handoff targets are NOT duplicated
+# here — HOSTS_WORK_HANDOFF in env.zsh is the single source (the inventory
+# derives the work_handoff group; the state-file writer snapshots it).
+fleet_gpu_profiles:
+  # cashew — RTX 3080 Ti 12GB (Ampere sm_86; nvidia-smi on-box literally
+  # reports "NVIDIA GeForce RTX 3080 Ti", 12288 MiB, compute cap 8.6,
+  # driver 620.85.02 — verified 2026-12-23 live deploy). Engine: strata
+  # (non-Blackwell). Model build: Balanced (owner decision 2026-12-23 — the
+  # 24GB-card build, valid on 12GB via the RAM-overflow path; speed re-check
+  # pending, trivial to flip to Compact per the fit rule). Corrected launch
+  # flags (L1): --context (NOT --max-context — the engine arg), --kv int8
+  # (NOT q8_0 — silently downgraded on Qwen4), dflash2 drafting, parallel 3,
+  # vram-reserve 1024. NOTE: launch help says dflash2 serves "one request at
+  # a time" while --batch N documents per-slot drafting (DECISION 3) — verify
+  # the slot count on first launch via the monitor.
+  cashew:
+    engine: strata
+    gpu:
+      name: "NVIDIA GeForce RTX 3080 Ti"
+      vram_gb: 12
+      compute_cap: "8.6"
+    power:
+      active_w: 250
+      idle_w: 350
+    clock:
+      lock: "210,1400"        # nvidia-smi -lgc (min,max MHz — 1400 cap)
+      restore: "-rgc"         # nvidia-smi -rgc when not serving
+    preset: cashew-256k
+    # WHY 8081 (not the Strata-default 8080): Steam's steamwebhelper binds
+    # 127.0.0.1:8080 on cashew; Strata with --access lan binds 0.0.0.0:8080
+    # -> EADDRINUSE (live 2026-12-23: the preset-render launch failed with
+    # "Port 8080 is already in use"). Renders as FLEET_GPU_PORT; the unit
+    # renderer omits --port entirely when unset/empty (default profile).
+    port: 8081
+    models:
+      qwen4-35b-a3b:
+        family: qwen4-35b-a3b
+        build: Balanced
+        context: 262144
+        kv: int8
+        parallel: 3
+        drafting: dflash2
+        vram_reserve_mib: 1024
+        compaction:
+          buffer: "20%"       # Basalt-5090 precedent — proportional per model
+          keep_tokens: 28000
+          auto: true
+        vision_model: false
+        prune_allowlist: ["qwen4-35b-a3b"]
+      # Strata's vision model — exempt from prune (owner rule; the id comes
+      # from the live `strata models list` on-box — fill in at L4 deploy; the
+      # prune script treats ANY vision_model:true entry as untouchable).
+      vision:
+        family: null
+        build: null
+        context: null
+        kv: null
+        parallel: null
+        drafting: null
+        vram_reserve_mib: null
+        compaction: null
+        vision_model: true
+        prune_allowlist: []
+  # element-windows — the RTX 5090 Basalt host (TIER-1). Engine: basalt
+  # (Blackwell). Power 400/600 = the basalt.ps1 precedent (ActiveW/IdleW).
+  # Clock values owner-set later (null = no clock policy until then).
+  # Models per the Basalt config (docs/basalt.md — the 2-model retention
+  # set since 2026-12-24: muse-glimmer-512k primary + qwen4-512k; the
+  # qwen3.8 pair was removed); the engine-side config stays OWNER data under
+  # the basalt lane (docs/basalt.md "engine + models under the install root
+  # are OWNER data") — this subdict is the retention/allow-list surface for
+  # the policy lane, build/quant details live in the engine config.
+  element-windows:
+    engine: basalt
+    gpu:
+      name: "NVIDIA GeForce RTX 5090"
+      vram_gb: 32
+      compute_cap: "12.0"
+    power:
+      active_w: 400
+      idle_w: 600
+    clock:
+      lock: null              # owner-set later (nvidia-smi -lgc "min,max")
+      restore: null           # -rgc once a lock exists
+    models:
+      muse-glimmer-512k:      # primary/default (added 2026-12-24 — Muse Glimmer 1.5 30B NVFP4 Uncensored pack; 512K, int8 KV, vision dynamic, engine v0.11.0+)
+        family: muse-glimmer-512k
+        build: null
+        context: 524288
+        kv: null
+        parallel: null
+        drafting: null
+        vram_reserve_mib: null
+        compaction: null
+        vision_model: false
+        prune_allowlist: ["muse-glimmer-512k"]
+      qwen4-512k:             # secondary (max-running 3, ple-io direct)
+        family: qwen4-512k
+        build: null
+        context: 524288
+        kv: null
+        parallel: null
+        drafting: null
+        vram_reserve_mib: null
+        compaction: null
+        vision_model: false
+        prune_allowlist: ["qwen4-512k"]
+
+# Default profile for hosts with NO entry (unified-memory / Mac Studio /
+# no-GPU): every field empty -> the applier and prune are clean no-ops, the
+# schema forces nothing. A unified-memory host only grows an entry when it
+# needs per-model policy (engine/models without gpu/power/clock).
+fleet_gpu_profile_default:
+  engine: null
+  gpu: null
+  power: null
+  clock: null
+  preset: null
+  models: {}

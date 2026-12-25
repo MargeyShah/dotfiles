@@ -1,0 +1,12 @@
+{
+{% set host = (ansible_hostname | default(inventory_hostname)) | lower %}
+{% set p = fleet_gpu_profiles.get(host, fleet_gpu_profile_default) %}
+{% set power = p.get('power') or {} %}
+{% set clock = p.get('clock') or {} %}
+  "host": "{{ host }}",
+  "engine": {{ (p.get('engine') or 'none') | to_json }},
+  "power_active_w": {{ power.get('active_w') | default(none, true) | to_json }},
+  "power_idle_w": {{ power.get('idle_w') | default(none, true) | to_json }},
+  "clock_lock": {{ clock.get('lock') | default(none, true) | to_json }},
+  "clock_restore": {{ clock.get('restore') | default(none, true) | to_json }}
+}

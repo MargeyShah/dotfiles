@@ -1,0 +1,6 @@
+[Unit]
+Description=Gearlevel AppImage update check (report only — applying stays manual)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash %h/.scripts/setup/gpu/gearlever-update-check.sh

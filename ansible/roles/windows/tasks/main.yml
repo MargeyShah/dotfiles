@@ -14,8 +14,10 @@
 #     fleet_windows_interactive    user-scope/MSIX apps (winget is fragile
 #                                  headless — winget-cli #256/#513/#1474)
 #     fleet_windows_emudeck_installed  fix + verification checker
-#     'llm' not in group_names +  opencode-machine (LLM hosts are never
-#     fleet_windows_opencode_machine  machine targets — owner 2026-20)
+#     'llm_primary' not in group_names +  opencode-machine (always-on LLM
+#     fleet_windows_opencode_machine       hosts are never machine targets;
+#                                          tier-2 llm_backup hosts ARE —
+#                                          owner 2026-20 / two-tier 2026-12-23)
 
 - name: bootstrap — current sshd DefaultShell (win_* needs powershell)
   # Stock Windows sshd DefaultShell = cmd; ansible_shell_type must mirror it.

@@ -1,0 +1,58 @@
+# gpu-policy.conf — RENDERED by the ansible llm_engine lane from
+# fleet_gpu_profiles (ansible/group_vars/all.yml — THE single source;
+# host key = lowercased host_id). Do not edit on the host; edit the dict
+# and re-converge. Key surface: setup/gpu/gpu-policy.conf.example. Every
+# key is OPTIONAL — empty values degrade consumers to no-op (unified-memory
+# / no-GPU hosts: the default profile renders this whole file empty-valued).
+{% set host = (ansible_hostname | default(inventory_hostname)) | lower %}
+{% set p = fleet_gpu_profiles.get(host, fleet_gpu_profile_default) %}
+{% set gpu = p.get('gpu') or {} %}
+{% set power = p.get('power') or {} %}
+{% set clock = p.get('clock') or {} %}
+{% set models = p.get('models') or {} %}
+FLEET_GPU_HOST="{{ host }}"
+FLEET_GPU_ENGINE="{{ p.get('engine') or '' }}"
+FLEET_GPU_NAME="{{ gpu.get('name') or '' }}"
+FLEET_GPU_VRAM_GB={{ gpu.get('vram_gb') | default('', true) }}
+FLEET_GPU_POWER_ACTIVE_W={{ power.get('active_w') | default('', true) }}
+FLEET_GPU_POWER_IDLE_W={{ power.get('idle_w') | default('', true) }}
+FLEET_GPU_CLOCK_LOCK="{{ clock.get('lock') or '' }}"
+FLEET_GPU_CLOCK_RESTORE="{{ clock.get('restore') or '' }}"
+FLEET_GPU_VRAM_LOADED_MIB={{ p.get('vram_loaded_mib') | default('', true) }}
+FLEET_GPU_PRESET="{{ p.get('preset') or '' }}"
+# Launch port for the strata unit (renderer omits --port when empty — Strata
+# default 8080; cashew pins 8081 because Steam owns 8080 loopback).
+FLEET_GPU_PORT={{ p.get('port') | default('', true) }}
+FLEET_GPU_INUSE_PROCS="{{ (p.get('inuse_procs') or []) | join(' ') }}"
+FLEET_GPU_ENGINE_PROCS="{{ (p.get('engine_procs') or ['strata', 'basalt', 'llama', 'ollama', 'vllm']) | join('|') }}"
+{% if models %}
+{% set mk = models.keys() | list %}
+{% set m0 = models[mk[0]] %}
+FLEET_GPU_MODEL_FAMILY="{{ m0.get('family') or '' }}"
+FLEET_GPU_MODEL_BUILD="{{ m0.get('build') or '' }}"
+FLEET_GPU_MODEL_CONTEXT={{ m0.get('context') | default('', true) }}
+FLEET_GPU_MODEL_KV="{{ m0.get('kv') or '' }}"
+FLEET_GPU_MODEL_PARALLEL={{ m0.get('parallel') | default('', true) }}
+FLEET_GPU_MODEL_DRAFTING="{{ m0.get('drafting') or '' }}"
+FLEET_GPU_MODEL_VRAM_RESERVE_MIB={{ m0.get('vram_reserve_mib') | default('', true) }}
+{% set comp = m0.get('compaction') or {} %}
+FLEET_GPU_COMPACTION_BUFFER="{{ comp.get('buffer') or '' }}"
+FLEET_GPU_COMPACTION_KEEP_TOKENS={{ comp.get('keep_tokens') | default('', true) }}
+FLEET_GPU_COMPACTION_AUTO={{ 'true' if comp.get('auto') else 'false' }}
+{% endif %}
+{% set allow = [] %}
+{% set vision = [] %}
+{% for k, m in models.items() %}
+{% for x in (m.get('prune_allowlist') or []) %}
+{% set _ = allow.append(x) %}
+{% endfor %}
+{% if m.get('vision_model') %}
+{% set _ = vision.append(k) %}
+{% set _ = allow.append(k) %}
+{% for x in (m.get('prune_allowlist') or []) %}
+{% set _ = vision.append(x) %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+FLEET_GPU_PRUNE_ALLOWLIST="{{ allow | join(' ') }}"
+FLEET_GPU_VISION_MODELS="{{ vision | join(' ') }}"

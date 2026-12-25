@@ -71,9 +71,14 @@ as `box`, `q`) → `server.zsh` (`is_server`-gated docker-compose helpers) →
 
 ### OpenCode background service + machines mesh
 
-Every fleet (`is_known_host`) host except the LLM hosts (`HOSTS_LLM` in
-`env.zsh` — Basalt-only boxes, never allocated work, no Windows-node
-provisioning) runs `opencode serve --service` plus a headless **machines
+Every fleet (`is_known_host`) host except the LLM-tier hosts below the
+8192 MB raw-free RAM floor (`HOSTS_LLM_PRIMARY`/`HOSTS_LLM_BACKUP` in
+`env.zsh` — owner rule 2026-12-23: below the floor no work allocation and
+machine services are stopped; at/above the floor they provision like any
+other box. Tier 2 = backup/on-demand alternatives that can run an LLM AND
+do work at once — their machine server is ALWAYS configured, so work can
+always be processed)
+runs `opencode serve --service` plus a headless **machines
 worker** that dials the home so the host shows `online`: systemd `--user`
 units with `enable-linger` on Linux/WSL, launchd agents on macOS (worker Macs
 sleep — WoL wake on demand, no caffeinate wrap), and — on the Windows host,

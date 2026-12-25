@@ -1,0 +1,18 @@
+[Unit]
+Description=Fleet GPU power/clock policy (state-driven applier — setup/gpu/fleet-gpu-policy.sh)
+# Boot-time re-apply: -pl resets on driver reload and -lgc is NOT persistent
+# across reboots — the first evaluate tick after boot re-applies the intended
+# state (and the 60 s drift re-assert covers a mid-uptime driver reload).
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# evaluate: engine-VRAM-driven active/idle selection + drift re-assert, then
+# the LLM-tier state-file writer (the fleet-handoff plugin's seam). No
+# nvidia-smi (unified-memory hosts) -> clean no-op; missing sudoers -> logged
+# no-op (never prompts, never fails the host).
+ExecStart=/usr/bin/env bash %h/.scripts/setup/gpu/fleet-gpu-policy.sh evaluate
+
+[Install]
+WantedBy=default.target

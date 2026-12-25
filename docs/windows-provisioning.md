@@ -12,7 +12,7 @@ One physical box carries **three OS identities** (owner 2026-20):
 
 | Identity | Dial | Roster | Lane |
 |---|---|---|---|
-| Windows node | `:22` (`Element-Windows element-windows` ssh block) | HOSTS_WINDOWS + HOSTS_LLM | roles/windows |
+| Windows node | `:22` (`Element-Windows element-windows` ssh block) | HOSTS_WINDOWS + HOSTS_LLM_PRIMARY | roles/windows |
 | WSL distro | `:2222` (`element` ssh block, mirrored mode) | HOSTS_WSL | distro-side lanes + family_wsl |
 | Bazzite install | `:22` (same IP, own HostKeyAlias; dormant) | HOSTS_LINUX | family_bazzite |
 
@@ -21,15 +21,18 @@ Dual-boot selection is a physical/BIOS action — out of lane scope.
 identity's fleet artifacts must not touch the others (separate filesystems;
 shared-data partitions + dual-boot config are owner-managed).
 
-**LLM gate**: the only Windows node today IS the LLM host (Element-Windows —
-Basalt box, never allocated). `group_vars/llm.yml` fleet_provision=false
-excludes it from every lane; the task-level `'llm' not in group_names` gate
-on the opencode-machine section is the belt. A **non-LLM** Windows box joins
-as a machine target for offload (owner 2026-20) and the lane activates
+**LLM gate**: the only Windows node today IS the always-on LLM host
+(Element-Windows — Basalt box; below the RAM floor it is never allocated).
+`group_vars/llm_primary.yml` fleet_provision=false
+excludes it from every lane; the task-level `'llm_primary' not in group_names`
+gate on the opencode-machine section is the belt. A **non-always-on**
+Windows box (incl. a tier-2 `HOSTS_LLM_BACKUP` box — it runs an LLM AND does
+work) joins as a machine target for offload (owner 2026-20 / two-tier model
+2026-12-23) and the lane activates
 automatically: HOSTS_WINDOWS entry + ssh-config Host block + mesh key +
 known_hosts — the standard wiring procedure (AGENTS.md). When the Bazzite
 install becomes the LLM host (in lieu of the current Windows-side Basalt
-arrangement), the owner moves the HOSTS_LLM entry — every gate follows
+arrangement), the owner moves the HOSTS_LLM_PRIMARY entry — every gate follows
 (DRY: gates ride roster groups, never hostnames).
 
 ## Connection shape

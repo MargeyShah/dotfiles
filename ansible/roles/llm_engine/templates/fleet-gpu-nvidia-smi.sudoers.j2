@@ -1,0 +1,8 @@
+# fleet-managed (ansible) — llm_engine lane: NOPASSWD for the NVIDIA
+# power/clock controls ONLY (setup/gpu/fleet-gpu-policy.sh runs them via
+# `sudo -n`; without this rule the applier logs and no-ops, never prompts).
+# Rendered per host from the nvidia-smi binary actually present (the rule
+# pins the resolved path — sudoers matches the resolved command).
+# Scope is deliberately narrow: -pl (power cap), -lgc (clock lock),
+# -rgc (clock restore). Nothing else.
+{{ ansible_user }} ALL=(root) NOPASSWD: {{ llm_engine_nvidia_smi }} -pl *, {{ llm_engine_nvidia_smi }} -lgc *, {{ llm_engine_nvidia_smi }} -rgc

@@ -42,6 +42,27 @@ profile. Steps:
      `~/AppImages` via Gear Lever (none has a suitable Flathub package; Gear
      Lever is the recommended way to manage AppImages). Download and integration
      are checked independently, so a re-run only does the missing step,
+   - on an **LLM-tier host** (`HOSTS_LLM_PRIMARY`/`HOSTS_LLM_BACKUP` — e.g.
+     cashew), `bazzite_core` additionally runs `install_llm_engine`: engine
+     selection (Blackwell/RTX 5xxx → Basalt, otherwise → Strata —
+     `setup/gpu/select-engine.sh`) + the Strata engine in BOTH shapes
+     (owner decision 2026-12-23): the **Terminal** service (`install.sh` →
+     `strata launch --preset <id> --no-tui` unit + the daily
+     `strata update --yes --stop-model --start-again` timer) AND the
+     **AppImage desktop shell** — the Strata AppImage is integrated via Gear
+     Lever (ships with Bazzite) with release-pattern tracking set explicitly
+     (`gearlever --set-update-source <appimage> --manager GithubUpdater
+     repo=Niko1221/Strata repo_filename='Strata-*-x86_64.AppImage'
+     allow_prereleases=false` — Gear Lever 4.6.2 CLI: `--manager` takes the
+     CLASS name, all three config keys required; Tauri AppImages carry NO
+     embedded zsync string, so the source must be set; a daily
+     `fleet-gearlever-update` timer writes the update report —
+     applying stays a manual Gear Lever action). All of it idempotent and a
+     clean no-op off-LLM-host / where Gear Lever is absent; the GPU power
+     policy conf + nvidia-smi sudoers drop-in converge via the ansible
+     `llm_engine` lane (the old path has no YAML reader — the applier
+     no-ops without a rendered conf). Details: AGENTS.md "LLM-host GPU
+     policy" + `setup/gpu/`,
    - creates the **Ubuntu Distrobox** and provisions it by re-running
      `setup/fresh_install.sh --profile desktop` inside it — the same script and
      app list as any other host, no Bazzite-specific copy. Inside the box the

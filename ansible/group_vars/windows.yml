@@ -85,5 +85,6 @@ fleet_windows_emudeck_installed: false
 # opencode-machine on the node (win_scheduled_task — replaces the Startup
 # lnk -> vbs -> renamed-exe supervisor chain; owner principle 2026-20:
 # better ansible patterns replace legacy). Role task additionally gates
-# 'llm' not in group_names: LLM hosts are never machine targets (owner).
+# 'llm_primary' not in group_names: always-on LLM hosts are never machine
+# targets (owner; tier-2 llm_backup hosts ARE — two-tier model 2026-12-23).
 fleet_windows_opencode_machine: true

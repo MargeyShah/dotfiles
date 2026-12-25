@@ -1,14 +1,20 @@
 ---
-# roles/basalt — Basalt inference-host management for the llm roster group.
-# Owner 2026-20: the llm group DRIVES Basalt provisioning — management
-# script sync, config re-assertion, power-task registration, and AUTO-update
-# when a new STABLE release exists ("auto update when new stable exists").
+# roles/basalt — Basalt inference-host management for the llm_primary roster
+# group (the TIER-1 always-on model hosts; the tier-2 llm_backup hosts do
+# NOT drive this lane today — owner-gated growth path, two-tier model
+# 2026-12-23).
+# Owner 2026-20: the llm_primary group DRIVES Basalt provisioning —
+# management script sync, config re-assertion, power-task registration, and
+# AUTO-update when a new STABLE release exists ("auto update when new stable
+# exists").
 # The carve-out: the model host's own management is NOT work allocation —
-# RAM/VRAM stay dedicated to the inference engine; work allocation remains
-# forbidden for every HOSTS_LLM box (AGENTS.md "Work allocation").
+# RAM/VRAM stay dedicated to the inference engine; below the RAM floor work
+# allocation remains forbidden for every HOSTS_LLM_PRIMARY box (owner rule
+# 2026-12-23; AGENTS.md "Work allocation").
 #
-# Gate (setup.yml): 'llm' in group_names — NOT fleet_provision (llm hosts
-# keep it false for the build lanes). The lane ORCHESTRATES
+# Gate (setup.yml): 'llm_primary' in group_names — NOT fleet_provision
+# (llm_primary hosts keep it false for the build lanes). The lane
+# ORCHESTRATES
 # setup/basalt/basalt.ps1 (owner-tested management script, PS 5.1 — the
 # marketplace-modules principle: orchestrate, never replace). basalt.ps1
 # internals relied on: $B = USERPROFILE\Apps\Personal\Basalt, engine
@@ -180,7 +186,7 @@
 
 - name: linux/bazzite branch — documented gap (the manager script is
   #  PowerShell-only; the engine is cross-platform Python. The branch lands
-  #  with the Basalt->Bazzite migration when HOSTS_LLM moves — owner:
+  #  with the Basalt->Bazzite migration when HOSTS_LLM_PRIMARY moves — owner:
   #  bazzite becomes the LLM host in lieu of the current arrangement)
   ansible.builtin.debug:
     msg: >-

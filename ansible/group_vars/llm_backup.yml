@@ -1,0 +1,31 @@
+---
+# group_vars/llm_backup.yml — HOSTS_LLM_BACKUP roster group: the TIER-2
+# BACKUP/ON-DEMAND LLM hosts in the two-tier LLM hierarchy (owner
+# 2026-12-23). Tier 2 is the scalable second set: LESS POWERFUL boxes
+# (less VRAM) used as ALTERNATIVES when the always-on tier
+# (HOSTS_LLM_PRIMARY -> llm_primary group) is unavailable or in use, so
+# work is still processed.
+#
+# Tier-2 semantics (owner 2026-12-23):
+# - A tier-2 host can run an LLM AND do work AT THE SAME TIME — these are
+#   NOT "never-work" hosts. Work allocation is guarded ONLY by the RAM
+#   floor: fleet_llm_work_min_free_mb (group_vars/all.yml — 8192 MB raw
+#   free; runtime enforcement: the env.zsh/lib.sh tier helpers cover both
+#   tiers). Below the floor: no work allocation + machine services stop —
+#   the floor invariant covers this tier too.
+# - The machine server/machine code is ALWAYS configured on a tier-2
+#   host, exactly as on any work host today: fleet_provision stays TRUE
+#   (normal converge — the base/shell/dotfiles/opencode lanes incl. the
+#   machine server), so work can always be processed. The llm_primary
+#   group's fleet_provision false does NOT apply here (disjoint groups).
+# - fleet_profile is NOT set here: a tier-2 host also belongs to its
+#   OS-class list (HOSTS_LINUX/HOSTS_MAC/...), so it inherits that
+#   group's profile like any work host (DRY — no per-host defaults).
+#
+# Scalability (no per-host special cases): membership IS the config — add
+# a hostname to HOSTS_LLM_BACKUP in dotfiles/zsh/env.zsh (it must also be
+# in its OS-class list) and the inventory (inventory/fleet.py) derives the
+# llm_backup group automatically; the vars in this file apply to every
+# member. Removing the hostname leaves the tier. EMPTY today — hosts join
+# when the owner designates them.
+fleet_provision: true

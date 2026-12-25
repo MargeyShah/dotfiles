@@ -1,0 +1,64 @@
+# gpu-policy.conf — EXAMPLE (cashew shape). The REAL conf is RENDERED by the
+# ansible llm_engine lane from the fleet_gpu_profiles dict
+# (ansible/group_vars/all.yml — the single source) into
+# ~/.config/fleet/gpu-policy.conf. Do not hand-edit a rendered conf; edit the
+# dict and re-converge. Consumers: setup/gpu/fleet-gpu-policy.sh,
+# setup/gpu/strata-render-launch.sh, setup/gpu/strata-prune-models.sh,
+# setup/gpu/write-llm-tier-state.sh (all read FLEET_GPU_CONF or the default
+# path below; every key is OPTIONAL — absent/empty values degrade to no-op).
+#
+# This file is shell-sourceable KEY=VALUE; values with spaces are quoted.
+
+FLEET_GPU_HOST=cashew
+FLEET_GPU_ENGINE=strata
+FLEET_GPU_NAME="NVIDIA GeForce RTX 3080 Ti"
+FLEET_GPU_VRAM_GB=12
+
+# Power caps (watts): active = while a model is loaded, idle = unloaded.
+FLEET_GPU_POWER_ACTIVE_W=250
+FLEET_GPU_POWER_IDLE_W=350
+
+# Clock policy: lock = nvidia-smi -lgc "min,max" (MHz); restore = the undo
+# (nvidia-smi -rgc). Empty lock = no clock policy (skip lock AND restore).
+FLEET_GPU_CLOCK_LOCK="210,1400"
+FLEET_GPU_CLOCK_RESTORE="-rgc"
+
+# "Model loaded" threshold: engine VRAM-used (MiB) at/above which the applier
+# takes the ACTIVE state. Default in the scripts: 2048.
+FLEET_GPU_VRAM_LOADED_MIB=2048
+
+# Space-separated process-name patterns (pgrep -f semantics) marking the host
+# IN USE for work that is NOT the LLM (games etc. — the basalt.ps1
+# -GameProcesses equivalent for Linux). Empty = VRAM-holder analysis only.
+FLEET_GPU_INUSE_PROCS=""
+
+# Space-separated regex parts identifying the LLM engine itself (its VRAM is
+# NOT "in use"). Defaults in the scripts: strata|basalt|llama|ollama|vllm.
+FLEET_GPU_ENGINE_PROCS="strata|basalt|llama|ollama|vllm"
+
+# Strata launch preset id (the strata-launch unit wraps `--preset <id>`).
+FLEET_GPU_PRESET=cashew-256k
+
+# Launch port for the strata-launch unit (--port): Steam's steamwebhelper
+# binds 127.0.0.1:8080 on cashew and Strata --access lan binds 0.0.0.0:8080
+# -> EADDRINUSE, hence 8081 (verified on-box 2026-12-23). Empty/unset ->
+# the unit renderer omits --port entirely (Strata default 8080).
+FLEET_GPU_PORT=8081
+
+# Primary model (the dict's first models entry) — launch/preset rendering.
+FLEET_GPU_MODEL_FAMILY=qwen4-35b-a3b
+FLEET_GPU_MODEL_BUILD=Balanced
+FLEET_GPU_MODEL_CONTEXT=262144
+FLEET_GPU_MODEL_KV=int8
+FLEET_GPU_MODEL_PARALLEL=3
+FLEET_GPU_MODEL_DRAFTING=dflash2
+FLEET_GPU_MODEL_VRAM_RESERVE_MIB=1024
+FLEET_GPU_COMPACTION_BUFFER=20%
+FLEET_GPU_COMPACTION_KEEP_TOKENS=28000
+FLEET_GPU_COMPACTION_AUTO=true
+
+# Prune surface (strata-prune-models.sh): space-separated model ids to KEEP
+# (union of every models entry's prune_allowlist + vision keys) and the
+# vision-model ids — vision models are NEVER pruned (owner rule).
+FLEET_GPU_PRUNE_ALLOWLIST="qwen4-35b-a3b vision"
+FLEET_GPU_VISION_MODELS="vision"

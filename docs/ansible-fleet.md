@@ -33,7 +33,13 @@ ansible/
                            lanes")
     server.yml             group defaults: fleet_profile server
     work_mac.yml           group defaults: fleet_profile disney
-    llm.yml                fleet_provision false — LLM hosts NEVER allocated
+    llm_primary.yml        fleet_provision false — ALWAYS-ON LLM hosts
+                           (tier 1): work only at >= 8192 MB raw free
+                           (owner rule 2026-12-23; two-tier model)
+    llm_backup.yml         fleet_provision true — BACKUP/on-demand LLM
+                           hosts (tier 2): work machines first (machine
+                           server always configured), run LLM + work at
+                           once; same RAM floor guards work
     wsl.yml / mac.yml / linux.yml   group defaults per roster group
   host_vars/
     Pistachio/vars.yml     per-host config surface (matrix_config pattern —
@@ -51,9 +57,14 @@ ansible/
     windows/                 Windows node lane (HOSTS_WINDOWS; sshd/git/apps/
                              SMB/EmuDeck/opencode-machine — docs/
                              windows-provisioning.md)
-    basalt/                  Basalt inference-host management (llm group —
-                             script sync/config/power-tasks/auto-update —
-                             docs/basalt.md "Fleet convergence")
+    basalt/                  Basalt inference-host management (llm_primary
+                             group — script sync/config/power-tasks/
+                             auto-update — docs/basalt.md "Fleet convergence")
+    llm_engine/              LLM-host engine selection + GPU policy (BOTH
+                             tiers — fleet_gpu_profiles -> gpu-policy conf/json
+                             rendering, nvidia-smi sudoers, policy units,
+                             Blackwell->basalt / else->strata engine install,
+                             model prune — AGENTS.md "LLM-host GPU policy")
     restore/               NAS backup pull — dry-run default, --delete opt-in
 setup/
   converge                 entrypoint: bw session management + ansible-playbook
@@ -74,7 +85,7 @@ docs/
   `ansible_host`/`ansible_user`/`ansible_port` hostvars;
 - `dotfiles/zsh/env.zsh` — `export HOSTS_<X>=(...)` lists → one ansible group
   per list (lowercased: `linux`, `mac`, `server`, `work_mac`, `wsl`,
-  `pistachio`, ...);
+  `pistachio`, `llm_primary`, `llm_backup`, ...);
 - the wake registry — it lives with the wake-api service in the docker repo
   (`stacks/wake-api/registry.json`: structure, committed, NO MACs; MAC values
   single-sourced in the gitignored `~/docker/.env` on Pistachio) → `wol_mac`
@@ -218,11 +229,13 @@ UNCOMMITTED overlay).
 | family_bazzite | host zsh, podman check, flameshot portal, fstab, distrobox container | bazzite_core |
 | family_wsl | distro version/LTS report vs `fleet_latest_ubuntu` + opt-in in-place upgrade (`wsl_upgrade` tag); Windows side = windows lane | wsl_* functions (Windows side) |
 | family_mac | brew sanity | app_brew tail |
-| windows | Windows node: sshd convention + mesh keys, git signing + GitHub registration, winget/release apps, SMB mappings (win_mapped_drive), EmuDeck fixes + checker, opencode-machine scheduled task (non-LLM only) — docs/windows-provisioning.md | wsl_inbound_ssh / wsl_outbound_ssh / wsl_outbound_opencode (Windows side) |
-| basalt | llm group DRIVES it (not fleet_provision): basalt.ps1 sync + config locks + power-tasks + AUTO-update on new stable + status evidence — docs/basalt.md "Fleet convergence" | (none — manual copy today; the lane IS the cascade) |
+| windows | Windows node: sshd convention + mesh keys, git signing + GitHub registration, winget/release apps, SMB mappings (win_mapped_drive), EmuDeck fixes + checker, opencode-machine scheduled task (non-always-on-LLM only — tier-2 llm_backup hosts included) — docs/windows-provisioning.md | wsl_inbound_ssh / wsl_outbound_ssh / wsl_outbound_opencode (Windows side) |
+| basalt | llm_primary group DRIVES it (not fleet_provision): basalt.ps1 sync + config locks + power-tasks + AUTO-update on new stable + status evidence — docs/basalt.md "Fleet convergence" | (none — manual copy today; the lane IS the cascade) |
+| llm_engine | BOTH LLM tiers (llm_primary OR llm_backup; NOT fleet_provision — basalt carve-out precedent): fleet_gpu_profiles -> gpu-policy.conf (linux/bazzite) / gpu-policy.json next to basalt.ps1 (windows), nvidia-smi NOPASSWD sudoers drop-in, fleet-gpu-policy unit+timer, engine selection (Blackwell->basalt, else->strata) + strata-install.sh (Terminal + AppImage/Gearlevel), model prune to the allow-list (vision exempt) — AGENTS.md "LLM-host GPU policy" | `install_llm_engine` via bazzite_core (engine + AppImage; conf/sudoers stay the lane's) |
 
 Profile lanes gate on `fleet_profile` (group defaults: server->server,
-work_mac->disney, mac/linux->desktop, wsl/llm->dotfiles); family lanes gate
+work_mac->disney, mac/linux->desktop, wsl->dotfiles, llm_primary/
+llm_backup->dotfiles default); family lanes gate
 on ansible FACTS (os_family/distribution/kernel microsoft//run/.containerenv),
 never on env.zsh (DRY).
 

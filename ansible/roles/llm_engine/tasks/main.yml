@@ -1,0 +1,264 @@
+---
+# roles/llm_engine — LLM-host ENGINE SELECTION + GPU POLICY lane (owner
+# 2026-12-23). Gate (setup.yml): llm_primary OR llm_backup group — NOT
+# fleet_provision (the basalt carve-out precedent: the model host's own
+# management is not work allocation; docs/basalt.md "Fleet convergence").
+#
+# Engine selection rule (owner 2026-12-23): Blackwell / RTX 5xxx -> basalt,
+# everything else -> strata (setup/gpu/select-engine.sh derives it from
+# nvidia-smi; a mismatch vs the fleet_gpu_profiles `engine` field is
+# REPORTED, never silently reconciled).
+#
+# Per family:
+#   linux/bazzite — render ~/.config/fleet/gpu-policy.conf from the
+#     fleet_gpu_profiles dict (the single source; setup/gpu/*.sh consume
+#     it); install the nvidia-smi NOPASSWD sudoers drop-in (NVIDIA present);
+#     install the fleet-gpu-policy unit + timer (state-driven power/clock
+#     applier + the LLM-tier state-file writer — the fleet-handoff seam;
+#     install the fleet-keep-awake unit (sleep inhibitor while Strata
+#     loaded/in_use or the machines worker has recent activity);
+#     select + run the engine installer (strata-install.sh: terminal +
+#     AppImage/Gearlevel BOTH; basalt-on-linux = documented gap, Basalt is
+#     Windows-only today); prune managed models to the allow-list.
+#   windows — render gpu-policy.json next to basalt.ps1 (the elevated
+#     basalt-power task reads it — setup/basalt/basalt.ps1 -Mode power).
+#     The engine itself stays the basalt lane's (roles/basalt owns the
+#     install root + tasks; this lane only feeds it its power/clock values).
+#   mac / unified memory — fleet_gpu_profile_default renders empty values;
+#     every consumer is a clean no-op (the schema forces no GPU fields).
+
+- name: gpu policy conf dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.config/fleet"
+    state: directory
+    mode: "0755"
+  when: fleet_family != 'windows'   # the windows branch renders gpu-policy.json next to basalt.ps1 instead
+  tags: [llm_engine]
+
+# The dict is the single source (group_vars/all.yml); the conf is DERIVED —
+# setup/gpu/*.sh read the conf, never the YAML (no second copy of the
+# policy anywhere; AGENTS.md DRY).
+- name: gpu-policy.conf rendered (fleet_gpu_profiles[host] — empty/default profile = no-op values)
+  ansible.builtin.template:
+    src: gpu-policy.conf.j2
+    dest: "{{ ansible_user_dir }}/.config/fleet/gpu-policy.conf"
+    mode: "0644"
+  when: fleet_family != 'windows'
+  tags: [llm_engine]
+
+# ---------- linux / bazzite ----------
+
+- name: nvidia-smi present? (linux/bazzite)
+  ansible.builtin.command:
+    cmd: command -v nvidia-smi
+  register: llm_engine_smi
+  changed_when: false
+  failed_when: false
+  when: fleet_family in ['ubuntu', 'bazzite']
+  tags: [llm_engine]
+
+- name: nvidia-smi absolute path (sudoers rule pins the resolved binary)
+  ansible.builtin.set_fact:
+    llm_engine_nvidia_smi: "{{ llm_engine_smi.stdout | trim }}"
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_smi.rc == 0
+  tags: [llm_engine]
+
+# NOPASSWD for the power/clock controls ONLY (-pl/-lgc/-rgc) — the applier
+# never prompts (sudo -n) and never fails the host when the rule is absent.
+- name: nvidia-smi sudoers drop-in installed (validated)
+  become: true
+  ansible.builtin.template:
+    src: fleet-gpu-nvidia-smi.sudoers.j2
+    dest: /etc/sudoers.d/fleet-gpu-nvidia-smi
+    mode: "0440"
+    validate: 'visudo -cf %s'
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_smi.rc == 0
+  tags: [llm_engine]
+
+- name: user systemd available? (linux/bazzite)
+  ansible.builtin.command:
+    cmd: systemctl --user show-environment
+  register: llm_engine_user_systemd
+  changed_when: false
+  failed_when: false
+  when: fleet_family in ['ubuntu', 'bazzite']
+  tags: [llm_engine]
+
+# Unit sources are slurped from the TARGET repo (opencode role precedent —
+# the fleet convention keeps every box current at ~/.scripts; the post-push
+# hook converges the fleet). The unit's ExecStart points at the repo path
+# (%h/.scripts/setup/gpu/...) — same single-source rule.
+- name: fleet-gpu-policy unit sources (slurped from the repo)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/setup/systemd/user/{{ item }}"
+  # fleet-keep-awake.service rides the same install (LLM-tier Linux hosts
+  # only — this role's setup.yml gate is llm_primary OR llm_backup, NOT
+  # fleet_provision; the unit itself is a clean no-op where there is no
+  # worker activity and no Strata /health — see setup/gpu/keep-awake.sh).
+  loop: [fleet-gpu-policy.service, fleet-gpu-policy.timer, fleet-keep-awake.service]
+  register: llm_engine_units_src
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-gpu-policy units installed (marker in content — single writer)
+  ansible.builtin.copy:
+    dest: "{{ ansible_user_dir }}/.config/systemd/user/{{ item.item }}"
+    content: "{{ fleet_managed_marker }}\n{{ item.content | b64decode }}"
+    mode: "0644"
+  loop: "{{ llm_engine_units_src.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+    - item.content is defined
+  tags: [llm_engine]
+
+- name: fleet-gpu-policy timer enabled + started (60 s tick — power/clock + state file)
+  ansible.builtin.systemd:
+    scope: user
+    name: fleet-gpu-policy.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  failed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake enabled + started (sleep inhibitor while Strata/worker busy)
+  ansible.builtin.systemd:
+    scope: user
+    name: fleet-keep-awake.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  failed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: engine selection (select-engine.sh — Blackwell->basalt, else->strata, no GPU->none)
+  ansible.builtin.command:
+    cmd: bash {{ fleet_repo_dir }}/setup/gpu/select-engine.sh
+  register: llm_engine_selection
+  changed_when: false
+  failed_when: false
+  when: fleet_family in ['ubuntu', 'bazzite']
+  tags: [llm_engine]
+
+- name: engine selection vs the declared profile (mismatch reported loudly — never silently reconciled)
+  ansible.builtin.debug:
+    msg: >-
+      llm_engine: derived engine '{{ llm_engine_selection.stdout | trim }}'
+      vs fleet_gpu_profiles declared
+      '{{ (fleet_gpu_profiles.get((ansible_hostname | default(inventory_hostname)) | lower, fleet_gpu_profile_default).get('engine') or 'none') }}'
+      {{ '— MISMATCH: owner to reconcile (select-engine.sh is the runtime rule).'
+         if (llm_engine_selection.stdout | trim) !=
+            (fleet_gpu_profiles.get((ansible_hostname | default(inventory_hostname)) | lower, fleet_gpu_profile_default).get('engine') or 'none')
+         else '(consistent).' }}
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_selection.rc == 0
+  tags: [llm_engine]
+
+- name: strata engine — install (terminal + AppImage/Gearlevel BOTH; idempotent)
+  ansible.builtin.command:
+    cmd: bash {{ fleet_repo_dir }}/setup/gpu/strata-install.sh
+  register: llm_engine_strata
+  changed_when: "'installed' in llm_engine_strata.stdout"
+  failed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_selection.rc == 0
+    - llm_engine_selection.stdout | trim == 'strata'
+  tags: [llm_engine]
+
+- name: basalt engine on linux — documented gap (Basalt is Windows-only today)
+  ansible.builtin.debug:
+    msg: >-
+      llm_engine: derived engine 'basalt' on a linux/bazzite host — Basalt
+      has no Linux build today (the basalt lane is windows-only;
+      docs/basalt.md). GPU policy still converges (no-op where a control
+      does not apply); the engine itself needs an owner decision.
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_selection.rc == 0
+    - llm_engine_selection.stdout | trim == 'basalt'
+  tags: [llm_engine]
+
+- name: strata model hygiene — prune to the allow-list (vision models exempt; dry-run report on failure)
+  ansible.builtin.command:
+    cmd: bash {{ fleet_repo_dir }}/setup/gpu/strata-prune-models.sh --yes
+  register: llm_engine_prune
+  changed_when: "'PRUNE:' in llm_engine_prune.stdout"
+  failed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_selection.rc == 0
+    - llm_engine_selection.stdout | trim == 'strata'
+  tags: [llm_engine]
+
+- name: prune report (loud on failure — non-fatal; the allow-list is declarative, a failed prune is reported not swallowed)
+  ansible.builtin.debug:
+    msg: "{{ llm_engine_prune.stdout_lines | default(['(no prune output)']) }}"
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_prune.rc is defined
+    - llm_engine_prune.rc != 0
+  tags: [llm_engine]
+
+# ---------- windows (the basalt host's power/clock values) ----------
+
+- name: user profile dir resolved (windows — basalt root is USERPROFILE-relative)
+  ansible.windows.win_shell:
+    cmd: echo $env:USERPROFILE
+  register: llm_engine_userprofile
+  changed_when: false
+  when: fleet_family == 'windows'
+  tags: [llm_engine]
+
+- name: basalt root fact (windows — mirrors roles/basalt's expression; the basalt lane owns the install)
+  ansible.builtin.set_fact:
+    llm_engine_basalt_root: "{{ fleet_basalt_root | default((llm_engine_userprofile.stdout | trim) ~ '\\Apps\\Personal\\Basalt') }}"
+  when: fleet_family == 'windows'
+  tags: [llm_engine]
+
+- name: Basalt install present? (windows)
+  ansible.windows.win_stat:
+    path: "{{ llm_engine_basalt_root }}"
+  register: llm_engine_basalt_stat
+  changed_when: false
+  when: fleet_family == 'windows'
+  tags: [llm_engine]
+
+# The elevated basalt-power task (-Mode power) reads this file for its
+# per-GPU caps + optional clock lock; absent/unparsable -> basalt.ps1
+# defaults stand (400/600 — the script alone remains complete).
+- name: gpu-policy.json rendered next to basalt.ps1 (windows — fleet_gpu_profiles values)
+  ansible.windows.win_copy:
+    dest: "{{ llm_engine_basalt_root }}\\gpu-policy.json"
+    content: "{{ lookup('ansible.builtin.template', 'gpu-policy.json.j2') }}"
+  when:
+    - fleet_family == 'windows'
+    - llm_engine_basalt_stat.stat.exists | default(false)
+  tags: [llm_engine]
+
+- name: Basalt absent on windows — engine install stays the basalt lane's report (docs/basalt.md checklist)
+  ansible.builtin.debug:
+    msg: >-
+      llm_engine: no Basalt install at {{ llm_engine_basalt_root }} — the
+      GPU policy json is skipped; the basalt lane reports the owner-present
+      install checklist (roles/basalt).
+  when:
+    - fleet_family == 'windows'
+    - not (llm_engine_basalt_stat.stat.exists | default(false))
+  tags: [llm_engine]

@@ -1,6 +1,6 @@
 ---
 name: new-model
-description: Use when adding a new LLM model to the fleet (Basalt on element-windows or Strata on cashew/other LLM hosts) and making it the opencode default or an agent model — "add Muse", "new model", "switch default model", "add qwen5", "add muse to cashew/strata". Covers the engine pack/config, the shared opencode.json provider entry (limit + reasoning effort trims), slim agent mapping, fleet_gpu_profiles allowlist, propagation/reload to every host, and verification. Models are per-host: a model exists only where its engine serves it.
+description: "Use when adding a new LLM model to the fleet (Basalt on element-windows or Strata on cashew/other LLM hosts) and making it the opencode default or an agent model — 'add Muse', 'new model', 'switch default model', 'add qwen5', 'add muse to cashew/strata'. Covers the engine pack/config, the shared opencode.json provider entry (limit + reasoning effort trims), slim agent mapping, fleet_gpu_profiles allowlist, propagation/reload to every host, and verification. Models are per-host: a model exists only where its engine serves it."
 metadata:
   provenance: fleet-learning
   captured: 2026-12-24

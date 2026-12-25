@@ -116,19 +116,35 @@ title must point at the new model; `commands/` normally carry no model.
 
 ## 5. Propagation + reload
 
-- **Ansible converge** is the formal path: managed links take over
-  `opencode.json` (gate `known_not_server`, force) and
-  commands/skills/plugins (gate `known`); the opencode role renders
-  the slim json per host.
-- **Stopgaps** (manual, same content): tar the asset tree into a
-  host's `~/.scripts/dotfiles/.config/opencode` (symlinked active
-  config), Windows node into `C:\Users\<user>\.config\opencode` via
-  `tar.exe`, WSL distro via `wsl.exe ... bash -lc`. Remote worktrees
+- **Pistachio is the source.** Sync shared config (`opencode.json`,
+  `oh-my-opencode-slim.json`, `AGENTS.md`), `plugins/` (single
+  `fleet.js` now — never the old per-feature files), `commands/`,
+  and new skills from Pistachio to every client. Ansible converge is
+  the formal path (managed links, force takeover); manual stopgaps
+  use `scp`/`tar` into each host's `~/.config/opencode` (Linux
+  symlinks to the repo, Windows/Pine are copies). Remote worktrees
   show local changes until commit+push — expected.
+- **Config, not just assets**: `fleet.json` is per-host (role
+  `home` Pistachio / `client` workers / `llm` LLM hosts, written by
+  `ensure_fleet_config` / `wsl_outbound_opencode`); `machines.json`
+  only on worker hosts; `serve.env` only on Linux serves (Windows
+  uses the `OpenCode Serve` scheduled task + `service.json`).
+- **Cleanup the old**: after syncing, remove stragglers on every
+  host — old `fleet-*.js` plugin files, stray `fleet.js`/`fleet-*.md`
+  in the config root (not `plugins/`/`commands/`), `*.mjs`/`*.ps1`/
+  `.vbs`/`.lnk` leftovers, `opencode.jsonc.bak.*`, old
+  `opencode-machine-worker` systemd/launchd units, and stale
+  `machines.json` on LLM hosts. WSL distros idle-stop: wake with
+  `wsl.exe -d Ubuntu-24.04 -- bash -c 'sleep 90 &'` and sync inside
+  the window (its config uses repo symlinks — sync the repo, not the
+  config dir).
 - **Reload**: servers hot-reload via the config-dir watcher — confirm
   `model.updated`/`provider.updated`/`agent.updated` in the host log.
-  Restart only if no reload (systemd `opencode-serve` /
-  launchd `com.margeyshah.opencode-serve` / Windows supervisor).
+  Plugin load is lazy (first `opencode run`); a serve restart alone
+  may not start the worker — trigger a run and check
+  `[machine-worker] connected; hello sent`. Restart only if no reload
+  (systemd `opencode-serve` / launchd `com.margeyshah.opencode-serve`
+  / Windows `OpenCode Serve` task).
 
 ## 6. Verify end-to-end
 
@@ -138,7 +154,9 @@ title must point at the new model; `commands/` normally carry no model.
 2. opencode: `opencode models` shows the provider/model on every host;
    a smoke prompt through the agent (e.g. reply `MUSE-OK`).
 3. Tests: `node --test dotfiles/.config/opencode/tests/*.harness.test.mjs`
-   (fleet-wake / fleet-attrib / fleet-handoff) — all green.
+   (all feature harnesses, re-pointed at the single `fleet.js`) — all
+   green. Verify `fleet-status` marks LLM hosts (`llm=primary`,
+   `worker=n/a (llm-primary)`) instead of flagging them offline.
 4. Keep the old pack + config backups until the new model is proven
    in daily use; then delete stale packs (Qwen3.8 removal freed
    ~42 GiB on element-windows).

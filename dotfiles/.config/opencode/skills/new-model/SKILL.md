@@ -157,6 +157,13 @@ title must point at the new model; `commands/` normally carry no model.
    (all feature harnesses, re-pointed at the single `fleet.js`) — all
    green. Verify `fleet-status` marks LLM hosts (`llm=primary`,
    `worker=n/a (llm-primary)`) instead of flagging them offline.
+4. Tool/skills sweep (a model change can silently drop tools): `ctx_search`
+   and `ctx_execute` answer, `ctx_doctor` all PASS (version WARN only),
+   `dotfiles/scripts/validate-skills.sh` all PASS, and the new model is
+   the default + all 10 agents + `agent.title` — grep for stale
+   `qwen4|qwen3|deepseek` agent/default references (historical examples in
+   skill prose are fine). Self-heal/self-learning still load; file a
+   HEAL entry if a command/test/tool had to be fixed mid-task.
 4. Keep the old pack + config backups until the new model is proven
    in daily use; then delete stale packs (Qwen3.8 removal freed
    ~42 GiB on element-windows).

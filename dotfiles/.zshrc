@@ -87,7 +87,7 @@ command -v starship >/dev/null 2>&1 && eval "$(starship init zsh)"
 # stale until a full install clears the cache. Sourcing right through the
 # symlink re-reads the repo every shell, so a lazy-pull update takes effect on
 # the next `exec zsh` (no install needed). Order matters: env first.
-for _df_zsh in env init_apps aliases config server wsl; do
+for _df_zsh in env init_apps aliases config server wsl wol; do
     source "$HOME/.local/share/zinit/snippets/${_df_zsh}.zsh"
 done
 unset _df_zsh

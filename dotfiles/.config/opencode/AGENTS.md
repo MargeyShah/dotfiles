@@ -7,7 +7,10 @@ that repo's AGENTS.md; this file is the small always-on layer — keep it short.
 
 - One scratch dir per session: `/tmp/opencode/<session-id>/` (create on first
   use); sub-agent lanes get `<workspace>/<lane>/` with disjoint file scopes.
-  Ephemeral — remove the session dir when the task completes.
+  Ephemeral — remove the session dir when the task completes. Orchestrator
+  sessions: the boundary hook blocks code-file writes outside the docs/config
+  exception — lane scratch scripts go to `.scratch/<lane>/` (hook-sanctioned,
+  gitignored); `/tmp/opencode/` stays for inline-shell output and logs only.
 - `/tmp` dies on reboot: anything that must survive goes to `.scratch/` in
   the session cwd (gitignored), also removed when done. Never secrets in
   either.

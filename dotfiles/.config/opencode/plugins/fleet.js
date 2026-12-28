@@ -1027,12 +1027,191 @@ function extractEditTargets(tool, input) {
 }
 
 // ── shell command classification (routing rule) ─────────────────────────────
+// Split on command separators (&&, ||, ;, newline, |) that sit OUTSIDE
+// quotes: a `|` inside a grep pattern ("xcodebuild|gradlew") is pattern
+// text, not a pipe, and must not promote a pattern word to command position.
+// Backslash escapes the next char outside single quotes.
 function splitSegments(command) {
-  return String(command).split(/&&|\|\||[;\n|]/);
+  const segments = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  const text = String(command);
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inSingle) {
+      cur += ch;
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < text.length) cur += text[++i];
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      cur += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      cur += ch + text[++i];
+      continue;
+    }
+    if (ch === "&" && text[i + 1] === "&") {
+      segments.push(cur);
+      cur = "";
+      i++;
+      continue;
+    }
+    if (ch === "|" && text[i + 1] === "|") {
+      segments.push(cur);
+      cur = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "|") {
+      segments.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  segments.push(cur);
+  return segments;
 }
 
+// Quote-aware tokenization: a quoted span is one token (quotes stripped),
+// so `grep -nE "xcodebuild|gradlew" file.js` tokenizes with head `grep`
+// instead of promoting the pattern words to command position.
 function tokenize(seg) {
-  return seg.trim().split(/\s+/).filter(Boolean);
+  const tokens = [];
+  let cur = "";
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+  const text = String(seg);
+  const flush = () => {
+    if (hasToken) tokens.push(cur);
+    cur = "";
+    hasToken = false;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else cur += ch;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      else if (ch === "\\" && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) {
+        cur += text[++i];
+      } else cur += ch;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      cur += text[++i];
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  flush();
+  return tokens;
+}
+
+// The segment with quoted spans blanked out (for checks that must see only
+// unquoted text, e.g. a *.xcodeproj/*.xcworkspace argument — a pattern
+// quoting that extension is not an Apple command).
+function stripQuoted(seg) {
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  const text = String(seg);
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      out += " ";
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\" && i + 1 < text.length) {
+        out += "  ";
+        i++;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      out += " ";
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      out += " ";
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// A workdir that is itself a machine path (`pine:/...`, `cashew-ctr:/...`)
+// means the command already runs on that machine, so the host-local
+// (Apple/gradle) redirect must not fire. Reuses the machines feature's
+// alias forms (canonical + lowercased, from aliasForms) plus the
+// FLEET_HOSTS spellings and their -ctr container forms, which the default
+// alias list does not carry. Only workdir-ish fields count — a machine
+// path mentioned in the command text is not a workdir.
+function hasMachineWorkdir(event) {
+  const candidates = [];
+  const add = (v) => {
+    if (typeof v === "string" && v.trim()) candidates.push(v.trim());
+  };
+  add(event?.input?.workdir);
+  add(event?.input?.directory);
+  add(event?.workdir);
+  add(event?.directory);
+  if (!candidates.length) return false;
+  const forms = new Set(aliasForms.matchForms);
+  for (const host of FLEET_HOSTS) {
+    forms.add(host);
+    forms.add(host.toLowerCase());
+    if (!host.endsWith("-ctr")) forms.add(`${host}-ctr`);
+  }
+  for (const candidate of candidates) {
+    const v = candidate.replace(/^(['"])(.*)\1$/, "$2");
+    for (const form of forms) {
+      if (v === form || v.startsWith(`${form}:`)) return true;
+    }
+  }
+  return false;
 }
 
 // Skip `VAR=value` env assignments and command prefixes (sudo, env, ...).
@@ -1079,26 +1258,34 @@ function sshHostToken(toks) {
 // Decision tree (owner refinement 2026-12-21): Apple-specific → PINE
 // (preferred Apple target); other heavy build patterns (gradle/Android) →
 // cashew(-ctr); raw ssh to a fleet machine → machines route; else allow.
-function classifyCommand(command) {
+function classifyCommand(command, event) {
+  const machineWorkdir = hasMachineWorkdir(event);
   for (const seg of splitSegments(command)) {
     const toks = stripCommandPrefixes(tokenize(seg));
     if (!toks.length) continue;
     const head = baseName(toks[0]).toLowerCase();
-    // 1. Apple-specific → PINE.
-    if (APPLE_HEADS.has(head)) return appleHit(seg);
-    if (
-      head === "swift" &&
-      SWIFT_BUILD_SUBCMDS.has((toks[1] || "").toLowerCase()) &&
-      !swiftPlatformExempt()
-    ) {
-      return appleHit(seg);
+    // Machine workdir: the command already runs on a fleet machine, so
+    // the host-local Apple/gradle redirects below are suppressed; the
+    // raw-ssh rule still applies (it is not host-RAM discipline).
+    if (!machineWorkdir) {
+      // 1. Apple-specific → PINE.
+      if (APPLE_HEADS.has(head)) return appleHit(seg);
+      if (
+        head === "swift" &&
+        SWIFT_BUILD_SUBCMDS.has((toks[1] || "").toLowerCase()) &&
+        !swiftPlatformExempt()
+      ) {
+        return appleHit(seg);
+      }
+      if (/sideload/i.test(head)) return appleHit(seg);
+      if (
+        /(?:^|[\s"'(/])\S*\.(?:xcodeproj|xcworkspace)\b/i.test(stripQuoted(seg))
+      ) {
+        return appleHit(seg);
+      }
+      // 2. Android/gradle heavy → cashew(-ctr). ALWAYS-redirect approach.
+      if (head === "gradlew" || head === "gradle") return gradleHit(seg);
     }
-    if (/sideload/i.test(head)) return appleHit(seg);
-    if (/(?:^|[\s"'(/])\S*\.(?:xcodeproj|xcworkspace)\b/i.test(seg)) {
-      return appleHit(seg);
-    }
-    // 2. Android/gradle heavy → cashew(-ctr). ALWAYS-redirect approach.
-    if (head === "gradlew" || head === "gradle") return gradleHit(seg);
     // 3. Raw ssh to a fleet machine → machines route.
     if (head === "ssh") {
       const host = sshHostToken(toks);
@@ -1351,7 +1538,7 @@ function evaluateBefore(event, projectDir) {
     const command =
       input && typeof input.command === "string" ? input.command : null;
     if (!command) return null;
-    const hit = classifyCommand(command);
+    const hit = classifyCommand(command, event);
     if (!hit) return null;
     if (agent === undefined) {
       // Fail-open on unknown agent — but tripwire the heavy pattern.

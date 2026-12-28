@@ -468,6 +468,136 @@ test("bash light work (cargo test, rsync, just) -> allowed", async () => {
   );
 });
 
+// ── Rule 2 (LRN-20261222-Q7M): workdir-aware, command-position keywords ──
+
+test("quoted build-tool pattern (grep) -> allowed, no redirect", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const quoted = [
+    // The 2026-12-28 sighting: keyword lives in the grep pattern only.
+    'grep -nE "xcodebuild|gradlew|swift" file.js',
+    "grep -nE 'xcodebuild|gradlew|swift' file.js",
+    'grep -n "App.xcodeproj" file.js',
+    'echo "gradlew" && cargo test',
+  ];
+  for (const command of quoted) {
+    await fireToolBefore(
+      hooks,
+      toolEvent("shell", { command }, { agent: "fixer" }),
+    );
+  }
+  const recs = await driftRecords();
+  assert.ok(
+    !recs.some((r) => r.kind === "routing-deny"),
+    "quoted keywords produced no routing-deny",
+  );
+});
+
+test("same keywords at command position, no workdir -> redirect", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "./gradlew testDebugUnitTest" }, { agent: "fixer" }),
+      ),
+    /cashew/,
+  );
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "xcodebuild -version" }, { agent: "fixer" }),
+      ),
+    /PINE/,
+  );
+  // Real command after a separator still counts (quote-aware split).
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("shell", { command: "echo hi && xcodebuild -version" }, { agent: "fixer" }),
+      ),
+    /PINE/,
+  );
+});
+
+test("xcodebuild/gradlew with machine-path workdir -> no host-RAM redirect", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  // input.workdir, machine form used by the machines route.
+  await fireToolBefore(
+    hooks,
+    toolEvent(
+      "shell",
+      { command: "xcodebuild -project App.xcodeproj -scheme App build", workdir: "pine:/work/project" },
+      { agent: "fixer" },
+    ),
+  );
+  await fireToolBefore(
+    hooks,
+    toolEvent(
+      "shell",
+      { command: "./gradlew testDebugUnitTest", workdir: "cashew:/work/project" },
+      { agent: "fixer" },
+    ),
+  );
+  await fireToolBefore(
+    hooks,
+    toolEvent(
+      "shell",
+      { command: "./gradlew testDebugUnitTest", workdir: "cashew-ctr:/work/project" },
+      { agent: "fixer" },
+    ),
+  );
+  // Event-level workdir (extra spread) is honoured too.
+  await fireToolBefore(
+    hooks,
+    toolEvent(
+      "shell",
+      { command: "xcodebuild -version" },
+      { agent: "fixer", workdir: "pine:/work/project" },
+    ),
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    !recs.some((r) => r.kind === "routing-deny"),
+    "machine workdir suppressed the host-RAM redirect",
+  );
+});
+
+test("xcodebuild with host (non-machine) workdir -> still redirect", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent(
+          "shell",
+          { command: "xcodebuild -version", workdir: "/repo" },
+          { agent: "fixer" },
+        ),
+      ),
+    /PINE/,
+  );
+});
+
+test("script-wrap workaround (sh/bash script.sh) -> passes unchanged", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  for (const command of ["sh script.sh", "bash ~/script.sh"]) {
+    await fireToolBefore(
+      hooks,
+      toolEvent("shell", { command }, { agent: "fixer" }),
+    );
+  }
+  const recs = await driftRecords();
+  assert.ok(
+    !recs.some((r) => r.kind === "routing-deny"),
+    "script-wrap produced no routing-deny",
+  );
+});
+
 test("unknown agent + heavy command -> allowed + unknown-agent tripwire", async () => {
   const { hooks } = await freshPlugin();
   await clearDrift();

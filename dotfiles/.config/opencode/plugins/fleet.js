@@ -797,6 +797,35 @@ const FLEET_HOSTS = new Set([
   "pistachio-ctr", "element", "element-win",
 ]);
 
+// ── Orchestrator handoff — owner directive 2026-12-28 (LRN-20261221-k9p Rec-3) ──
+// The BOUNDARY edit rule blocks orchestrator CODE-FILE writes, but mutation-
+// class SHELL ops sailed through. Orchestrator sessions schedule and delegate:
+// infra/ops mutations dispatch a fixer lane; read-only probes stay inline.
+// Owner-tunable lists (pattern-based, non-exhaustive); classification is
+// quote-aware + command-position via splitSegments()/tokenize() above, so a
+// keyword inside a quoted read-only argument never trips the rule.
+const ORCHESTRATOR_MUTATIONS = {
+  systemctl: new Set([
+    "start", "stop", "restart", "kill", "reload", "enable", "disable",
+    "mask", "unmask", "daemon-reload",
+  ]),
+  launchctl: new Set([
+    "bootstrap", "bootout", "kickstart", "load", "unload", "enable",
+    "disable", "remove", "submit",
+  ]),
+  container: new Set([ // docker / podman / container heads
+    "run", "start", "stop", "rm", "build", "exec", "kill", "delete",
+    "restart", "create", "pause", "unpause",
+  ]),
+  opencodeMachine: new Set(["add", "remove", "update", "connect", "disconnect"]),
+  kitScripts: new Set(["pair.mjs", "provision.sh"]),
+  fileOps: new Set(["rm", "mv", "chmod", "chown"]), // only at machine-route paths
+};
+const SYSTEMCTL_VALUE_FLAGS = new Set(["-M", "--machine", "--root", "--host", "-H"]);
+const DOCKER_VALUE_FLAGS = new Set(["-H", "--host", "--config", "--context", "--log-level"]);
+const SUDO_VALUE_FLAGS = new Set(["-u", "-g", "-h", "-p", "-C", "-T", "-U", "--user", "--group", "--host", "--prompt", "--command"]);
+const SCP_VALUE_FLAGS = new Set(["-i", "-o", "-P", "-F", "-J", "-l", "-c", "-m", "-S", "-O"]);
+
 // Apple-specific command-position heads → PINE (preferred Apple target).
 const APPLE_HEADS = new Set([
   "xcodebuild", "xcrun", "simctl", "devicectl", "idb", "pod",
@@ -1325,6 +1354,123 @@ function sshHit(seg, host) {
   };
 }
 
+// ── orchestrator handoff classification ─────────────────────────────────────
+// Index of the first non-flag token at/after `start`, skipping a flag's value
+// when the flag takes one (`--user`/`--machine X`/`-H host`). -1 = none.
+function firstPositional(toks, start, valueFlags = new Set()) {
+  for (let i = start; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.startsWith("-") && t !== "-") {
+      if (!t.includes("=") && valueFlags.has(t.split("=")[0])) i++;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function machineRouteFormsLower() {
+  const forms = new Set();
+  for (const f of aliasForms.matchForms) forms.add(String(f).toLowerCase());
+  for (const host of FLEET_HOSTS) {
+    forms.add(host.toLowerCase());
+    if (!host.endsWith("-ctr")) forms.add(`${host.toLowerCase()}-ctr`);
+  }
+  return forms;
+}
+
+function isFleetHost(host) {
+  return typeof host === "string" && machineRouteFormsLower().has(host.toLowerCase());
+}
+
+// `pine:/...` / `cashew-ctr:/...` workdir-form path (colon + slash required,
+// so `file:foo` and `host:port` args do not count).
+function isMachineRoutePath(token) {
+  const m = /^([A-Za-z0-9_.-]+):\//.exec(String(token ?? ""));
+  return !!m && isFleetHost(m[1]);
+}
+
+function scpHasFleetTarget(toks) {
+  let skipNext = false;
+  for (let i = 1; i < toks.length; i++) {
+    const t = toks[i];
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (t.startsWith("-")) {
+      skipNext = SCP_VALUE_FLAGS.has(t.split("=")[0]) && !t.includes("=");
+      continue;
+    }
+    const m = /^(?:[^@:/]+@)?([A-Za-z0-9_.-]+):/.exec(t);
+    if (m && isFleetHost(m[1])) return true;
+  }
+  return false;
+}
+
+function handoffHit(label, seg) {
+  return {
+    label,
+    message:
+      "[fleet-guard] Orchestrator sessions schedule and delegate; they do " +
+      `not implement. Dispatch a fixer lane for this infra op (${label}). ` +
+      `Blocked: ${snippet(seg)}. Read-only probes stay inline: ps, ls, ` +
+      "cat/grep, journalctl, `opencode machine list`, status probes.",
+  };
+}
+
+function classifyOrchestratorMutation(command) {
+  for (const seg of splitSegments(command)) {
+    let toks = stripCommandPrefixes(tokenize(seg));
+    if (!toks.length) continue;
+    // `sudo -u <user> <cmd>`: stripCommandPrefixes consumed `sudo` only —
+    // skip the leftover flag/value pairs to reach the real head.
+    if (toks[0].startsWith("-") && toks[0] !== "-") {
+      const idx = firstPositional(toks, 0, SUDO_VALUE_FLAGS);
+      if (idx < 0) continue;
+      toks = toks.slice(idx);
+    }
+    const head = baseName(toks[0]).toLowerCase();
+    const subAt = (from, valueFlags) => {
+      const idx = firstPositional(toks, from, valueFlags);
+      return idx < 0 ? "" : toks[idx].toLowerCase();
+    };
+    if (head === "systemctl") {
+      const sub = subAt(1, SYSTEMCTL_VALUE_FLAGS);
+      if (ORCHESTRATOR_MUTATIONS.systemctl.has(sub)) return handoffHit(`systemctl ${sub}`, seg);
+    } else if (head === "launchctl") {
+      const sub = subAt(1);
+      if (ORCHESTRATOR_MUTATIONS.launchctl.has(sub)) return handoffHit(`launchctl ${sub}`, seg);
+    } else if (head === "docker" || head === "podman" || head === "container") {
+      const sub = subAt(1, DOCKER_VALUE_FLAGS);
+      if (ORCHESTRATOR_MUTATIONS.container.has(sub)) return handoffHit(`${head} ${sub}`, seg);
+    } else if (head === "opencode" && toks[1]?.toLowerCase() === "machine") {
+      const sub = subAt(2);
+      if (ORCHESTRATOR_MUTATIONS.opencodeMachine.has(sub)) return handoffHit(`opencode machine ${sub}`, seg);
+    } else if (head === "ssh") {
+      const host = sshHostToken(toks);
+      if (host && isFleetHost(host)) return handoffHit(`ssh ${host}`, seg);
+    } else if (head === "scp") {
+      if (scpHasFleetTarget(toks)) return handoffHit("scp to fleet host", seg);
+    } else if (ORCHESTRATOR_MUTATIONS.fileOps.has(head)) {
+      if (toks.slice(1).some(isMachineRoutePath)) return handoffHit(`${head} at machine-route path`, seg);
+    }
+    // Kit scripts that mutate state: invoked directly, or via a runner
+    // (`node …/pair.mjs`, `bash …/provision.sh`). A bare filename as a grep
+    // argument is not an invocation — head must be the script or a runner.
+    if (ORCHESTRATOR_MUTATIONS.kitScripts.has(head)) {
+      return handoffHit(`kit script ${head}`, seg);
+    }
+    if (["node", "bash", "sh", "zsh", "python3", "python"].includes(head)) {
+      const script = toks
+        .slice(1)
+        .find((t) => !t.startsWith("-") && ORCHESTRATOR_MUTATIONS.kitScripts.has(baseName(t).toLowerCase()));
+      if (script) return handoffHit(`kit script ${baseName(script).toLowerCase()}`, seg);
+    }
+  }
+  return null;
+}
+
 // ── agent identity (spec's chat.message Map, v2-resolved) ───────────────────
 function learnAgent(sessionID, agent) {
   if (
@@ -1538,6 +1684,20 @@ function evaluateBefore(event, projectDir) {
     const command =
       input && typeof input.command === "string" ? input.command : null;
     if (!command) return null;
+    // Orchestrator-only handoff first (owner 2026-12-28): mutation-class
+    // infra ops dispatch a fixer lane; lanes keep full exec ability and
+    // unknown agents fail open (the routing rule below still applies).
+    if (agent === ORCHESTRATOR) {
+      const mut = classifyOrchestratorMutation(command);
+      if (mut) {
+        return {
+          kind: "orchestrator-handoff",
+          agent,
+          detail: `${mut.label}: ${snippet(command)}`,
+          message: mut.message,
+        };
+      }
+    }
     const hit = classifyCommand(command, event);
     if (!hit) return null;
     if (agent === undefined) {

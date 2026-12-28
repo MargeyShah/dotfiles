@@ -768,6 +768,102 @@ test("agent map is FIFO-capped (512) — oldest session evicted -> fail-open", a
   );
 });
 
+// ── Orchestrator handoff (owner 2026-12-28, LRN-20261221-k9p Rec-3) ──
+
+test("orchestrator + systemctl --user restart -> handoff deny; fixer -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () => fireToolBefore(hooks, toolEvent("shell", { command: "systemctl --user restart opencode-serve" }, { agent: "orchestrator" })),
+    /dispatch a fixer lane/i,
+  );
+  await fireToolBefore(hooks, toolEvent("shell", { command: "systemctl restart opencode-serve" }, { agent: "fixer" }));
+});
+
+test("orchestrator + opencode machine add/remove/update -> deny; machine list -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  for (const cmd of ["opencode machine add cashew-ctr", "opencode machine remove cashew-ctr", "opencode machine update cashew-ctr"]) {
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command: cmd }, { agent: "orchestrator" })),
+      /dispatch a fixer lane/i,
+      `expected deny for ${cmd}`,
+    );
+  }
+  await fireToolBefore(hooks, toolEvent("shell", { command: "opencode machine list" }, { agent: "orchestrator" }));
+});
+
+test("orchestrator + ssh/scp to fleet hosts -> deny; non-fleet ssh stays allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () => fireToolBefore(hooks, toolEvent("shell", { command: "ssh cashew hostname" }, { agent: "orchestrator" })),
+    /dispatch a fixer lane/i,
+  );
+  await assert.rejects(
+    () => fireToolBefore(hooks, toolEvent("shell", { command: "scp file.txt pine:/tmp/file.txt" }, { agent: "orchestrator" })),
+    /dispatch a fixer lane/i,
+  );
+  await fireToolBefore(hooks, toolEvent("shell", { command: "ssh otherhost uptime" }, { agent: "orchestrator" }));
+});
+
+test("orchestrator + read-only/diagnostic shell -> allowed (no false positives)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const readOnly = [
+    "ps aux", "grep -rn systemctl src/", "journalctl --user -u opencode-serve -n 20",
+    "docker ps", "docker images", "docker logs cashew-ctr",
+    "systemctl status opencode-serve", "systemctl --user is-enabled opencode-serve",
+    "launchctl list", "opencode machine list", "git log --oneline -5", "git status --short",
+    "git diff HEAD", "ls -la pine:/tmp", "cat README.md", "uptime", "hostname",
+    "rm -rf .scratch/lanes/tmp", "docker ps && systemctl status x",
+  ];
+  for (const command of readOnly) {
+    await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "orchestrator" }));
+  }
+  const recs = await driftRecords();
+  assert.ok(!recs.some((r) => r.kind === "orchestrator-handoff"), "read-only ops produced no handoff");
+});
+
+test("orchestrator + container/launchctl/kit-script/file-op mutations -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  const blocked = [
+    "docker run -d img", "podman stop cashew-ctr", "docker rm -f x", "docker build .",
+    "launchctl bootstrap gui/501 ~/Library/LaunchAgents/x.plist", "launchctl kickstart -k gui/501/x",
+    "node setup/opencode/container-worker/pair.mjs - ~/.config/opencode/seeds/cashew-ctr",
+    "bash setup/opencode/container-worker/provision.sh cashew-ctr",
+    "rm -rf cashew-ctr:/tmp/work", "chmod +x pine:/usr/local/bin/x", "mv pine:/a pine:/b",
+  ];
+  for (const command of blocked) {
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "orchestrator" })),
+      /dispatch a fixer lane/i,
+      `expected deny for ${command}`,
+    );
+  }
+  // Same ops by a lane stay allowed (lanes implement).
+  await fireToolBefore(hooks, toolEvent("shell", { command: "docker run -d img" }, { agent: "fixer" }));
+  await fireToolBefore(hooks, toolEvent("shell", { command: "launchctl bootstrap gui/501/x.plist" }, { agent: "designer" }));
+});
+
+test("orchestrator + mutation keyword inside quoted read-only arg -> allowed (Q7M nuance)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const quoted = [
+    'grep -nE "systemctl restart|docker run|launchctl bootstrap" fleet.js',
+    "grep -n 'opencode machine remove' docs/opencode-machines.md",
+    'echo "systemctl --user restart X" && ps aux',
+    'grep -n "pair.mjs" setup/opencode/container-worker/provision.sh',
+  ];
+  for (const command of quoted) {
+    await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "orchestrator" }));
+  }
+  const recs = await driftRecords();
+  assert.ok(!recs.some((r) => r.kind === "orchestrator-handoff"), "quoted keywords produced no handoff");
+  // Same keyword at command position after a separator still blocks.
+  await assert.rejects(
+    () => fireToolBefore(hooks, toolEvent("shell", { command: "ps aux && systemctl --user restart opencode-serve" }, { agent: "orchestrator" })),
+    /dispatch a fixer lane/i,
+  );
+});
+
 test("degraded host: no ctx.tool domain -> setup survives, rules inactive", async () => {
   const hooks = { session: {}, permission: {} };
   const ctx = {

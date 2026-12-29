@@ -37,15 +37,22 @@ Unclear size → ask. Never size down a risky change to skip review.
    (iOS/macOS/web/Expo): declare the vendored openai-plugins skills that
    apply (group map: docs/opencode-appdev.md Build stage; the skills tree is
    the source of truth) — lanes load them as needed.
-2. **Grill-me interview:** structured, relentless. Walk the decision tree;
+2. **Online research — explorer lane:** dispatch an explorer lane for
+   official-docs / OSS-example research on the patterns the plan will use;
+   findings + source citations feed the plan artifact. Current-information
+   checks run via explorer at plan time — never from memory (toolchain pins,
+   API shapes, idiomatic patterns).
+3. **Grill-me interview:** structured, relentless. Walk the decision tree;
    explore the code instead of asking when the code answers it; give a
    recommended answer per question; terminate naturally at decision-tree
    exhaustion. ASK-IF-UNSPECIFIED on tenancy, SCIM/OIDC choice, and stack
    deviations (Art. 1/4) — never assume.
-3. **Plan artifact:** `<app-repo>/.scratch/plans/<slug>.md` — per-task
-   acceptance criteria + evidence requirement + write scope; tasks sharing
-   files never run in parallel; emit the form-factor matrix (Art. 1).
-4. **ONE human approval at plan handoff** (approve-once-then-autonomous).
+4. **Plan artifact:** `<app-repo>/.scratch/plans/<slug>.md` — per-task
+   acceptance criteria (incl. e2e evidence requirement) + evidence
+   requirement + write scope; tasks sharing files never run in parallel;
+   schedule docs-updating and the consolidation force-run; emit the
+   form-factor matrix (Art. 1).
+5. **ONE human approval at plan handoff** (approve-once-then-autonomous).
    After approval, deepwork autonomy runs; return to the human only for an
    unspecified decision or a plan-breaking finding.
 
@@ -66,9 +73,20 @@ Unclear size → ask. Never size down a risky change to skip review.
 - **DB:** selection decision incl. whether multiple DBs are needed (Art. 5).
 - **Memory:** optimization + large-data handling addressed in every plan.
 - **Observability:** how runs and requests are observed.
-- **HA/scale-out:** docker compose only, no k8s (D8) — separate
+- **HA/scale-out (scalability is the default assumption):** every plan states
+  its scale-out path — horizontal scaling, worker ramp, and data-layer
+  scaling. docker compose only, no k8s (D8) — separate
   frontend/backend/db/valkey containers via composify; backend horizontally
   scalable; workers run on the backend and ramp up as needed.
+- **E2E test strategy:** acceptance criteria carry the e2e evidence
+  requirement for changed flows (feeds review enforcement stage (a)) —
+  documented N/A where e2e does not apply.
+- **Agent scoping:** per-task write scopes feed lane briefs as MANDATES
+  (per-lane file scope + absolute worktree path, LRN-20261228-j5f);
+  reviewers verify adherence (review enforcement stage (b)).
+- **Docs + consolidation scheduled:** plans schedule docs-updating alongside
+  code changes and a consolidation force-run (dedup near-duplicate logic)
+  before review rounds.
 - **Language:** Rust for everything possible — backend + tooling; low idle
   overhead (D9).
 - **Worker admin page:** every run logged — runs, logs, success/failure, run
@@ -92,11 +110,15 @@ Unclear size → ask. Never size down a risky change to skip review.
 - Stack import-scan boundary check: shared core carries no Apple-framework
   imports outside platform abstractions (Art. 1).
 - Form-factor matrix present in the artifact.
-- Toolchain pins current: Swift/SDK/NDK/swift-java versions verified against
-  swift.org at plan time — don't trust the doc (Art. 1).
+- Current-information checks run via explorer at plan time — never from
+  memory: toolchain pins (Swift/SDK/NDK/swift-java) verified against
+  swift.org, pattern/API facts against official docs (Art. 1).
 - Tenancy declared-or-asked (Art. 4).
 - Plan artifact format correct: acceptance criteria + evidence + write scope
-  per task; file-sharing tasks serialized.
+  per task; file-sharing tasks serialized; write scopes are lane-brief
+  mandates (absolute worktree paths, LRN-20261228-j5f).
+- Scale-out path stated (horizontal / worker ramp / data-layer) and e2e
+  evidence requirement present in acceptance criteria.
 - Review rounds bounded; exactly one human approval.
 
 ## Handoff

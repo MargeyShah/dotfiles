@@ -4,6 +4,9 @@ MASVS-derived security-lens checklist (Art. 6 baseline; MASVS categories in
 parens), mobile-app flavored plus general web/API. Each item = **check** +
 **how to verify**; targeted queries first (breadth), then read the hits.
 Findings use the review-stage severity vocabulary; sub-floor findings drop.
+Standards source: the `security-review` skill; high-risk surfaces (tenancy,
+money, security boundaries, destructive ops) also pull in the
+`security-expert` agent.
 
 ## 1. AuthN / AuthZ boundaries (MASVS-AUTH)
 

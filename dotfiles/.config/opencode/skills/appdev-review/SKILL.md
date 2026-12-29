@@ -62,11 +62,15 @@ Each reviewer is a subagent with:
   queries only. NEVER the author's conversation history.
 - **Read-only** — edit permissions denied; findings are text, not patches.
 - **One lens each**: security / simplicity / architect / correctness /
-  language-standards. The security lens works `security-checklist.md`.
-- **Platform standards from the vendored skills** (swiftui-performance-audit,
-  react-best-practices, shadcn-best-practices, stripe-best-practices,
-  supabase-best-practices, signing-entitlements, test-triage, …) are
-  legitimate review criteria — cite the skill as the standard's source in
+  language-standards / scalability. The security lens works
+  `security-checklist.md` against the `security-review` skill's standards;
+  high-risk surfaces (tenancy, money, security boundaries, destructive ops)
+  also pull in the `security-expert` agent alongside the checklist.
+- **Contextual skill routing**: reviewers load the vendored skills matching
+  the diff — SwiftUI → `swiftui-patterns` / `swiftui-view-refactor` /
+  `building-native-ui` (Expo) / `swiftui-performance-audit`; React/Next →
+  `react-best-practices`; shadcn/stripe/supabase/expo families as present;
+  shell/ansible → repo docs — and cite the skill as the standard's source in
   findings.
 - **Self-refutation pass** — every reviewer ends by trying to refute each of
   its own findings ("could a maintainer legitimately reject this?"); refuted
@@ -85,6 +89,10 @@ docs/opencode-appdev.md "Rejected".)
   money, persistent state, destructive ops, security boundaries.
 - **Low-risk diffs** get a single combined lens (one reviewer, all angles) —
   review cost scales with risk, not diff size.
+- **Scalability lens** (default assumption: most software scales) — verify the
+  plan's scale-out path is honored: hot paths, N+1 / unbounded queries,
+  pagination, cache/queue pressure, data-layer growth. A diff that only works
+  at demo load is a `major`.
 
 ## Findings protocol
 
@@ -98,6 +106,26 @@ docs/opencode-appdev.md "Rejected".)
   finding and burns the round budget.
 - **Coverage footer**: every review report honestly lists the files in the
   diff that were NOT reviewed. Silence is not coverage.
+
+## Enforcement stages — before a verdict
+
+Each stage is a gate, not a suggestion; a miss is a finding, not a nit:
+
+- **(a) E2E test workflow** — lane evidence carries e2e results for the
+  changed flows, or a documented N/A (why e2e does not apply). Unit-only
+  evidence on a user-facing flow is incomplete.
+- **(b) Agent/lane scoping** — diff stays inside the plan artifact's declared
+  write scopes; out-of-scope files are findings (fix or re-scope the plan).
+- **(c) Docs updated alongside code** — behavior/contract changes carry their
+  doc updates in the same lane; docs-only drift is a finding.
+- **(d) Consolidation force-run beforehand** — the author lane runs a
+  dedup/consolidation pass (merge near-duplicate logic) BEFORE review rounds;
+  reviewers flag survivors, they don't do the pass themselves.
+- **(e) Comments current** — comments describe what the code now does; stale
+  or misleading comments are findings.
+- **(f) Repeated hardcoded strings** — values/words repeated across the diff
+  are extracted to constants/config where the situation warrants (not every
+  literal — repetition + shared meaning).
 
 ## Round budget — anti-nitpick
 
@@ -130,10 +158,13 @@ All four, in order:
 1. Mechanical gates green (severity-filtered).
 2. Reviewer verdicts converged — `NO_ISSUES`, or budget-exhausted with the
    escalation resolved (owner decision recorded).
-3. Lane evidence attached — test/build results from the lane's worktree.
-4. Owner confirmation for push/merge — deliberate-push rule: NEVER auto-push.
+3. Lane evidence attached — test/build results from the lane's worktree,
+   incl. e2e evidence or documented N/A (enforcement stage (a)).
+4. Lane auto-push — lanes push `origin/main` themselves once 1–3 converge
+   (owner decision 2026-12-28, LRN-20261228-j5f); owner confirmation for
+   push REMAINS for orchestrator/primary sessions.
 
-Branch lifecycle touchpoints (Art. 7): feature branches push granularly to
-origin for convergence/backup; squash commits when going into main (and
-feature-into-feature); delete feature branches on origin AND local when
-done. Every push is owner-confirmed.
+Branch lifecycle touchpoints (Art. 7; LRN-20261228-j5f): lane branches are
+transient/local — NEVER pushed; one squash commit per lane into local main,
+then auto-push. Supersedes "feature branches push granularly to origin";
+delete the lane branch when landed. Never force-push.

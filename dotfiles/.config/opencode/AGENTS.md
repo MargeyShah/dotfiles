@@ -35,6 +35,15 @@ that repo's AGENTS.md; this file is the small always-on layer — keep it short.
   specialist lane; one fresh child per independent deliverable, at most 3
   concurrent; a child's id is reused only for follow-ups on the same
   deliverable.
+- Lane briefs MUST mandate the absolute worktree path
+  (`<abs>/.slim/worktrees/<slug>/`), the `omos/<slug>` branch, squash-merge
+  landing into `main`, and per-lane auto-push (owner 2026-12-28).
+
+## Git
+
+- Primary/orchestrator sessions never auto-push (owner-approved push);
+  LANE sessions auto-push `main` per lane after a verified squash-merge
+  landing (owner 2026-12-28).
 
 ## Self-learning
 

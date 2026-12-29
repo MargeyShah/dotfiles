@@ -856,11 +856,12 @@ const NUDGE_PREFIX = "[fleet-guard]";
 const agentBySession = new Map(); // sessionID -> agent (FIFO-capped)
 const directoryBySession = new Map(); // sessionID -> project directory (FIFO-capped)
 const nudged = new Map(); // sessionID -> true (reminder outcome settled)
+const laneSquashPending = new Map(); // sessionID -> a `merge --squash omos/*` was seen; next main-checkout commit is the landing
 const globCache = new Map();
 const stderrWarned = new Set();
 
 function keepBounded() {
-  for (const map of [agentBySession, directoryBySession, nudged]) {
+  for (const map of [agentBySession, directoryBySession, nudged, laneSquashPending]) {
     while (map.size > MAX_TRACKED_SESSIONS) {
       map.delete(map.keys().next().value);
     }
@@ -1471,6 +1472,133 @@ function classifyOrchestratorMutation(command) {
   return null;
 }
 
+// ── lane-workflow (owner 2026-12-28, LRN-20261228-j5f) ─────────────────────
+// LANE sessions (any agent except orchestrator; unknown fails open) work in
+// a git worktree on a transient omos/<slug> branch, then land by squash-
+// merging into main and auto-pushing. The hook only sees one tool call at a
+// time, so worktree context is detected mechanically from the event workdir,
+// a `cd` / `git -C` target, or a `/.slim/worktrees/` path — and the landing
+// commit is distinguished from iterative main work by the preceding
+// `git merge --squash omos/<slug>` in the same command or the same session
+// (one-shot pending flag, consumed by the next main-checkout commit).
+// Plain `git commit` / `git merge` / `git cherry-pick` / `git am` /
+// `git rebase` on the main checkout outside a worktree are the violation
+// class. `git push` (auto-push) and read-only git are always allowed, and
+// orchestrator sessions are untouched (handled before this rule runs).
+const LANE_GIT_MUTATIONS = new Set(["cherry-pick", "am", "rebase"]);
+
+function isWorktreePath(p) {
+  if (typeof p !== "string" || !p.trim()) return false;
+  const n = p.replace(/\\/g, "/");
+  return (
+    n.includes("/.slim/worktrees/") ||
+    n.startsWith(".slim/worktrees/") ||
+    n === ".slim/worktrees"
+  );
+}
+
+function eventWorkdir(event) {
+  for (const v of [
+    event?.input?.workdir,
+    event?.input?.directory,
+    event?.workdir,
+    event?.directory,
+  ]) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+// Parse a stripped `git ...` segment: skip global flags (-C/-c/--git-dir/
+// --work-tree take values) and return { sub, args, target } or null.
+function gitSegmentInfo(toks) {
+  if (!toks.length || baseName(toks[0]).toLowerCase() !== "git") return null;
+  let target = null;
+  for (let i = 1; i < toks.length; i++) {
+    const t = toks[i];
+    if (t === "-C" || t === "--work-tree" || t === "--git-dir") {
+      if (i + 1 < toks.length) target = toks[++i];
+      continue;
+    }
+    if (t.startsWith("--git-dir=") || t.startsWith("--work-tree=")) {
+      target = t.slice(t.indexOf("=") + 1);
+      continue;
+    }
+    if (t === "-c" || t.startsWith("-c")) {
+      if (t === "-c") i++;
+      continue;
+    }
+    if (t.startsWith("-") && t !== "-") continue;
+    return { sub: t.toLowerCase(), args: toks.slice(i + 1), target };
+  }
+  return null;
+}
+
+function laneGitHit(label, seg) {
+  return {
+    label,
+    message:
+      "[fleet-guard] Lane workflow: work in a worktree: git worktree add " +
+      "<abs>/.slim/worktrees/<slug> -b omos/<slug>; land via merge --squash " +
+      "+ commit + push. Lanes do iterative work on the omos/<slug> branch " +
+      "in the worktree (pathspec commits), then squash-merge into main " +
+      "from the main checkout and auto-push main. Blocked: " +
+      snippet(seg) +
+      ". Read-only git and `git push` stay allowed.",
+  };
+}
+
+function classifyLaneGit(command, event, sessionID) {
+  let cwdOverride = eventWorkdir(event); // null = main checkout (outside a worktree)
+  let pendingLocal = false;
+  for (const seg of splitSegments(command)) {
+    const toks = stripCommandPrefixes(tokenize(seg));
+    if (!toks.length) continue;
+    const head = baseName(toks[0]).toLowerCase();
+    if (head === "cd") {
+      if (typeof toks[1] === "string" && toks[1]) cwdOverride = toks[1];
+      continue;
+    }
+    if (head !== "git") continue;
+    const info = gitSegmentInfo(toks);
+    if (!info) continue;
+    const effective = info.target ?? cwdOverride;
+    const inWorktree = effective ? isWorktreePath(effective) : false;
+    if (info.sub === "merge") {
+      if (inWorktree) continue;
+      const squash = info.args.some((a) => a === "--squash");
+      const omos = info.args.some(
+        (a) => !a.startsWith("-") && a.startsWith("omos/"),
+      );
+      if (squash && omos) {
+        pendingLocal = true;
+        if (typeof sessionID === "string" && sessionID) {
+          laneSquashPending.set(sessionID, true);
+          keepBounded();
+        }
+        continue;
+      }
+      return laneGitHit("git merge on main checkout", seg);
+    }
+    if (info.sub === "commit") {
+      if (inWorktree) continue;
+      if (pendingLocal || (typeof sessionID === "string" && laneSquashPending.get(sessionID))) {
+        pendingLocal = false;
+        if (typeof sessionID === "string" && sessionID) laneSquashPending.delete(sessionID);
+        continue;
+      }
+      return laneGitHit("git commit on main checkout", seg);
+    }
+    if (LANE_GIT_MUTATIONS.has(info.sub)) {
+      if (inWorktree) continue;
+      return laneGitHit(`git ${info.sub} on main checkout`, seg);
+    }
+    // push / pull / fetch / add / log / status / diff / show / branch /
+    // worktree / stash / ...: always allowed.
+  }
+  return null;
+}
+
 // ── agent identity (spec's chat.message Map, v2-resolved) ───────────────────
 function learnAgent(sessionID, agent) {
   if (
@@ -1695,6 +1823,20 @@ function evaluateBefore(event, projectDir) {
           agent,
           detail: `${mut.label}: ${snippet(command)}`,
           message: mut.message,
+        };
+      }
+    }
+    // Lane-workflow (owner 2026-12-28): lanes work in a worktree and land
+    // via squash-merge + commit + push; orchestrator unchanged above,
+    // unknown agents fail open.
+    if (agent !== undefined && agent !== ORCHESTRATOR) {
+      const lane = classifyLaneGit(command, event, sessionID);
+      if (lane) {
+        return {
+          kind: "lane-workflow",
+          agent,
+          detail: `${lane.label}: ${snippet(command)}`,
+          message: lane.message,
         };
       }
     }

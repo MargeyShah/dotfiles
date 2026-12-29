@@ -397,14 +397,27 @@ line itself; finish the roster entry + host key and push.
   (`ssh_allowed_signers()`).
 - Single branch `main`; boxes auto-converge via the lazy-pull prompt. Push
   from any box; others pick it up on next shell start.
-- **Pushes are deliberate — never auto-push after a commit.** Wait for the
-  owner's explicit confirmation before pushing. A push is the trigger for
-  fleet convergence (post-push hook: WoL wake → ansible converge), and power
-  state is a decision: WoL boots whichever OS the machine would pick (the
-  Element-Windows hardware dual-boots the `element` WSL distro and
-  Element-Bazzite; a WSL distro has no MAC and is only reachable after its
-  Windows host is up). Commit locally; the owner says when the fleet
-  converges.
+- **Lane workflow (owner 2026-12-28, LRN-20261228-j5f)** — every
+  file-changing lane works in a git worktree at
+  `<abs>/.slim/worktrees/<slug>/` on a transient/local `omos/<slug>`
+  branch (branches are never pushed; only `main` is), with pathspec
+  commits inside the worktree, then lands by `git merge --squash
+  omos/<slug>` into local `main` + ONE commit (index.lock wait ~10s /
+  retry ≤3 under concurrency; semantic-dependency order when multiple
+  lanes land; x7q losslessness: `git diff <pre-squash-tip> HEAD` empty,
+  squash only unpushed commits, no force-push) and AUTO-PUSHES `main`
+  to `origin/main` after harnesses are green — one squash commit per
+  lane on remote `main`, convergence hook firing per lane push
+  (owner-accepted). Enforced by the fleet-guard hook + lane briefs.
+- **Pushes are deliberate — primary/orchestrator sessions never
+  auto-push after a commit.** Wait for the owner's explicit confirmation
+  before pushing (LANE sessions auto-push per lane, above). A push is
+  the trigger for fleet convergence (post-push hook: WoL wake → ansible
+  converge), and power state is a decision: WoL boots whichever OS the
+  machine would pick (the Element-Windows hardware dual-boots the
+  `element` WSL distro and Element-Bazzite; a WSL distro has no MAC and
+  is only reachable after its Windows host is up). Commit locally; the
+  owner says when the fleet converges.
 - Multiple boxes push concurrently: if origin moved, `git fetch && git
   rebase origin/main`, resolve conflicts faithfully (keep both sides'
   intent), put new design work in a separate commit on top, then push.

@@ -864,6 +864,91 @@ test("orchestrator + mutation keyword inside quoted read-only arg -> allowed (Q7
   );
 });
 
+// ── Lane workflow (owner 2026-12-28, LRN-20261228-j5f) ──
+// Lanes work in .slim/worktrees/<slug> on omos/<slug>, then land by
+// `merge --squash omos/*` + one commit + auto-push. Main-checkout
+// iterative mutations block; worktree / landing / push / read-only pass.
+
+test("lane + git commit on main checkout -> blocked, names mandated shape", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await assert.rejects(
+    () => fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'iterative fix'" }, { agent: "fixer" })),
+    /work in a worktree: git worktree add <abs>\/\.slim\/worktrees\/<slug> -b omos\/<slug>; land via merge --squash \+ commit \+ push/,
+  );
+  const recs = await driftRecords();
+  assert.ok(recs.some((r) => r.kind === "lane-workflow"), "lane-workflow tripwire logged");
+});
+
+test("lane + git commit in a worktree (workdir / git -C / cd) -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  const wt = "/home/margey/.scripts/.slim/worktrees/hook-lane-policy";
+  await fireToolBefore(hooks, toolEvent(
+    "shell", { command: "git commit -m 'pathspec commit in worktree'", workdir: wt }, { agent: "fixer" },
+  ));
+  await fireToolBefore(hooks, toolEvent(
+    "shell", { command: `git -C ${wt} commit -m 'via git -C'` }, { agent: "designer" },
+  ));
+  await fireToolBefore(hooks, toolEvent(
+    "shell", { command: `cd ${wt} && git commit -m 'via cd'` }, { agent: "fixer" },
+  ));
+});
+
+test("lane + landing sequence (merge --squash omos/*, then commit, then push) -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  // Separate tool calls (the real landing shape): squash-merge arms a
+  // one-shot pending flag that the next main-checkout commit consumes.
+  await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/hook-lane-policy" }, { agent: "fixer" }));
+  await fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'fleet guard + docs: lane worktree policy'" }, { agent: "fixer" }));
+  await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" }));
+  // Same-command chain also lands (pending is local to the segment scan).
+  await fireToolBefore(hooks, toolEvent(
+    "shell", { command: "git merge --squash omos/other-lane && git commit -m 'landing' && git push origin main" }, { agent: "fixer" },
+  ));
+});
+
+test("lane + git push / read-only git -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  const allowed = [
+    "git push origin main",
+    "git log --oneline -5", "git status --short", "git diff HEAD",
+    "git show HEAD", "git branch --show-current", "git worktree list",
+    "git fetch origin", "git add dotfiles/.config/opencode/plugins/fleet.js",
+    'grep -n "git commit" dotfiles/.config/opencode/plugins/fleet.js',
+  ];
+  for (const command of allowed) {
+    await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "fixer" }));
+  }
+});
+
+test("lane + plain git merge / cherry-pick / am / rebase on main -> blocked", async () => {
+  const { hooks } = await freshPlugin();
+  for (const command of [
+    "git merge omos/hook-lane-policy",
+    "git merge origin/main",
+    "git cherry-pick abc123",
+    "git am patches/0001.patch",
+    "git rebase origin/main",
+  ]) {
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "fixer" })),
+      /work in a worktree/,
+      `expected block for ${command}`,
+    );
+  }
+  // Same mutations inside a worktree are iterative work, not a landing.
+  const wt = "/home/margey/.scripts/.slim/worktrees/hook-lane-policy";
+  await fireToolBefore(hooks, toolEvent(
+    "shell", { command: "git cherry-pick abc123", workdir: wt }, { agent: "fixer" },
+  ));
+});
+
+test("lane-workflow: orchestrator + git commit unchanged (allowed); unknown agent fails open", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'orchestrator direct'" }, { agent: "orchestrator" }));
+  await fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'unknown agent'" }));
+});
+
 test("degraded host: no ctx.tool domain -> setup survives, rules inactive", async () => {
   const hooks = { session: {}, permission: {} };
   const ctx = {

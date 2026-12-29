@@ -1,0 +1,10 @@
+[Unit]
+Description=Strata health watchdog tick (60 s — restart engine when not loaded)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

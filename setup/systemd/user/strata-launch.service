@@ -26,7 +26,10 @@ Wants=network-online.target
 # process exited, status=2/INVALIDARGUMENT" then restart storms). The
 # oneshot shape keeps the unit active (exited) and ExecStop tears the
 # server down; the ExecStop preset comes from the same __STRATA_PRESET__
-# token as ExecStart.
+# token as ExecStart. Supervision gap: the unit cannot see the detached
+# daemon die (live 2026-12-24: unit active/exited, :8081 dark for days) —
+# strata-health.timer (strata-health.sh, 60 s) polls /health and restarts
+# this unit when not loaded.
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=%h

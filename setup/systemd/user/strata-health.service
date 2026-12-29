@@ -1,0 +1,11 @@
+[Unit]
+Description=Strata health watchdog (restart the detached engine if :8081/health is not loaded — setup/gpu/strata-health.sh)
+# The strata-launch oneshot cannot supervise its daemonized server
+# (RemainAfterExit: unit stays "active (exited)" after the daemon dies);
+# this 60 s tick is the supervisor. Loopback probe only.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash %h/.scripts/setup/gpu/strata-health.sh

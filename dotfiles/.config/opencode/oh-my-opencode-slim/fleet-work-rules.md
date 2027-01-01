@@ -18,7 +18,10 @@ Single source for both loops. Appended via `orchestrator_append.md` /
 - Children return results via their final response.
 - Delegate ONLY with the subagent/task tool. Never create or drive sessions
   with `session.create` / `session.prompt` — that spawns a fresh orchestrator
-  session (parentless), not a child, and recurses.
+  session (parentless), not a child, and recurses. This applies to EVERY
+  agent, including `cloud-*` and lane subagents: if you cannot take an
+  assignment or need a different specialist, report the blocker to your
+  parent — never spawn a session for it.
 - For NEW work, omit `sessionID` entirely. Never pass your own session id, a
   placeholder, or any id you were not given. Pass `sessionID` only to resume
   one of YOUR OWN children, using the exact id a prior subagent call returned.

@@ -1243,11 +1243,51 @@ test("cloud + execute session.move -> deny", async () => {
   );
 });
 
-test("lane (fixer) + execute session.create -> allowed (lanes may)", async () => {
+test("lane (fixer) + execute session.create -> deny (all agents)", async () => {
   const { hooks } = await freshPlugin();
-  await fireToolBefore(
-    hooks,
-    toolEvent("execute", { code: "await tools.opencode.session.create({title:'x'});" }, { agent: "fixer" }),
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: "await tools.opencode.session.create({title:'x'});" }, { agent: "fixer" }),
+      ),
+    /delegate with the subagent tool/,
+  );
+});
+
+test("cloud-oracle child + execute session.create -> deny (stray regression)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent(
+          "execute",
+          {
+            code: "const r=await tools.opencode.session.create({directory:'/repo',title:'L2 read-only code review',agent:'code-review',prompt:'x'}); return r;",
+          },
+          { agent: "cloud-oracle" },
+        ),
+      ),
+    /delegate with the subagent tool/,
+  );
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "session-deny" && r.agent === "cloud-oracle"),
+    "session-deny logged for cloud-oracle",
+  );
+});
+
+test("cloud-council + execute session.prompt -> deny (all agents)", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: "await tools.opencode.session.prompt({sessionID:'ses_x'});" }, { agent: "cloud-council" }),
+      ),
+    /delegate with the subagent tool/,
   );
 });
 

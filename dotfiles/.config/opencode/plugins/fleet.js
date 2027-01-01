@@ -911,16 +911,18 @@ const TOOL_ALIASES = new Map([
 ]);
 
 // ── delegation hardening (fleet-work-rules §Delegation, owner 2027-01-01) ──
-// Primary orchestrator loops (orchestrator + cloud) delegate with the
-// subagent tool and must never create/drive sessions themselves — doing so
-// spawns a parentless orchestrator session and recurses. Two rules:
-//  (a) SELF-HEAL: a primary that passes its OWN session id (or a placeholder)
-//      as `sessionID` on a NEW delegation makes the host reject the call, and
+// Sessions delegate with the subagent tool and must never create/drive
+// sessions through Code Mode — doing so spawns a parentless orchestrator
+// session and recurses. This applies to EVERY agent (orchestrator, cloud, and
+// cloud-*/lane children alike: a cloud-oracle child spawned a parentless
+// session via execute -> session.create). Two rules:
+//  (a) SELF-HEAL: a session that passes its OWN id (or a placeholder) as
+//      `sessionID` on a NEW delegation makes the host reject the call, and
 //      the model then "recovers" by spawning a session. Strip the bad id so
 //      the call proceeds as a fresh child (mutation, fail-open).
-//  (b) DENY: a primary calling session.create/session.move through Code Mode
-//      execute is refused with a directive to use the subagent tool.
-const ORCHESTRATOR_AGENTS = new Set([ORCHESTRATOR, "cloud"]);
+//  (b) DENY: any known agent calling session.create/session.move/session.prompt
+//      through Code Mode execute is refused with a directive to use the
+//      subagent tool.
 const SUBAGENT_TOOL = "subagent";
 // Host names the delegation tool may be registered under (host normalization
 // maps task -> subagent; a host may still register the raw `task`).
@@ -2271,10 +2273,10 @@ function evaluateBefore(event, projectDir) {
     };
   }
 
-  // Delegation hardening: a primary orchestrator creating/moving sessions
+  // Delegation hardening: any session creating/moving/driving sessions
   // through Code Mode execute bypasses the subagent tool and spawns a
-  // parentless orchestrator session. Refuse it; lanes (non-orchestrators)
-  // are left alone, and an unknown agent fails open (tripwired).
+  // parentless session. Refuse it for EVERY known agent; an unknown agent
+  // fails open (tripwired).
   if (tool === EXECUTE_TOOL) {
     const code = input && typeof input.code === "string" ? input.code : null;
     if (!code || !SESSION_MGMT_RE.test(code)) return null;
@@ -2289,16 +2291,15 @@ function evaluateBefore(event, projectDir) {
       });
       return null;
     }
-    if (!ORCHESTRATOR_AGENTS.has(agent)) return null; // lanes may
     return {
       kind: "session-deny",
       agent,
       detail: `session mgmt via execute: ${snippet(code)}`,
       message:
-        "Primary orchestrators delegate with the subagent tool; they never " +
-        "create, move, or drive sessions (session.create / session.move / " +
-        `session.prompt). Dispatch a specialist via the subagent tool ` +
-        `instead. Blocked: ${snippet(code)}. ` +
+        "No agent may create, move, or drive sessions through Code Mode; " +
+        "delegate with the subagent tool instead (session.create / " +
+        "session.move / session.prompt). Report a blocked delegation to your " +
+        `parent session. Blocked: ${snippet(code)}. ` +
         "(fleet-work-rules §Delegation.)",
     };
   }

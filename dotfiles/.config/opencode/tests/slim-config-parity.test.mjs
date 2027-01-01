@@ -49,3 +49,17 @@ test("both slim configs keep replaceBuiltinSubagents + freshForIndependentWork",
     assert.ok(/"freshForIndependentWork"\s*:\s*true/.test(text), p);
   }
 });
+
+test("cloud-security-expert uses the non-Claude GLM 5.4 Uncensored model", async () => {
+  for (const p of [STATIC, TEMPLATE]) {
+    const text = await read(p);
+    const m = text.match(
+      /"cloud-security-expert"\s*:\s*\{[\s\S]*?"model"\s*:\s*"([^"]+)"/,
+    );
+    assert.equal(
+      m?.[1],
+      "magnetapi/glm-5.4-uncensored",
+      `${p} cloud-security-expert model`,
+    );
+  }
+});

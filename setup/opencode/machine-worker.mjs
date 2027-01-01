@@ -71,6 +71,7 @@ const log = (...a) => console.error(new Date().toISOString(), ...a);
 // behavior is unchanged. See docs/opencode-machines.md §cashew-ctr ›
 // Files + §Next increments.
 const ACTIVITY_FILE = process.env.BACKSTOP_TOUCH || "";
+const JOB_LEASE_FILE = process.env.WORKER_JOB_LEASE_FILE || `${os.homedir()}/.local/state/opencode/worker-activity.jobs.${process.pid}`;
 const IDLE_MIN = Number(process.env.BACKSTOP_IDLE_MINUTES || 0);
 // Stale-link watchdog (native workers only): a half-open TCP connection
 // (peer slept, network dropped without FIN/RST) NEVER fires ws "close", so
@@ -93,6 +94,40 @@ const touchActivity = () => {
   if (!ACTIVITY_FILE) return;
   try { writeFileSync(ACTIVITY_FILE, new Date().toISOString()); } catch {}
 };
+
+const activeJobs = new Set();
+const publishJobLease = () => {
+  try {
+    mkdirSync(path.dirname(JOB_LEASE_FILE), { recursive: true });
+    const body = activeJobs.size ? `${Math.floor(Date.now() / 1000)} ${activeJobs.size}\n` : "";
+    const tmp = `${JOB_LEASE_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, body, { mode: 0o600 });
+    renameSync(tmp, JOB_LEASE_FILE);
+  } catch (e) {
+    log("job lease update failed:", String(e));
+  }
+};
+const startJobLease = (id) => {
+  activeJobs.add(id);
+  liveJobs = activeJobs.size;
+  touchActivity();
+  publishJobLease();
+};
+const finishJobLease = (id) => {
+  activeJobs.delete(id);
+  liveJobs = activeJobs.size;
+  touchActivity();
+  publishJobLease();
+};
+const leaseHeartbeat = setInterval(() => {
+  if (activeJobs.size > 0) publishJobLease();
+}, 20_000);
+leaseHeartbeat.unref();
+process.on("exit", () => {
+  clearInterval(leaseHeartbeat);
+  try { rmSync(JOB_LEASE_FILE, { force: true }); } catch {}
+});
+publishJobLease(); // Clear a stale lease from a previous worker process.
 const enc = (d) => Buffer.from(d).toString("base64");
 const ftype = (s) => s.isFile() ? "file" : s.isDirectory() ? "directory" : s.isSymbolicLink() ? "symlink" : "other";
 const fileInfo = (p) => { const s = lstatSync(p); return { type: ftype(s), size: s.isDirectory() ? 0 : s.size, mtimeMs: s.mtimeMs }; };
@@ -176,7 +211,8 @@ async function runOnce() {
       let p;
       try { p = spawn(msg.argv[0], msg.argv.slice(1), { cwd: msg.cwd || os.homedir(), env: { ...process.env, ...(msg.env||{}) }, stdio: ["pipe","pipe","pipe"] }); }
       catch (e) { sendMsg({ type:"failed", id: msg.id, request:"start", message: String(e) }); continue; }
-      rec.proc = p; liveJobs++;
+      rec.proc = p;
+      startJobLease(msg.id);
       sendMsg({ type: "started", id: msg.id, pid: p.pid });
       const onData = (d, stream) => {
         if (rec.outputFile) { try { appendFileSync(rec.outputFile, d); } catch {} } else { sendMsg({ type:"output", id: msg.id, offset: rec.bytes, stream, data: enc(d) }); }
@@ -185,7 +221,12 @@ async function runOnce() {
       p.stdout.on("data", (d) => onData(d, "stdout"));
       p.stderr.on("data", (d) => onData(d, "stderr"));
       p.on("error", (e) => sendMsg({ type:"failed", id: msg.id, request:"start", message: String(e) }));
-      p.on("exit", (code, sig) => { rec.code = code; rec.signal = sig; liveJobs--; sendMsg(exitMsg(msg.id, rec)); });
+      p.on("exit", (code, sig) => {
+        rec.code = code;
+        rec.signal = sig;
+        sendMsg(exitMsg(msg.id, rec));
+      });
+      p.once("close", () => finishJobLease(msg.id));
     } else if (msg.type === "attach") {
       const rec = procs.get(msg.id); if (!rec) continue;
       if (rec.outputFile) { try { const buf = readFileSync(rec.outputFile); const slice = buf.subarray(msg.from||0); if (slice.length) sendMsg({ type:"output", id: msg.id, offset: msg.from||0, stream: "stdout", data: enc(slice) }); } catch {} }

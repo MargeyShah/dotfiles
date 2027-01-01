@@ -179,7 +179,35 @@ def build():
         inv.setdefault("rostered", {"hosts": []})["hosts"].append(name)
 
     for gname, members in sorted(role_groups.items()):
+        # The reusable primary-worker roster expands each primary host to its
+        # preferred container worker plus a bare-metal fallback. Keep aliases
+        # derived from the one HOSTS_PRIMARY_WORKERS source in env.zsh.
+        primary_worker_hosts = members if gname == "primary_workers" else []
         g = inv.setdefault(gname, {"hosts": []})
+        if gname == "primary_workers":
+            # The provisioning group contains SSH-reachable bare-metal hosts
+            # only. Container worker aliases live in a separate metadata group
+            # so --limit primary_workers cannot target aliases without SSH.
+            g["hosts"].extend(primary_worker_hosts)
+            container_group = inv.setdefault("primary_worker_containers", {"hosts": []})
+            for host in primary_worker_hosts:
+                alias = f"{host}-ctr"
+                container_group["hosts"].append(alias)
+                inv["_meta"]["hostvars"].setdefault(alias, {}).update({
+                    "fleet_container_host": host,
+                    "fleet_worker_kind": "container",
+                    "fleet_primary_worker_host": False,
+                })
+                if host in hosts:
+                    inv["_meta"]["hostvars"][host]["fleet_primary_worker_host"] = True
+                else:
+                    sys.stderr.write(
+                        f"fleet_inventory: primary worker {host} has no SSH Host block\n"
+                    )
+                    inv["_meta"]["hostvars"].setdefault(
+                        host, {"fleet_no_roster_block": True, "fleet_primary_worker_host": True}
+                    )
+            continue
         for m in members:
             g["hosts"].append(m)
             if m not in hosts:
@@ -190,6 +218,10 @@ def build():
                     f"fleet_inventory: {m} is in HOSTS_{gname.upper()} but has no "
                     "Host block in dotfiles/ssh/config\n"
                 )
+                continue
+            if gname == "primary_workers":
+                inv["_meta"]["hostvars"][m]["fleet_primary_worker_host"] = True
+
 
     # Roster-drift warning: a registry entry with no roster block can never be
     # reached (nor woken via the wakeable group) by ansible.

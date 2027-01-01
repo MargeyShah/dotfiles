@@ -1,0 +1,23 @@
+---
+# Derived from HOSTS_PRIMARY_WORKERS in env.zsh. Container aliases are
+# metadata-only inventory entries; this group targets each parent host once.
+# This provisioning lane is independent of fleet_provision and default-off.
+fleet_primary_workers_enabled: false
+fleet_primary_workers_install_runtime: true
+fleet_primary_worker_runtime_by_family:
+  mac: container
+  ubuntu: podman
+  bazzite: podman
+  wsl: podman
+fleet_primary_worker_runtime: "{{ fleet_primary_worker_runtime_by_family[fleet_family] }}"
+fleet_primary_worker_packages_by_family:
+  mac: [rsync]
+  ubuntu: [rsync, podman]
+  bazzite: [rsync, podman]
+  wsl: [rsync, podman]
+fleet_primary_worker_packages: "{{ fleet_primary_worker_packages_by_family[fleet_family] }}"
+# Runtime selection is per-family; Apple Container is operator-installed.
+# The role installs packages where supported, then probes the selected runtime
+# as the target user before it runs the provisioning script.
+fleet_primary_worker_runtime_ready_by_host: {}
+fleet_primary_worker_runtime_ready: "{{ fleet_primary_worker_runtime_ready_by_host.get(inventory_hostname, false) }}"

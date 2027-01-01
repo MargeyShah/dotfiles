@@ -78,6 +78,9 @@ export HOSTS_WINDOWS=( "Element-Windows" )
 # per-host special cases. Dispatch rule + honest gaps:
 # docs/opencode-machines.md §Work handoff.
 export HOSTS_WORK_HANDOFF=( "Pine" "Pistachio" )
+# Reusable primary worker pool (Pistachio intentionally excluded). Container
+# workers are preferred for generic jobs; native hosts are OS-specific fallback.
+export HOSTS_PRIMARY_WORKERS=( "Pine" "cashew" )
 
 # Hardware-specific list (not a role): hosts whose particular HW needs custom
 # tuning applied at install time.

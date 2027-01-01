@@ -34,7 +34,9 @@
 # Wake tasks carry TWO gates: the `wake` tag (so --tags filters isolate them)
 # and an explicit ansible_run_tags check (so a default run never sends magic
 # packets — ansible_run_tags is ['all'] when no --tags is given, which does
-# not contain 'wake').
+# not contain 'wake'). Primary-worker provisioning is separately opt-in via
+# --tags primary_workers and -e fleet_primary_workers_enabled=true; it can
+# install runtimes and start local worker units.
 
 - name: Wake pass — bring down fleet hosts up (opt-in via --tags wake)
   hosts: all
@@ -97,7 +99,7 @@
   pre_tasks:
     - name: Gather facts (provisioning lanes only)
       ansible.builtin.setup:
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, primary_workers, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # Family/context facts live in the shared task file (the deprovision
     # play needs them too — single source, DRY). Static import (not
@@ -106,7 +108,7 @@
     # tags apply to the inner task.
     - name: Detect fleet family + context facts (shared tasks/family-facts.yml)
       ansible.builtin.import_tasks: tasks/family-facts.yml
-      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
+      tags: [base, shell, editor, dotfiles, ssh, hygiene, opencode, server, desktop, disney, windows, basalt, llm_engine, primary_workers, family_ubuntu, family_bazzite, family_wsl, family_mac, provisioning]
 
     # dpkg arch is NOT ansible_architecture (x86_64 != amd64 — review finding
     # 3): apt arch lines must match dpkg, or gh/docker-ce become uninstallable.
@@ -180,6 +182,12 @@
     - role: basalt
       when: "'llm_primary' in group_names"
       tags: [basalt, provisioning]
+    # --- primary container workers (explicit opt-in; separate from ordinary
+    #     fleet_provision so llm_primary hosts remain excluded from all normal
+    #     lanes while still allowing worker capacity to be provisioned) --------
+    - role: primary_workers
+      when: fleet_primary_workers_enabled | bool and fleet_primary_worker_host | default(false) | bool
+      tags: [primary_workers, provisioning]
     # --- llm_engine lane (BOTH LLM tiers: engine selection + GPU policy —
     #     NOT gated on fleet_provision, the basalt carve-out precedent: the
     #     model host's own management is not work allocation; owner

@@ -229,10 +229,9 @@ install_unit() {
     [ -f "$tpl" ] || die "template missing: $tpl"
     local inhibit=""
     if [ "$NO_GUARD" != 1 ] && command -v systemd-inhibit >/dev/null 2>&1; then
-      # DELAY mode (not block): block needs polkit auth_admin — impossible
-      # in a headless user unit (denied -> Restart loop) — and would fight
-      # an explicit owner sleep; delay needs no auth and yields to it (right
-      # precedence for a build/test worker window). Rationale in the template.
+      # Delay is a best-effort backstop only; fleet-keep-awake consumes the
+      # shared host activity/job lease for actual job-lifetime protection. The
+      # delay inhibitor still yields to explicit owner sleep.
       inhibit="systemd-inhibit --what=sleep --mode=delay --who=oc-worker --why=${NAME}_container_window"
     fi
     # Docker runtime: the unit process needs docker.sock access. A user
@@ -283,7 +282,7 @@ do_check() {
     info "seed: OK ($SEED)"
   else info "seed: MISSING/INVALID ($SEED)"; rc=1; fi
   if [ -z "$RUNTIME" ]; then info "image: UNKNOWN (no runtime)"
-  elif image_exists; then info "image: OK ($IMAGE, $RUNTIME)"; else info "image: MISSING ($IMAGE, $RUNTIME)"; rc=1; fi
+  elif image_exists "$IMAGE"; then info "image: OK ($IMAGE, $RUNTIME)"; else info "image: MISSING ($IMAGE, $RUNTIME)"; rc=1; fi
   if [ "$(uname)" = Darwin ]; then
     local dst="$HOME/Library/LaunchAgents/$LABEL.plist"
     if [ -f "$dst" ] && launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then

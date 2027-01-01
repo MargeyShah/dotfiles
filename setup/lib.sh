@@ -519,6 +519,8 @@ resolve_pkg() {
                 zoxide)   echo "brew:zoxide";   return ;;
                 fd)       echo "brew:fd";       return ;;
                 ripgrep)  echo "brew:ripgrep";  return ;;
+                rsync)    echo "brew:rsync";    return ;;
+                podman)   echo "brew:podman";   return ;;
                 luarocks) echo "brew:luarocks"; return ;;
                 xh)       echo "brew:xh";       return ;;
                 dog)      echo "brew:doggo";    return ;;
@@ -2433,6 +2435,7 @@ install_deps() {
     install_apps deps \
         base \
         brew \
+        rsync \
         zinit \
         coreutils \
         fzf \

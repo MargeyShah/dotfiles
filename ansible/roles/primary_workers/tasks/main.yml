@@ -1,0 +1,93 @@
+---
+# Primary container-worker provisioning is deliberately independent of
+# fleet_provision. Pairing remains separate so one-time join strings never
+# enter inventory, Ansible vars or logs.
+
+- name: validate this is a rostered primary host
+  ansible.builtin.assert:
+    that:
+      - fleet_primary_worker_host | default(false) | bool
+      - fleet_is_known | bool
+      - not fleet_in_container | bool
+      - fleet_primary_worker_runtime | length > 0
+      - fleet_primary_worker_packages | length > 0
+    fail_msg: "primary_workers requires a rostered bare-metal primary and complete runtime configuration"
+  tags: primary_workers
+
+- name: verify container-worker provisioner exists on target checkout
+  ansible.builtin.stat:
+    path: "{{ fleet_repo_dir }}/setup/opencode/container-worker/provision.sh"
+  register: primary_worker_provisioner
+  tags: primary_workers
+
+- name: ensure worker runtime and transfer tooling are installed
+  ansible.builtin.package:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ fleet_primary_worker_packages }}"
+  become: "{{ fleet_family != 'mac' }}"
+  when: fleet_primary_workers_install_runtime | bool
+  tags: primary_workers
+
+- name: require operator-verified runtime when package installation is disabled
+  ansible.builtin.assert:
+    that: fleet_primary_worker_runtime_ready | bool
+    fail_msg: >-
+      {{ inventory_hostname }} runtime {{ fleet_primary_worker_runtime }} must be
+      verified and usable when fleet_primary_workers_install_runtime=false; set
+      fleet_primary_worker_runtime_ready_by_host.{{ inventory_hostname }}=true.
+  when: not fleet_primary_workers_install_runtime | bool
+  tags: primary_workers
+
+- name: verify selected runtime is available after package installation
+  ansible.builtin.command:
+    argv: ["{{ fleet_primary_worker_runtime }}", "--version"]
+  become: false
+  changed_when: false
+  when: fleet_primary_workers_install_runtime | bool
+  tags: primary_workers
+
+- name: ensure Docker service is running for Docker runtime
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+  become: true
+  when:
+    - fleet_primary_workers_install_runtime | bool
+    - fleet_primary_worker_runtime == 'docker'
+    - fleet_family != 'mac'
+  tags: primary_workers
+
+- name: enable linger for user worker service
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ ansible_user_id }}"]
+  become: true
+  changed_when: false
+  when: fleet_family != 'mac'
+  tags: primary_workers
+
+- name: provision primary container worker
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ fleet_repo_dir }}/setup/opencode/container-worker/provision.sh"
+      - --name
+      - "{{ inventory_hostname }}-ctr"
+      - --runtime
+      - "{{ fleet_primary_worker_runtime }}"
+  register: primary_worker_provision
+  changed_when: >-
+    'seed generated:' in primary_worker_provision.stdout or
+    'image built:' in primary_worker_provision.stdout or
+    'unit installed+started:' in primary_worker_provision.stdout or
+    'unit file installed at' in primary_worker_provision.stdout
+  tags: primary_workers
+
+- name: report pairing remains operator-driven
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}-ctr is provisioned but is not asserted online
+      until separately paired with a short-lived join string; verify with
+      opencode machine list.
+  tags: primary_workers

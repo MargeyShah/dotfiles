@@ -379,6 +379,7 @@ line itself; finish the roster entry + host key and push.
 
 ## Git
 
+- **Container stacks stay comment-light** — no explanatory comments in `stacks/` compose files; the values are self-describing. (Owner 2026-12-29.)
 - Key naming (one UNIQUE key per host, never shared): fleet MESH identity
   `~/.ssh/id_ed25519_mesh` (dials in/out across the fleet; never registered
   with GitHub); GIT identity `~/.ssh/id_ed25519_<site>_<account>`

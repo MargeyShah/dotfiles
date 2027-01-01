@@ -910,6 +910,35 @@ const TOOL_ALIASES = new Map([
   ["apply_patch", "patch"],
 ]);
 
+// ── delegation hardening (fleet-work-rules §Delegation, owner 2027-01-01) ──
+// Primary orchestrator loops (orchestrator + cloud) delegate with the
+// subagent tool and must never create/drive sessions themselves — doing so
+// spawns a parentless orchestrator session and recurses. Two rules:
+//  (a) SELF-HEAL: a primary that passes its OWN session id (or a placeholder)
+//      as `sessionID` on a NEW delegation makes the host reject the call, and
+//      the model then "recovers" by spawning a session. Strip the bad id so
+//      the call proceeds as a fresh child (mutation, fail-open).
+//  (b) DENY: a primary calling session.create/session.move through Code Mode
+//      execute is refused with a directive to use the subagent tool.
+const ORCHESTRATOR_AGENTS = new Set([ORCHESTRATOR, "cloud"]);
+const SUBAGENT_TOOL = "subagent";
+// Host names the delegation tool may be registered under (host normalization
+// maps task -> subagent; a host may still register the raw `task`).
+const DELEGATION_TOOL_NAMES = ["subagent", "task"];
+const EXECUTE_TOOL = "execute";
+// A real child session id is `ses_` + a long alphanumeric token; shorter or
+// differently shaped strings (ses_new, sese, sessions-placeholder, …) are
+// model placeholders.
+const SESSION_ID_RE = /^ses_[A-Za-z0-9]{16,}$/;
+// A session-management call inside a Code Mode execute body. Matches the dot
+// and bracket/string-property forms for each segment (`tools.opencode.session
+// .create`, `tools["opencode"]["session"]["create"]`, …) and prompt as well
+// as create/move. (Fully aliased/destructured forms cannot be caught by a
+// string scan — a documented limit; the self-heal + subagent path cover the
+// real failure mode.)
+const SESSION_MGMT_RE =
+  /\btools\s*(?:\.\s*opencode\s*|\[\s*["']opencode["']\s*\])\s*(?:\.\s*session\s*|\[\s*["']session["']\s*\])\s*(?:\.\s*(?:create|move|prompt)\b|\[\s*["'](?:create|move|prompt)["']\s*\])/;
+
 // Fleet machine names (AGENTS.md §Fleet machines) — raw ssh to these is
 // denied in favor of the opencode machines route.
 const FLEET_HOSTS = new Set([
@@ -2079,6 +2108,62 @@ async function nudge(event, ctx) {
   });
 }
 
+// ── delegation self-heal (mutation only) ────────────────────────────────────
+// See SESSION_MGMT_RE/SESSION_ID_RE above. Strips a misused `sessionID` from a
+// subagent/task call so a fresh delegation succeeds instead of erroring (which
+// is what drove the session.create fallback). A sessionID is legitimate ONLY
+// when it resolves to one of the CALLER's own children; own ids, placeholders,
+// and well-formed-but-nonexistent/foreign ids are all stripped. Returns the
+// (possibly new) input object; never returns a deny. Fail-open.
+async function selfHealDelegation(event, ctx) {
+  const input = event?.input;
+  if (normalizeToolName(event?.tool) !== SUBAGENT_TOOL) return input;
+  if (!input || typeof input !== "object") return input;
+  const sid = input.sessionID;
+  if (typeof sid !== "string" || !sid) return input;
+  const caller =
+    typeof event?.sessionID === "string" ? event.sessionID : undefined;
+  let bad = (caller !== undefined && sid === caller) || !SESSION_ID_RE.test(sid);
+  // A well-formed id still has to resolve to a child of THIS session. When we
+  // cannot verify (no session.get capability), the id is unusable — a fresh
+  // child is always safe, so fail closed at the delegation boundary.
+  if (!bad) {
+    if (typeof ctx?.session?.get !== "function") {
+      bad = true;
+    } else {
+      try {
+        const info = await ctx.session.get({ sessionID: sid });
+        const rec =
+          info && typeof info === "object" && info.data && typeof info.data === "object"
+            ? info.data
+            : info;
+        const parentID =
+          rec && typeof rec.parentID === "string"
+            ? rec.parentID
+            : rec && typeof rec.parent_id === "string"
+              ? rec.parent_id
+              : undefined;
+        bad = !(parentID !== undefined && caller !== undefined && parentID === caller);
+      } catch {
+        bad = true; // unknown/unreadable id -> treat the call as a new delegation
+      }
+    }
+  }
+  if (!bad) return input;
+  const next = { ...input };
+  delete next.sessionID;
+  logDrift("delegation-selfheal", {
+    sessionID: caller ?? null,
+    agent: resolveAgent(event),
+    tool: event?.tool,
+    detail: `stripped sessionID ${JSON.stringify(sid).slice(
+      0,
+      60,
+    )} — not a child of the caller; treated as a new child`,
+  });
+  return next;
+}
+
 // ── rule evaluation (pure decision; tripwires logged inside) ────────────────
 function evaluateBefore(event, projectDir) {
   const tool = normalizeToolName(event?.tool);
@@ -2186,6 +2271,38 @@ function evaluateBefore(event, projectDir) {
     };
   }
 
+  // Delegation hardening: a primary orchestrator creating/moving sessions
+  // through Code Mode execute bypasses the subagent tool and spawns a
+  // parentless orchestrator session. Refuse it; lanes (non-orchestrators)
+  // are left alone, and an unknown agent fails open (tripwired).
+  if (tool === EXECUTE_TOOL) {
+    const code = input && typeof input.code === "string" ? input.code : null;
+    if (!code || !SESSION_MGMT_RE.test(code)) return null;
+    if (agent === undefined) {
+      logDrift("unknown-agent", {
+        sessionID: sessionID ?? null,
+        agent: null,
+        tool,
+        detail: `fail-open: session mgmt by UNKNOWN agent via execute: ${snippet(
+          code,
+        )}`,
+      });
+      return null;
+    }
+    if (!ORCHESTRATOR_AGENTS.has(agent)) return null; // lanes may
+    return {
+      kind: "session-deny",
+      agent,
+      detail: `session mgmt via execute: ${snippet(code)}`,
+      message:
+        "Primary orchestrators delegate with the subagent tool; they never " +
+        "create, move, or drive sessions (session.create / session.move / " +
+        `session.prompt). Dispatch a specialist via the subagent tool ` +
+        `instead. Blocked: ${snippet(code)}. ` +
+        "(fleet-work-rules §Delegation.)",
+    };
+  }
+
   return null;
 }
 
@@ -2264,6 +2381,16 @@ const setupGuard = async (ctx) => {
   // bug is swallowed (fail-open) so a broken guard never bricks a session.
   if (typeof ctx?.tool?.hook === "function") {
     await ctx.tool.hook("execute.before", async (event) => {
+      // Delegation self-heal runs FIRST and mutates input only (own-guard so
+      // a self-heal bug can never suppress the deny rules below). NOTE: the
+      // delegation tool is not routed through this hook on all hosts — the
+      // tool.transform wrapper below is the primary seam; this is a backstop.
+      try {
+        const healed = await selfHealDelegation(event, ctx);
+        if (healed !== event.input) event.input = healed;
+      } catch (err) {
+        stderrOnce("selfheal", err);
+      }
       let decision = null;
       try {
         decision = evaluateBefore(event, projectDir);
@@ -2288,6 +2415,54 @@ const setupGuard = async (ctx) => {
         stderrOnce("after", err);
       }
     });
+    // Delegation self-heal — PRIMARY seam. The subagent/task tool is NOT
+    // routed through execute.before; it is wrapped here (native v2
+    // tool.transform), exactly as the Slim preset wrapper does. We strip a
+    // misused sessionID from the args before the tool's own validation runs,
+    // so a fresh delegation succeeds instead of erroring into the
+    // session.create fallback. Fail-open.
+    if (typeof ctx?.tool?.transform === "function") {
+      try {
+        const wrapped = new WeakSet();
+        await ctx.tool.transform((draft) => {
+          // Register under every host name the delegation tool may use
+          // (host normalization maps task -> subagent, but a host may register
+          // the raw `task`); the WeakSet dedupes a shared execute fn.
+          for (const name of DELEGATION_TOOL_NAMES) {
+            try {
+              draft.update(name, (tool) => {
+                if (typeof tool?.execute !== "function" || wrapped.has(tool.execute))
+                  return;
+                const execute = tool.execute;
+                const healed = async (input, context) => {
+                  let next = input;
+                  try {
+                    next = await selfHealDelegation(
+                      {
+                        tool: SUBAGENT_TOOL,
+                        input,
+                        sessionID: context?.sessionID,
+                        agent: context?.agent,
+                      },
+                      ctx,
+                    );
+                  } catch (err) {
+                    stderrOnce("selfheal", err);
+                  }
+                  return execute.call(tool, next, context);
+                };
+                wrapped.add(healed);
+                tool.execute = healed;
+              });
+            } catch (err) {
+              stderrOnce("selfheal-transform", err);
+            }
+          }
+        });
+      } catch (err) {
+        stderrOnce("selfheal-transform-reg", err);
+      }
+    }
   } else {
     // Degraded host: rules inactive, loudly. Never brick the session.
     stderrOnce(

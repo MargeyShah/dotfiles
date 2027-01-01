@@ -16,6 +16,14 @@ Single source for both loops. Appended via `orchestrator_append.md` /
 - One fresh child per independent deliverable; reuse a child only for
   follow-ups on the same deliverable. At most 3 concurrent children.
 - Children return results via their final response.
+- Delegate ONLY with the subagent/task tool. Never create or drive sessions
+  with `session.create` / `session.prompt` — that spawns a fresh orchestrator
+  session (parentless), not a child, and recurses.
+- For NEW work, omit `sessionID` entirely. Never pass your own session id, a
+  placeholder, or any id you were not given. Pass `sessionID` only to resume
+  one of YOUR OWN children, using the exact id a prior subagent call returned.
+- If a subagent call errors, report the error. Do not work around it by
+  spawning a new session.
 
 ## Cleanup
 

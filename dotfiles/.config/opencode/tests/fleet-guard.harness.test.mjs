@@ -55,14 +55,24 @@ function makeCtx(opts = {}) {
       hook: async (name, cb) => {
         (hooks.session[name] ??= []).push(cb);
       },
-      get: async () => {
-        if (opts.getThrows) throw new Error("session.get unavailable");
-        return { data: { directory: opts.directory ?? "/unknown/project" } };
-      },
+      get: opts.noGet
+        ? undefined
+        : async () => {
+            if (opts.getThrows) throw new Error("session.get unavailable");
+            return {
+              data: {
+                directory: opts.directory ?? "/unknown/project",
+                parentID: opts.parentID,
+              },
+            };
+          },
     },
     tool: {
       hook: async (name, cb) => {
         (hooks.tool[name] ??= []).push(cb);
+      },
+      transform: async (cb) => {
+        (hooks.transforms ??= []).push(cb);
       },
     },
     permission: {
@@ -126,6 +136,24 @@ async function fireToolBefore(hooks, event) {
 
 async function fireToolAfter(hooks, event) {
   for (const h of hooks.tool["execute.after"] ?? []) await h(event);
+}
+
+// Apply the captured tool.transform drafts to a pre-seeded registry (both real
+// host names) and return the (wrapped) delegation tool. `update` only touches
+// an EXISTING key, so a wrapper that forgets a name is caught. The base
+// execute echoes its input so tests can inspect what the wrapper passed.
+function delegationTool(hooks, name = "subagent") {
+  const registry = {
+    subagent: { execute: async (input) => ({ ok: true, input }) },
+    task: { execute: async (input) => ({ ok: true, input }) },
+  };
+  const draft = {
+    update: (n, fn) => {
+      if (registry[n]) fn(registry[n]);
+    },
+  };
+  for (const cb of hooks.transforms ?? []) cb(draft);
+  return registry[name];
 }
 
 async function firePermission(hooks, event) {
@@ -1120,4 +1148,237 @@ test("degraded host: no ctx.tool domain -> setup survives, rules inactive", asyn
   // Session-side still works (agent learning / reminder path alive).
   const event = ctxEvent("designer", "ses_deg");
   for (const h of hooks.session["context"] ?? []) await h(event);
+});
+
+// ── Delegation hardening (fleet-work-rules §Delegation) ──
+// Self-heal: a misused subagent sessionID is stripped, call proceeds.
+// Deny: a primary creating/moving sessions via Code Mode execute is refused.
+
+test("subagent + OWN sessionID -> stripped (self-heal), call proceeds, drift logged", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const event = toolEvent(
+    "subagent",
+    { agent: "cloud-explorer", prompt: "review", sessionID: "ses_x" },
+    { agent: "cloud", sessionID: "ses_x" },
+  );
+  await fireToolBefore(hooks, event); // must NOT throw
+  assert.equal(event.input.sessionID, undefined, "own sessionID stripped");
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "delegation-selfheal"),
+    "delegation-selfheal tripwire logged",
+  );
+});
+
+test("subagent + placeholder sessionID (ses_new / sese) -> stripped", async () => {
+  const { hooks } = await freshPlugin();
+  const e1 = toolEvent("subagent", { agent: "cloud-oracle", sessionID: "ses_new" }, { agent: "cloud" });
+  await fireToolBefore(hooks, e1);
+  assert.equal(e1.input.sessionID, undefined);
+  const e2 = toolEvent("subagent", { agent: "cloud-oracle", sessionID: "sese" }, { agent: "cloud" });
+  await fireToolBefore(hooks, e2);
+  assert.equal(e2.input.sessionID, undefined);
+});
+
+test("subagent + well-formed CHILD sessionID (parent === caller) -> preserved", async () => {
+  const { hooks } = await freshPlugin({ parentID: "ses_x" });
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7";
+  const event = toolEvent("subagent", { agent: "cloud-explorer", sessionID: sid }, { agent: "cloud", sessionID: "ses_x" });
+  await fireToolBefore(hooks, event);
+  assert.equal(event.input.sessionID, sid, "resumable child id preserved");
+});
+
+test("subagent + well-formed FOREIGN id (parent !== caller) -> stripped", async () => {
+  const { hooks } = await freshPlugin({ parentID: "ses_other" });
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7";
+  const event = toolEvent("subagent", { agent: "cloud-explorer", sessionID: sid }, { agent: "cloud", sessionID: "ses_x" });
+  await fireToolBefore(hooks, event);
+  assert.equal(event.input.sessionID, undefined, "foreign id stripped");
+});
+
+test("subagent + well-formed id that does NOT resolve -> stripped", async () => {
+  const { hooks } = await freshPlugin({ getThrows: true });
+  const sid = "ses_d2dcfbf49ffGJqgvlL3274fPZ"; // real-format, but gone
+  const event = toolEvent("subagent", { agent: "cloud-explorer", sessionID: sid }, { agent: "cloud", sessionID: "ses_x" });
+  await fireToolBefore(hooks, event);
+  assert.equal(event.input.sessionID, undefined, "unresolvable id stripped");
+});
+
+test("subagent + no sessionID -> untouched, no throw", async () => {
+  const { hooks } = await freshPlugin();
+  const event = toolEvent("subagent", { agent: "cloud-explorer", prompt: "x" }, { agent: "cloud" });
+  await fireToolBefore(hooks, event);
+  assert.equal(event.input.sessionID, undefined);
+});
+
+test("orchestrator + execute session.create -> deny + session-deny tripwire", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent(
+          "execute",
+          { code: "return await tools.opencode.session.create({title:'x',directory:'/repo'});" },
+          { agent: "orchestrator" },
+        ),
+      ),
+    /delegate with the subagent tool/,
+  );
+  const recs = await driftRecords();
+  assert.ok(recs.some((r) => r.kind === "session-deny"), "session-deny logged");
+});
+
+test("cloud + execute session.move -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: "await tools.opencode.session.move({directory:'/repo'});" }, { agent: "cloud" }),
+      ),
+    /delegate with the subagent tool/,
+  );
+});
+
+test("lane (fixer) + execute session.create -> allowed (lanes may)", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(
+    hooks,
+    toolEvent("execute", { code: "await tools.opencode.session.create({title:'x'});" }, { agent: "fixer" }),
+  );
+});
+
+test("orchestrator + execute WITHOUT session mgmt -> allowed", async () => {
+  const { hooks } = await freshPlugin();
+  await fireToolBefore(
+    hooks,
+    toolEvent("execute", { code: "return await tools.search({query:'x'});" }, { agent: "orchestrator" }),
+  );
+});
+
+test("orchestrator + execute session mgmt, UNKNOWN agent -> fails open (tripwire)", async () => {
+  const { hooks } = await freshPlugin();
+  await clearDrift();
+  const event = toolEvent("execute", { code: "await tools.opencode.session.create({});" });
+  event.agent = undefined;
+  await fireToolBefore(hooks, event); // no throw
+  const recs = await driftRecords();
+  assert.ok(
+    recs.some((r) => r.kind === "unknown-agent"),
+    "unknown-agent tripwire logged",
+  );
+});
+
+// The delegation tool is intercepted via tool.transform (not execute.before).
+test("transform wrapper: own sessionID -> stripped before the tool runs", async () => {
+  const { hooks } = await freshPlugin();
+  const tool = delegationTool(hooks);
+  const res = await tool.execute(
+    { agent: "cloud-explorer", prompt: "review", sessionID: "ses_x" },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, undefined, "own id stripped");
+});
+
+test("transform wrapper: placeholder sessionID -> stripped", async () => {
+  const { hooks } = await freshPlugin();
+  const tool = delegationTool(hooks);
+  const res = await tool.execute(
+    { agent: "cloud-oracle", sessionID: "ses_new" },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, undefined);
+});
+
+test("transform wrapper: real CHILD sessionID -> preserved", async () => {
+  const { hooks } = await freshPlugin({ parentID: "ses_x" });
+  const tool = delegationTool(hooks);
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7";
+  const res = await tool.execute(
+    { agent: "cloud-explorer", sessionID: sid },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, sid, "resumable child id preserved");
+});
+
+// ── Review round 1 fixes ──
+
+test("transform wrapper: also registered under the `task` alias", async () => {
+  const { hooks } = await freshPlugin();
+  const tool = delegationTool(hooks, "task");
+  assert.equal(typeof tool?.execute, "function", "task wrapper registered");
+  const res = await tool.execute(
+    { agent: "cloud-oracle", sessionID: "ses_new" },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, undefined, "task wrapper strips too");
+});
+
+test("transform wrapper: foreign well-formed id -> stripped", async () => {
+  const { hooks } = await freshPlugin({ parentID: "ses_other" });
+  const tool = delegationTool(hooks);
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7";
+  const res = await tool.execute(
+    { agent: "cloud-explorer", sessionID: sid },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, undefined, "foreign id stripped at transform");
+});
+
+test("transform wrapper: no session.get -> well-formed id stripped", async () => {
+  const { hooks } = await freshPlugin({ noGet: true });
+  const tool = delegationTool(hooks);
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7";
+  const res = await tool.execute(
+    { agent: "cloud-explorer", sessionID: sid },
+    { sessionID: "ses_x" },
+  );
+  assert.equal(res.input.sessionID, undefined, "unverifiable id stripped");
+});
+
+test("self-heal: no session.get capability -> well-formed id stripped (fail-closed)", async () => {
+  const { hooks } = await freshPlugin({ noGet: true });
+  const sid = "ses_d2e7d0dc5ffdkWmUigLLIk7nu7"; // shape-valid
+  const event = toolEvent("subagent", { agent: "cloud-explorer", sessionID: sid }, { agent: "cloud", sessionID: "ses_x" });
+  await fireToolBefore(hooks, event);
+  assert.equal(event.input.sessionID, undefined, "unverifiable id stripped");
+});
+
+test("orchestrator + execute bracket session['create'] -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: `await tools.opencode.session["create"]({title:'x'});` }, { agent: "orchestrator" }),
+      ),
+    /delegate with the subagent tool/,
+  );
+});
+
+test("orchestrator + execute fully-bracketed tools['opencode']['session']['create'] -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: `await tools["opencode"]["session"]["create"]({});` }, { agent: "cloud" }),
+      ),
+    /delegate with the subagent tool/,
+  );
+});
+
+test("orchestrator + execute session.prompt -> deny", async () => {
+  const { hooks } = await freshPlugin();
+  await assert.rejects(
+    () =>
+      fireToolBefore(
+        hooks,
+        toolEvent("execute", { code: `await tools.opencode.session.prompt({sessionID:'ses_x'});` }, { agent: "orchestrator" }),
+      ),
+    /delegate with the subagent tool/,
+  );
 });

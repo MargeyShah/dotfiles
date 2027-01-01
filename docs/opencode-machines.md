@@ -36,6 +36,14 @@ applying the `cloud` preset; root agents are unaffected either way. Adding a
 cloud model means adding it to the `magnetapi` provider's `models` list —
 see the `new-model` skill.
 
+Claude-family `magnetapi` models must additionally carry
+`compatibility.supportsThinkingBlockBinding: false`. MagnetAPI rejects
+Anthropic's `block_binding` field, which the `@opencode/ai` adapter
+auto-injects for Claude model IDs at v5.1+ (plus the
+`thinking-binding-controls-2026-08-01` beta header) — otherwise every Claude
+request 400s on a generic `invalid_request_error` (fixed in commit d9b942e).
+Non-Claude families (GPT/Gemini/DeepSeek/GLM/Astra) need nothing here.
+
 The plugin treats custom agents as subagents for default permissions
 (`applyDefaultPermissions` with `isPrimary=false`: `task` → `subagent` deny,
 `question` deny, and skills/MCP namespaces deny via `TASK_NO_NESTED_DISPATCH`),

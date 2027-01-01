@@ -92,6 +92,11 @@ port (8081). Model entry:
   server doesn't list `none`/`max` — variants only request what the
   server supports, and the trims are harmless. **Verify** every agent
   variant (§4) is in the live `supported_efforts`.
+- **MagnetAPI Claude entries**: also set
+  `compatibility.supportsThinkingBlockBinding: false`. MagnetAPI rejects
+  Anthropic's `block_binding`, which the `@opencode/ai` adapter
+  auto-injects for Claude model IDs at v5.1+ — without the override every
+  Claude request 400s (commit d9b942e). Non-Claude families need nothing.
 - Default model: `model` + `agent.title` in the same file.
 
 ## 4. Agents — all of them

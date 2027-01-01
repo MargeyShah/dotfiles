@@ -15,8 +15,8 @@
 #     it); install the nvidia-smi NOPASSWD sudoers drop-in (NVIDIA present);
 #     install the fleet-gpu-policy unit + timer (state-driven power/clock
 #     applier + the LLM-tier state-file writer — the fleet-handoff seam;
-#     install the fleet-keep-awake unit (sleep inhibitor while Strata
-#     loaded/in_use or the machines worker has recent activity);
+#     install the fleet-keep-awake unit (sleep inhibitor while worker jobs,
+#     LLM queue work, non-engine GPU use, or configured in-use processes remain);
 #     select + run the engine installer (strata-install.sh: terminal +
 #     AppImage/Gearlevel BOTH; basalt-on-linux = documented gap, Basalt is
 #     Windows-only today); prune managed models to the allow-list.
@@ -44,6 +44,7 @@
     dest: "{{ ansible_user_dir }}/.config/fleet/gpu-policy.conf"
     mode: "0644"
   when: fleet_family != 'windows'
+  notify: restart fleet-keep-awake
   tags: [llm_engine]
 
 # ---------- linux / bazzite ----------
@@ -88,18 +89,13 @@
   when: fleet_family in ['ubuntu', 'bazzite']
   tags: [llm_engine]
 
-# Unit sources are slurped from the TARGET repo (opencode role precedent —
-# the fleet convention keeps every box current at ~/.scripts; the post-push
-# hook converges the fleet). The unit's ExecStart points at the repo path
-# (%h/.scripts/setup/gpu/...) — same single-source rule.
+# GPU policy unit sources are slurped from the TARGET repo (opencode role
+# precedent — the fleet convention keeps every box current at ~/.scripts;
+# the post-push hook converges the fleet).
 - name: fleet-gpu-policy unit sources (slurped from the repo)
   ansible.builtin.slurp:
     src: "{{ fleet_repo_dir }}/setup/systemd/user/{{ item }}"
-  # fleet-keep-awake.service rides the same install (LLM-tier Linux hosts
-  # only — this role's setup.yml gate is llm_primary OR llm_backup, NOT
-  # fleet_provision; the unit itself is a clean no-op where there is no
-  # worker activity and no Strata /health — see setup/gpu/keep-awake.sh).
-  loop: [fleet-gpu-policy.service, fleet-gpu-policy.timer, fleet-keep-awake.service]
+  loop: [fleet-gpu-policy.service, fleet-gpu-policy.timer]
   register: llm_engine_units_src
   when:
     - fleet_family in ['ubuntu', 'bazzite']
@@ -118,6 +114,79 @@
     - fleet_family in ['ubuntu', 'bazzite']
     - llm_engine_user_systemd.rc == 0
     - item.content is defined
+  tags: [llm_engine]
+
+- name: fleet keep-awake libexec dir
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/libexec"
+    state: directory
+    mode: "0755"
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake script source (slurped from the repo)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/setup/gpu/keep-awake.sh"
+  register: llm_engine_keep_awake_script_src
+  changed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake script installed (managed copy — notify restart on content change)
+  ansible.builtin.copy:
+    dest: "{{ ansible_user_dir }}/.local/libexec/fleet-keep-awake.sh"
+    content: "{{ llm_engine_keep_awake_script_src.content | b64decode }}"
+    mode: "0755"
+  notify: restart fleet-keep-awake
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake queue parser source (slurped from the repo)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/setup/gpu/keep-awake-json.py"
+  register: llm_engine_keep_awake_parser_src
+  changed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake queue parser installed (managed copy — notify restart on content change)
+  ansible.builtin.copy:
+    dest: "{{ ansible_user_dir }}/.local/libexec/keep-awake-json.py"
+    content: "{{ llm_engine_keep_awake_parser_src.content | b64decode }}"
+    mode: "0644"
+  notify: restart fleet-keep-awake
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake unit source (slurped from the repo)
+  ansible.builtin.slurp:
+    src: "{{ fleet_repo_dir }}/setup/systemd/user/fleet-keep-awake.service"
+  register: llm_engine_keep_awake_unit_src
+  changed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
+  tags: [llm_engine]
+
+- name: fleet-keep-awake unit installed (marker in content — single writer)
+  ansible.builtin.copy:
+    dest: "{{ ansible_user_dir }}/.config/systemd/user/fleet-keep-awake.service"
+    content: "{{ fleet_managed_marker }}\n{{ llm_engine_keep_awake_unit_src.content | b64decode }}"
+    mode: "0644"
+  notify: restart fleet-keep-awake
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd.rc == 0
   tags: [llm_engine]
 
 - name: fleet-gpu-policy timer enabled + started (60 s tick — power/clock + state file)

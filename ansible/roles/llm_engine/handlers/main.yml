@@ -1,0 +1,12 @@
+---
+- name: restart fleet-keep-awake
+  ansible.builtin.systemd:
+    scope: user
+    name: fleet-keep-awake.service
+    daemon_reload: true
+    state: restarted
+  failed_when: false
+  when:
+    - fleet_family in ['ubuntu', 'bazzite']
+    - llm_engine_user_systemd is defined
+    - llm_engine_user_systemd.rc == 0

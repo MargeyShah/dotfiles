@@ -6,9 +6,9 @@ After=local-fs.target
 [Service]
 Type=simple
 # keep-awake.sh creates the activity/state parent dirs itself; stdout is
-# the journal (Type=simple). %h/.scripts — the repo path every fleet unit
-# points at (fleet-gpu-policy.service precedent).
-ExecStart=/usr/bin/env bash %h/.scripts/setup/gpu/keep-awake.sh
+# the journal (Type=simple). The Ansible lane copies the repository source
+# to this managed path and restarts this unit when script/config/unit changes.
+ExecStart=/usr/bin/env bash %h/.local/libexec/fleet-keep-awake.sh
 Restart=on-failure
 RestartSec=5
 

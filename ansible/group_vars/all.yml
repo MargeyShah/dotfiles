@@ -80,6 +80,7 @@ fleet_packages:
   # --- simple registry wrappers (same package name unless noted) ---
   - { name: git }
   - { name: curl }
+  - { name: rsync, apt: rsync, brew: rsync }
   - { name: zsh, apt: zsh }
   - { name: fzf,        apt: fzf,        brew: fzf }
   - { name: zoxide,     apt: zoxide,     brew: zoxide }
@@ -309,6 +310,10 @@ fleet_managed_block_end: "# END fleet-managed (ansible)"
 # control does not apply — Mac Studio / unified-memory hosts need NO entry:
 # fleet_gpu_profile_default IS the no-GPU treatment, power/clock no-op):
 #   engine: basalt | strata | null
+#   queue_url: url                             # live queue metrics endpoint
+#                                              # (Strata /metrics or Basalt /health)
+#   queue_auth_file: bool                     # attach the per-host Strata key
+#                                              # (~/.config/fleet/strata_api_key.env)
 #   gpu: {name, vram_gb, compute_cap}          # absent = no GPU
 #   power: {active_w, idle_w}                  # cap while a model is loaded /
 #                                              # when idle (basalt.ps1 400/600
@@ -366,6 +371,8 @@ fleet_gpu_profiles:
   # the slot count on first launch via the monitor.
   cashew:
     engine: strata
+    queue_url: "http://127.0.0.1:8081/metrics"
+    queue_auth_file: true
     gpu:
       name: "NVIDIA GeForce RTX 3080 Ti"
       vram_gb: 12

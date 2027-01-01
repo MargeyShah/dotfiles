@@ -32,6 +32,12 @@ FLEET_GPU_VRAM_LOADED_MIB=2048
 # -GameProcesses equivalent for Linux). Empty = VRAM-holder analysis only.
 FLEET_GPU_INUSE_PROCS=""
 
+# Live queue metrics endpoint (Strata /metrics or Basalt /health). Strata
+# requires the per-host key file (FLEET_GPU_QUEUE_AUTH_FILE); the guard sends
+# it via a private mode-600 curl config, never on argv. Empty = no queue probe.
+FLEET_GPU_QUEUE_URL="http://127.0.0.1:8081/metrics"
+FLEET_GPU_QUEUE_AUTH_FILE="$HOME/.config/fleet/strata_api_key.env"
+
 # Space-separated regex parts identifying the LLM engine itself (its VRAM is
 # NOT "in use"). Defaults in the scripts: strata|basalt|llama|ollama|vllm.
 FLEET_GPU_ENGINE_PROCS="strata|basalt|llama|ollama|vllm"

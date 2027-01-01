@@ -453,24 +453,22 @@ case "$(grep '^ExecStart=' "$UNIT" 2>/dev/null)" in
     *) ok "T16 empty FLEET_GPU_PORT: --port omitted" ;;
 esac
 
-# ---- T17: gpu-policy.conf.j2 renders FLEET_GPU_PORT from the profile -------------
-# cashew pins port 8081 (Steam owns 8080 loopback); the default profile
-# (unlisted host) leaves it unset -> FLEET_GPU_PORT= empty. Rendered with
-# the REAL all.yml + template via jinja2 when an interpreter has the deps;
-# otherwise source-level assertions (no jinja2 -> still checked, differently).
+# ---- T17: gpu-policy.conf.j2 renders engine-specific policy fields ------------
+# cashew pins port 8081; neither Linux profile invents an unused Basalt queue
+# URL. Render the real profile/template with jinja2 when available; otherwise source-check.
 PY=""
 for cand in python3 /usr/bin/python3; do
     command -v "$cand" >/dev/null 2>&1 || continue
     if "$cand" -c 'import yaml, jinja2' >/dev/null 2>&1; then PY="$cand"; break; fi
 done
 if [ -n "$PY" ]; then
-    "$PY" - "$REPO" "$TMP/conf-cashew" "$TMP/conf-default" <<'PYEOF'
+    "$PY" - "$REPO" "$TMP/conf-cashew" "$TMP/conf-basalt" "$TMP/conf-default" <<'PYEOF'
 import sys, yaml, jinja2
-repo, out_cashew, out_default = sys.argv[1:4]
+repo, out_cashew, out_basalt, out_default = sys.argv[1:5]
 ctx = yaml.safe_load(open(repo + "/ansible/group_vars/all.yml"))
 env = jinja2.Environment(loader=jinja2.FileSystemLoader(repo + "/ansible/roles/llm_engine/templates"))
 tpl = env.get_template("gpu-policy.conf.j2")
-for host, out in (("cashew", out_cashew), ("no-such-fleet-host", out_default)):
+for host, out in (("cashew", out_cashew), ("element-windows", out_basalt), ("no-such-fleet-host", out_default)):
     with open(out, "w") as f:
         f.write(tpl.render(inventory_hostname=host,
                            fleet_gpu_profiles=ctx["fleet_gpu_profiles"],
@@ -486,6 +484,27 @@ PYEOF
         grep -q '^FLEET_GPU_PORT=$' "$TMP/conf-default" \
             && ok "T17 j2 render: default profile -> FLEET_GPU_PORT empty (renderer omits --port)" \
             || not_ok "T17 default port" "$(grep '^FLEET_GPU_PORT' "$TMP/conf-default" 2>/dev/null)"
+        grep -q '^FLEET_GPU_ENGINE="basalt"$' "$TMP/conf-basalt" \
+            && ok "T17 j2 render: Basalt engine contract" \
+            || not_ok "T17 Basalt engine" "$(grep '^FLEET_GPU_ENGINE=' "$TMP/conf-basalt" 2>/dev/null)"
+        grep -q '^FLEET_GPU_QUEUE_URL=""$' "$TMP/conf-basalt" \
+            && ok "T17 j2 render: Basalt Linux queue URL unspecified" \
+            || not_ok "T17 Basalt queue URL" "$(grep '^FLEET_GPU_QUEUE_URL=' "$TMP/conf-basalt" 2>/dev/null)"
+        grep -q '^FLEET_GPU_QUEUE_URL="http://127.0.0.1:8081/metrics"$' "$TMP/conf-cashew" \
+            && ok "T17 j2 render: Cashew Strata metrics URL" \
+            || not_ok "T17 Cashew metrics URL" "$(grep '^FLEET_GPU_QUEUE_URL=' "$TMP/conf-cashew" 2>/dev/null)"
+        grep -q '^FLEET_GPU_QUEUE_AUTH_FILE="/.config/fleet/strata_api_key.env"$' "$TMP/conf-cashew" \
+            && ok "T17 j2 render: Cashew auth file path without a secret" \
+            || not_ok "T17 Cashew auth path" "$(grep '^FLEET_GPU_QUEUE_AUTH_FILE=' "$TMP/conf-cashew" 2>/dev/null)"
+        grep -q '^FLEET_GPU_QUEUE_AUTH_FILE=""$' "$TMP/conf-basalt" \
+            && ok "T17 j2 render: Basalt auth file unspecified" \
+            || not_ok "T17 Basalt auth path" "$(grep '^FLEET_GPU_QUEUE_AUTH_FILE=' "$TMP/conf-basalt" 2>/dev/null)"
+        grep -q '^FLEET_GPU_QUEUE_AUTH_FILE=""$' "$TMP/conf-default" \
+            && ok "T17 j2 render: default auth file unspecified" \
+            || not_ok "T17 default auth path" "$(grep '^FLEET_GPU_QUEUE_AUTH_FILE=' "$TMP/conf-default" 2>/dev/null)"
+        grep -q '^FLEET_GPU_ENGINE="strata"$' "$TMP/conf-cashew" \
+            && ok "T17 j2 render: Strata engine contract" \
+            || not_ok "T17 Strata engine" "$(grep '^FLEET_GPU_ENGINE=' "$TMP/conf-cashew" 2>/dev/null)"
     else
         not_ok "T17 j2 render" "python render of the real template failed"
     fi
@@ -493,6 +512,18 @@ else
     awk '/^  cashew:/,/^  [a-z]/' "$REPO/ansible/group_vars/all.yml" | grep -q '^    port: 8081$' \
         && ok "T17 (source) all.yml cashew pins port: 8081" \
         || not_ok "T17 (source) cashew port" "no port: 8081 under cashew"
+    grep -q '^    queue_url: "http://127.0.0.1:8081/metrics"$' "$REPO/ansible/group_vars/all.yml" \
+        && ok "T17 (source) all.yml cashew queue_url" \
+        || not_ok "T17 (source) cashew queue_url" "missing/changed"
+    grep -q '^    queue_auth_file: true$' "$REPO/ansible/group_vars/all.yml" \
+        && ok "T17 (source) all.yml cashew queue_auth_file" \
+        || not_ok "T17 (source) cashew queue_auth_file" "missing/changed"
+    grep -q '^FLEET_GPU_QUEUE_URL=' "$REPO/ansible/roles/llm_engine/templates/gpu-policy.conf.j2" \
+        && ok "T17 (source) template renders FLEET_GPU_QUEUE_URL" \
+        || not_ok "T17 (source) template queue url line" "missing/changed"
+    grep -q '^FLEET_GPU_QUEUE_AUTH_FILE=' "$REPO/ansible/roles/llm_engine/templates/gpu-policy.conf.j2" \
+        && ok "T17 (source) template renders FLEET_GPU_QUEUE_AUTH_FILE" \
+        || not_ok "T17 (source) template queue auth line" "missing/changed"
     grep -q "^FLEET_GPU_PORT={{ p.get('port') | default('', true) }}$" "$REPO/ansible/roles/llm_engine/templates/gpu-policy.conf.j2" \
         && ok "T17 (source) template renders FLEET_GPU_PORT (optional-key pattern)" \
         || not_ok "T17 (source) template port line" "missing/changed"

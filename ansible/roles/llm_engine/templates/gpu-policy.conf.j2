@@ -24,6 +24,8 @@ FLEET_GPU_PRESET="{{ p.get('preset') or '' }}"
 # default 8080; cashew pins 8081 because Steam owns 8080 loopback).
 FLEET_GPU_PORT={{ p.get('port') | default('', true) }}
 FLEET_GPU_INUSE_PROCS="{{ (p.get('inuse_procs') or []) | join(' ') }}"
+FLEET_GPU_QUEUE_URL="{{ p.get('queue_url') or '' }}"
+FLEET_GPU_QUEUE_AUTH_FILE="{{ (ansible_user_dir ~ '/.config/fleet/strata_api_key.env') if p.get('queue_auth_file') else '' }}"
 FLEET_GPU_ENGINE_PROCS="{{ (p.get('engine_procs') or ['strata', 'basalt', 'llama', 'ollama', 'vllm']) | join('|') }}"
 {% if models %}
 {% set mk = models.keys() | list %}

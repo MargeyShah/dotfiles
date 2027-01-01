@@ -1330,9 +1330,9 @@ function appleHit(seg) {
   return {
     kind: "apple",
     message:
-      "Apple-specific work runs on PINE — the fleet's preferred Apple target — " +
-      "via the opencode machines route (ios-sideload / ios-swiftui skills), " +
-      `never raw on the host. Redirected from: ${snippet(seg)}`,
+      "Apple-specific work prefers PINE bare metal; the guard only blocks local execution and does not dispatch. " +
+      "Verify Pine is online with `opencode machine list`, then use an explicit machines route with the ios-sideload / ios-swiftui skills. " +
+      `Redirected from: ${snippet(seg)}`,
   };
 }
 
@@ -1340,10 +1340,11 @@ function gradleHit(seg) {
   return {
     kind: "gradle",
     message:
-      "Host RAM discipline: heavy Android/gradle builds run on cashew (the " +
-      "cashew-ctr container worker), not on the host. Use `just ctr-test` / " +
-      "`just ctr-apk` (delegates over ctr-job.sh), or the cashew-ctr machines " +
-      `route. See AGENTS.md Host resource discipline. Redirected from: ${snippet(seg)}`,
+      "Host RAM discipline: heavy Android/gradle builds prefer a container worker " +
+      "(Pine-ctr, then cashew-ctr), but its parent host must also be reachable. " +
+      "Check both identities in `opencode machine list`, then use the explicit " +
+      "machines route or `just ctr-test` / `just ctr-apk`; this guard does not dispatch. " +
+      `Redirected from: ${snippet(seg)}`,
   };
 }
 

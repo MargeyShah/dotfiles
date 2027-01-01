@@ -848,6 +848,25 @@ function Unload-Drain {
     return $false
 }
 
+function Publish-LlmTierInUse {
+    param([bool]$InUse)
+    # Publish only the authoritative monitor verdict into the existing Linux
+    # producer's state contract. WSL may be absent; every failure is fail-open
+    # for the consumer (missing/stale/malformed publication means unknown).
+    $root = Join-Path $env:LOCALAPPDATA 'fleet'
+    $path = Join-Path $root 'llm-tier-in-use.json'
+    try {
+        New-Item -ItemType Directory -Path $root -Force -ErrorAction Stop | Out-Null
+        $payload = @{ generated_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); in_use = $InUse } | ConvertTo-Json -Compress
+        $tmp = "$path.$PID.tmp"
+        Set-Content -LiteralPath $tmp -Value $payload -Encoding ASCII -NoNewline -ErrorAction Stop
+        Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
+    } catch {
+        try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch { }
+        Write-Log 'state' "could not publish LLM-tier in-use signal: $($_.Exception.Message)"
+    }
+}
+
 function Get-GameActive {
     # -Detail (optional, diagnostics only; -Mode gamecheck): hashtable filled
     # with the detection view — launcher name/pids, noise-excluded children,
@@ -1797,6 +1816,7 @@ function Invoke-Daemon {
 
                 # (b) game detection (Addition B; lightweight, <=2 enumerations).
                 $gameActive = Get-GameActive -Sticky $stickyGames
+                Publish-LlmTierInUse -InUse $gameActive
 
                 # (c) metrics + game guard (NO power policy — the elevated
                 # basalt-power task owns the cap).

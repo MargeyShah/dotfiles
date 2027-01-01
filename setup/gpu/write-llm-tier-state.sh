@@ -111,6 +111,31 @@ if command -v nvidia-smi >/dev/null 2>&1; then
         fi
     done < <(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null)
 fi
+# Windows Basalt publishes its authoritative game verdict to the shared
+# LOCALAPPDATA\fleet\llm-tier-in-use.json; WSL exposes that directory at
+# /mnt/c/Users/<user>/AppData/Local/fleet. Accept only a fresh, valid boolean.
+# Missing, stale, or malformed data is deliberately ignored (fail open).
+if [ "${host,,}" = "element-windows" ] || [ "${host,,}" = "element" ]; then
+    windows_state="${FLEET_WINDOWS_LLM_IN_USE_STATE:-/mnt/c/Users/${USER}/AppData/Local/fleet/llm-tier-in-use.json}"
+    if [ -f "$windows_state" ] && command -v python3 >/dev/null 2>&1; then
+        windows_in_use="$(python3 -I - "$windows_state" <<'PYEOF' 2>/dev/null || true
+import datetime, json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f: d = json.load(f)
+    stamp = datetime.datetime.fromisoformat(d["generated_at"].replace("Z", "+00:00"))
+    age = (datetime.datetime.now(datetime.timezone.utc) - stamp).total_seconds()
+    if type(d["in_use"]) is bool and 0 <= age <= 180:
+        print("true" if d["in_use"] else "false")
+except Exception:
+    pass
+PYEOF
+)"
+        if [ "$windows_in_use" = true ]; then
+            in_use=true
+            log "in_use: fresh Windows Basalt game monitor verdict"
+        fi
+    fi
+fi
 # Game/other processes (basalt.ps1 -GameProcesses equivalent for Linux).
 for proc in ${FLEET_GPU_INUSE_PROCS:-}; do
     if pgrep -f "$proc" >/dev/null 2>&1; then

@@ -211,6 +211,32 @@ rm -f "$TMP/state.json"
 FAKE_SMI_APPS="4242,5000" FAKE_PS_MAP="4242:strata" FAKE_FREE_MB=30000 run_writer
 [ "$(state_field in_use)" = "false" ] && ok "T4 engine's own VRAM -> in_use=false" || not_ok "T4 engine vram" "$(state_field in_use)"
 
+# ---- T5a: Windows Basalt publication (fresh true only; fail open otherwise) ----
+make_envzsh '"Element-Windows"' ''
+TEST_HOST=Element-Windows
+WINSTATE="$TMP/windows-inuse.json"
+write_win_state() {
+    printf '{"generated_at":"%s","in_use":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$WINSTATE"
+}
+write_win_state true
+rm -f "$TMP/state.json"
+TEST_HOST=Element-Windows FLEET_WINDOWS_LLM_IN_USE_STATE="$WINSTATE" run_writer
+[ "$(state_field in_use)" = true ] && ok "T5a fresh Windows Basalt true -> in_use=true on primary" || not_ok "T5a Windows true" "$(state_field in_use)"
+write_win_state false
+TEST_HOST=Element-Windows FLEET_WINDOWS_LLM_IN_USE_STATE="$WINSTATE" run_writer
+[ "$(state_field in_use)" = false ] && ok "T5a fresh Windows false clears signal" || not_ok "T5a Windows false" "$(state_field in_use)"
+printf '{bad json' > "$WINSTATE"
+TEST_HOST=Element-Windows FLEET_WINDOWS_LLM_IN_USE_STATE="$WINSTATE" run_writer
+[ "$(state_field in_use)" = false ] && ok "T5a malformed Windows signal fails open" || not_ok "T5a malformed" "$(state_field in_use)"
+write_win_state true
+# A valid but old signal is also ignored.
+python3 - "$WINSTATE" <<'PYEOF'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d["generated_at"]="2000-01-01T00:00:00Z"; json.dump(d,open(p,"w"))
+PYEOF
+TEST_HOST=Element-Windows FLEET_WINDOWS_LLM_IN_USE_STATE="$WINSTATE" run_writer
+[ "$(state_field in_use)" = false ] && ok "T5a stale Windows signal fails open" || not_ok "T5a stale" "$(state_field in_use)"
+
 # ---- T5: in_use — game/proc list (basalt.ps1 -GameProcesses equivalent) --------
 printf 'FLEET_GPU_INUSE_PROCS="steam"\n' > "$TMP/conf"
 rm -f "$TMP/state.json"

@@ -2938,12 +2938,9 @@ opencode_password_from_secret() {
 # Write ~/.config/opencode/serve.env: the machines flag always, the server
 # password when derivable. Managed (rewritten only when it differs), so it never
 # rotates and stays in sync with the Traefik secret.
-# FLEET_WORKER_PLUGIN=1 (machines worker as a plugin inside `serve`, not a
-# daemon unit): this function is called only from sync_opencode_service's
-# Linux path, after configure_opencode_worker and only past the known-host,
-# Distrobox and LLM-tier RAM-floor gates — the same condition that applies
-# the worker install — so the flag needs no extra gate here. (macOS serves
-# from its launchd plist's own EnvironmentVariables, not serve.env.)
+# Write ~/.config/opencode/serve.env: Linux/WSL serve runs the machine-worker
+# plugin (FLEET_WORKER_PLUGIN=1). macOS uses its separately supervised worker
+# daemon and never reads this file.
 # BACKSTOP_TOUCH (fleet-keep-awake.sh's worker-activity file — rewritten by
 # the plugin on every inbound message) rides the same caller condition,
 # except is_server hosts (Pistachio, the machines home — no worker, role
@@ -3010,8 +3007,8 @@ ensure_opencode_service_json() {
 # below-floor early return). is_server hosts (Pistachio, HOSTS_SERVER) are
 # always "home" — the machines home itself. Schema:
 #   {role, home_url, wake_api_url, aliases[], features{}}
-# features: all true except worker (worker stays env-gated via
-# FLEET_WORKER_PLUGIN=1 in serve.env, written by ensure_opencode_serve_env).
+# features: worker=false because workers are supervised independently by the
+# host service (systemd or launchd), not started inside the serve process.
 # aliases: mirror of ~/docker/stacks/wake-api/registry.json keys, verbatim
 # (case matters: "Pine") — static here because Windows hosts get config
 # COPIES without ~/docker, so the registry is not read at runtime.
@@ -3070,17 +3067,10 @@ clear_opencode_local_config() {
 # docs/opencode-machines.md §Work handoff). At/above the floor it provisions
 # like any work host (tier-2 hosts are work machines FIRST).
 configure_opencode_worker() {
-    # Plugin mode (Pass 2, machines-plugin): the worker is the
-    # dotfiles/.config/opencode/plugins/machine-worker.js plugin inside
-    # `opencode serve` (FLEET_WORKER_PLUGIN=1 in serve.env, written by
-    # ensure_opencode_serve_env), so this function only writes the
-    # machines.json the plugin reads. The daemon worker
-    # (setup/opencode/machine-worker.mjs, systemd --user / launchd unit)
-    # is retired for hosts — the .mjs file itself stays for container
-    # workers (setup/opencode/container-worker/entrypoint.sh execs it
-    # directly). Pre-existing installed units are left alone here (no
-    # stop/disable on converge); stop/disable them once at switchover so
-    # daemon + plugin do not flap the one peer key.
+    # The daemon worker (systemd on Linux/WSL, launchd on macOS) reads
+    # machines.json and owns the single peer-key connection. Keep this
+    # separate from serve: desktop apps may own the local app-server port.
+    # The .mjs file also serves container workers directly.
     local cfg="$HOME/.config/opencode"
     mkdir -p "$cfg"
     printf '{"url":"%s","home":"%s"}\n' "$OPENCODE_HOME_URL" "$OPENCODE_HOME_KEY" > "$cfg/machines.json"
@@ -3169,31 +3159,17 @@ sync_opencode_service() {
     # Container worker (opt-in via OC_CONTAINER_WORKER; no-op unset).
     configure_opencode_container_worker
     if [[ "$FAMILY" == "mac" ]]; then
-        local plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
-        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$plist"
+        local serve_plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+        local worker_plist="$HOME/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
+        # Keep the serve template installed for reference/convergence, but the
+        # desktop app's bundled CLI owns :4096 on macOS. Never bootstrap a
+        # competing serve agent; supervise the machine worker independently.
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-serve.plist" "$serve_plist"
+        install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" "$worker_plist"
         ensure_opencode_service_json
-        # Desktop-app reconciliation (Pine incident 2026-12-24; class:
-        # docs/opencode-heals.md HEAL-20261216-mfh): the OpenCode desktop app
-        # spawns its BUNDLED CLI (rune-opencode.stable/cli/<ver>/opencode-cli
-        # serve --service) which binds the managed port from service.json; the
-        # launchd agent's binary then exits 0 on the busy port and KeepAlive
-        # crash-loops every ~10 s (10k+ restarts on Pine before the fix). The
-        # MANAGED agent owns the port: stop a holder that is NOT the managed
-        # binary before bootstrapping. The desktop app should connect to the
-        # managed server (Settings > Servers), not run its own.
-        local oc_port oc_pid oc_holder
-        oc_port="$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/opencode/service.json"))).get("port", 4096))' 2>/dev/null || echo 4096)"
-        oc_pid="$(lsof -nP -tiTCP:"$oc_port" -sTCP:LISTEN 2>/dev/null | head -1)"
-        if [[ -n "$oc_pid" ]]; then
-            oc_holder="$(ps -o command= -p "$oc_pid" 2>/dev/null)"
-            if [[ "$oc_holder" != *"$HOME/.opencode/bin/opencode"* ]]; then
-                echo "desktop-app CLI holding :$oc_port ($oc_holder) — stopping it so the managed launchd agent owns the port"
-                kill "$oc_pid" 2>/dev/null || true
-                sleep 2
-            fi
-        fi
         launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
-        launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || true
+        launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-machine-worker" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$worker_plist" 2>/dev/null || true
         # Worker Macs sleep by design (WoL wake on demand) — no sleep pin:
         # no caffeinate wrap in the plist, no pmset disablesleep. Do not
         # re-add either; the plist comment explains the policy.

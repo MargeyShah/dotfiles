@@ -62,7 +62,7 @@ non-builtin primaries (known minor parity gap).
 | cashew | linux | worker + its own app server (`0.0.0.0:4096`) | bun (`~/.bun/bin/bun`) |
 | element | WSL | worker + its own app server (`0.0.0.0:4096`) | bun |
 | element (Windows) | Windows | worker + its own app server (`0.0.0.0:4097`) | node (`node.exe`) |
-| Pine | macOS | worker + its own app server (`0.0.0.0:4096`) | bun |
+| Pine | macOS | supervised machine worker; desktop app's bundled CLI owns `:4096` | bun |
 
 element (Windows) uses `:4097` because it shares the mirrored LAN IP with the WSL distro — two nodes cannot share a port (AGENTS.md "WSL fleet boxes").
 
@@ -237,11 +237,7 @@ start when none is set (`check_access`) — the fleet never uses that path. Inst
 How each OS family gets the `serve --service` + machines-worker pair (installed by `app_opencode_service()` / `wsl_outbound_opencode()` in `setup/lib.sh`; rules in `AGENTS.md`):
 
 - **Linux/WSL** — `setup/systemd/user/opencode-serve.service` + `opencode-machine-worker.service`, installed to `~/.config/systemd/user/` and enabled, with `enable-linger` so they survive logout.
-- **macOS** — the matching `setup/launchd/*.plist` agents (`com.margeyshah.opencode-serve.plist` / `com.margeyshah.opencode-machine-worker.plist`; `KeepAlive`; the server runs bare — no caffeinate wrap, no
-  `pmset disablesleep` pin: worker Macs sleep by design, WoL wake on demand). **Desktop-app port rule (corrected approach):** the MANAGED launchd agent owns `:4096`. If the desktop app's bundled CLI
-  (`~/Library/Application Support/rune-opencode.stable/cli/<ver>/opencode-cli serve --service`) holds the port instead, the 2.5.1 managed binary silently exits 0 when the port is busy, so `KeepAlive` restarts
-  it every ~10 s forever (Pine, 2026-12-24). The installer (`sync_opencode_service` in `setup/lib.sh`) and `ansible/roles/opencode/tasks/main.yml` now stop a non-managed port-holder before bootstrapping — only
-  the managed binary (`~/.opencode/bin/opencode`) holds the port.
+- **macOS** — the machine worker is a supervised `com.margeyshah.opencode-machine-worker` launchd agent running `~/.scripts/setup/opencode/machine-worker.mjs` via Bun. This is the single worker for the peer key. The desktop app's bundled CLI (`~/Library/Application Support/rune-opencode.stable/cli/<ver>/opencode-cli serve --service`) owns `:4096`; the managed `opencode-serve` launchd agent is installed for reference but is booted out and not bootstrapped. No caffeinate wrap or `pmset disablesleep` pin: worker Macs sleep by design, WoL wake on demand. The worker plist uses `__HOME__/.scripts`, matching the repository checkout path used on fleet Macs.
 - **Distrobox** — no user systemd, so only the config is written; a paired box auto-connects when opencode runs there (a Distrobox shares `$HOME`).
 - **Windows** — provisioned from the WSL distro (`wsl_outbound_opencode`): the shared config is copied to `%USERPROFILE%\.config\opencode`, the CLI is kept current via npm, and ONE startup chain is launched at
   logon (§4). `wsl_ensure_host_loopback` also sets `[experimental] hostAddressLoopback=true` in `.wslconfig` so the Windows host can reach the distro's server at the shared LAN IP (mirrored-networking hairpin).
@@ -260,7 +256,7 @@ All opencode setup except the generic CLI binary is gated by `is_known_host`; a 
 - Run **one** worker per peer key: two instances with the same key but different `instance` make the home replace the link and the machine flap. A leftover process holding the same window as a fresh one must be
   killed (`taskkill /PID <pid> /T /F` on Windows).
 - Stale half-open links (slept peer, no FIN/RST) never fire ws `close` — the stale-link watchdog (`WORKER_STALE_MINUTES`) is the recovery.
-- The managed launchd agent owns `:4096` on mac — keep the desktop app's bundled CLI off it (Service shapes per OS).
+- On macOS the desktop app's bundled CLI owns `:4096`; the supervised machine-worker launchd agent is independent of that server (Service shapes per OS).
 - Windows can't run bare `.vbs` from Startup — use a `.lnk` whose target is the `.vbs`; and prepend Git for Windows `usr\bin` to `PATH` (no `sh` otherwise).
 - element (Windows) and element (WSL) must use different ports (mirrored IP).
 - Machine (shell) work runs in the SAME project dir as the calling session — `~/projects/<Owner>/<repo>` on Linux/mac fleet hosts, `~/Apps/<repo>` on Windows hosts (no owner dirs) — never bare `~`. The fleet plugin rewrites a bare-alias workdir (`pine:`, `cashew-ctr:`) to that project dir, and the worker now `mkdir -p`s a given `cwd` before spawn (a `failed` frame instead of a homedir spawn when the mkdir fails), so a missing project dir is safe — pass the project dir explicitly (§Operational caveats).

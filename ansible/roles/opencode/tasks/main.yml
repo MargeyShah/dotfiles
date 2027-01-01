@@ -125,31 +125,9 @@
 
 # ---------- mac: launchd agent ----------
 
-# Pine incident 2026-12-24: keep the desktop app's bundled CLI off the port the managed launchd agent owns (see setup/lib.sh sync_opencode_service).
-- name: desktop-app CLI off the managed port (mac; the launchd agent owns it)
-  ansible.builtin.shell:
-    cmd: |
-      set -e
-      port="$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/opencode/service.json"))).get("port", 4096))' 2>/dev/null || echo 4096)"
-      pid="$(lsof -nP -tiTCP:$port -sTCP:LISTEN 2>/dev/null | head -1 || true)"
-      if [ -n "$pid" ]; then
-        holder="$(ps -o command= -p $pid || true)"
-        case "$holder" in
-          *"$HOME/.opencode/bin/opencode"*) echo "ok: managed binary holds :$port" ;;
-          *) echo "stopping desktop-app CLI on :$port: $holder"; kill $pid ;;
-        esac
-      else
-        echo "ok: port :$port free"
-      fi
-  register: mac_port_reconcile
-  changed_when: "'stopping' in mac_port_reconcile.stdout"
-  failed_when: false
-  when:
-    - fleet_is_known | bool
-    - fleet_family == 'mac'
-  tags: opencode
-
-- name: launchd plist installed (mac)
+# The desktop app's bundled CLI owns :4096 on macOS. Leave the serve plist
+# installed for reference, but only supervise the standalone machine worker.
+- name: launchd serve plist installed (mac; not bootstrapped)
   ansible.builtin.copy:
     src: "{{ fleet_repo_dir }}/setup/launchd/com.margeyshah.opencode-serve.plist"
     dest: "{{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
@@ -159,12 +137,32 @@
     - fleet_family == 'mac'
   tags: opencode
 
-- name: launchd agent (re)bootstrapped (mac; bootout-then-bootstrap, non-fatal)
+- name: machine-worker launchd plist installed (mac)
+  ansible.builtin.copy:
+    src: "{{ fleet_repo_dir }}/setup/launchd/com.margeyshah.opencode-machine-worker.plist"
+    dest: "{{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
+    mode: "0644"
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
+- name: launchd serve agent booted out (mac; desktop app owns port)
+  ansible.builtin.command:
+    cmd: "launchctl bootout gui/{{ ansible_user_uid | default('501') }}/com.margeyshah.opencode-serve"
+  failed_when: false
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
+- name: machine-worker launchd agent (re)bootstrapped (mac; non-fatal)
   ansible.builtin.command:
     cmd: "launchctl {{ item }}"
   loop:
-    - "bootout gui/{{ ansible_user_uid | default('501') }}/com.margeyshah.opencode-serve"
-    - "bootstrap gui/{{ ansible_user_uid | default('501') }} {{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-serve.plist"
+    - "bootout gui/{{ ansible_user_uid | default('501') }}/com.margeyshah.opencode-machine-worker"
+    - "bootstrap gui/{{ ansible_user_uid | default('501') }} {{ ansible_user_dir }}/Library/LaunchAgents/com.margeyshah.opencode-machine-worker.plist"
   failed_when: false
   changed_when: false
   when:

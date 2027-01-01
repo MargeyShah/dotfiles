@@ -290,9 +290,13 @@ the routing/wake/handoff rules are enforced by the `fleet` plugin.
   (docs/opencode-machines.md §Work handoff).
 - Machine-path calls name paired machines; offline → `wake <alias>` then
   retry (wake-api on Pistachio, best effort, capped).
-- Machine shell jobs: never pass a NON-EXISTING machine path as the shell
-  workdir (v2.5.1 home bug drops the worker link, repro 5/5) — existing
-  workdir + `mkdir -p` inside the command.
+- Machine shell jobs: run in the calling session's project dir —
+  `~/projects/<Owner>/<repo>` on Linux/mac fleet hosts, `~/Apps/<repo>` on
+  Windows hosts (no owner dirs); never bare `~`. A bare-alias workdir
+  (`pine:`, `cashew-ctr:`) is rewritten to that project dir by the fleet
+  plugin, and the worker `mkdir -p`s a given cwd before spawn (`failed`
+  frame if it can't), so a missing project dir is safe — pass the project
+  dir explicitly (docs/opencode-machines.md §Operational caveats).
 - element-win-strata (Basalt) failures are MODEL-HOST conditions —
   fleet-attrib labels them; don't debug local resources.
 

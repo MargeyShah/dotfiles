@@ -22,6 +22,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_PATH = path.join(here, "..", "plugins", "fleet.js");
 
 const DEFAULT_BASE = "http://192.168.0.2:8086"; // Pistachio wake-api
+// PROJECT_DIR_RULE suffix appended by renderRoster() (fleet.js); pinned here
+// so the roster tests assert the project-dir rule, not just alias states.
+const ROSTER_SUFFIX =
+  " — project-dir: run machines (shell) work in the calling session's project dir — " +
+  "~/projects/<Owner>/<repo> on Linux/mac fleet hosts, ~/Apps/<repo> on Windows hosts " +
+  "(no owner dirs) — creating it if missing; never bare ~ (homedir).";
+// PROJECT_DIR_RULE itself (the `[fleet-machines] <rule>` directive text).
+const PROJECT_DIR_TEXT = ROSTER_SUFFIX.slice(3);
 const statusUrl = (alias) => `${DEFAULT_BASE}/status/${alias}`;
 const wakeUrl = (alias) => `${DEFAULT_BASE}/wake/${alias}`;
 
@@ -64,10 +72,17 @@ const wakeResponse = (alias) => ({
 // (execute.before), mirroring fleet-wake's makeCtx plus ctx.tool.
 function makeCtx() {
   const hooks = {}; // hook name -> [{cb, options}]
+  // sessionID -> session directory, read by ctx.session.get (the plugin's
+  // resolveSessionDirectory source for the bare-alias project-dir rewrite).
+  const sessionDirs = {};
   const ctx = {
     session: {
       hook: async (name, cb, options) => {
         (hooks[name] ??= []).push({ cb, options });
+      },
+      get: async ({ sessionID } = {}) => {
+        const directory = sessionDirs[sessionID];
+        return directory ? { data: { directory } } : { data: {} };
       },
     },
     tool: {
@@ -76,7 +91,7 @@ function makeCtx() {
       },
     },
   };
-  return { ctx, hooks };
+  return { ctx, hooks, sessionDirs };
 }
 
 // HEAL-20261218-n2c: a unique trailing comment per load — an identical data:
@@ -99,10 +114,10 @@ async function freshPlugin() {
   // Only machines on: every other feature off (worker stays off unless tested).
   for (const k of ['FLEET_WAKE_PLUGIN', 'FLEET_GUARD_PLUGIN', 'FLEET_ATTRIB_PLUGIN', 'FLEET_HANDOFF_PLUGIN', 'FLEET_BUSY_WAIT_PLUGIN', 'FLEET_DOCS_GUARD_PLUGIN', 'FLEET_WORKER_PLUGIN']) process.env[k] = "0";
   delete process.env.FLEET_MACHINES_PLUGIN;
-  const { ctx, hooks } = makeCtx();
+  const { ctx, hooks, sessionDirs } = makeCtx();
   const plugin = await loadPlugin();
   await plugin.setup(ctx);
-  return { ctx, hooks, plugin };
+  return { ctx, hooks, plugin, sessionDirs };
 }
 
 async function fireContext(hooks, event = { system: [] }) {
@@ -162,7 +177,7 @@ test("context: roster line with correct states (online/asleep/?)", async () => {
     {
       type: "text",
       // Registry order, verbatim case: Pine stays capitalised.
-      text: "[fleet-machines] element-windows=? cashew=online Pine=asleep element=?",
+      text: `[fleet-machines] element-windows=? cashew=online Pine=asleep element=?${ROSTER_SUFFIX}`,
     },
   ]);
 });
@@ -482,7 +497,7 @@ test("context: status res.ok=false -> renders down for every alias", async () =>
   assert.deepEqual(event.system, [
     {
       type: "text",
-      text: "[fleet-machines] element-windows=down cashew=down Pine=down element=down",
+      text: `[fleet-machines] element-windows=down cashew=down Pine=down element=down${ROSTER_SUFFIX}`,
     },
   ]);
 });
@@ -508,7 +523,120 @@ test("context: res.json() throws -> '?' for that alias, others still render", as
   assert.deepEqual(event.system, [
     {
       type: "text",
-      text: "[fleet-machines] element-windows=online cashew=? Pine=asleep element=online",
+      text: `[fleet-machines] element-windows=online cashew=? Pine=asleep element=online${ROSTER_SUFFIX}`,
     },
   ]);
+});
+
+// ---------------------------------------------------------------- project-dir
+// Bare-alias shell workdir -> the calling session's project dir, rewritten on
+// event.input.workdir before wake matching; explicit path parts untouched.
+
+test("project-dir: bare 'pine:' + project session dir -> pine:~/projects/<Owner>/<repo>, then wakes", async () => {
+  const { hooks, sessionDirs } = await freshPlugin();
+  sessionDirs["ses_test"] = "/home/margey/projects/Acme/widgets";
+  const calls = stubFetch((url) => {
+    if (url === statusUrl("Pine")) return statusResponse("Pine", true);
+    throw new Error(`unexpected: ${url}`);
+  });
+  const event = {
+    tool: "shell",
+    sessionID: "ses_test",
+    input: { workdir: "pine:", command: "pwd" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "pine:~/projects/Acme/widgets");
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.url}`),
+    [`GET ${statusUrl("Pine")}`],
+    "rewritten alias:~/... workdir still wake-dispatches",
+  );
+  assert.equal(event.system, undefined, "no directive when rewritten");
+});
+
+test("project-dir: bare 'cashew-ctr:' + Windows-shaped session dir -> cashew-ctr:~/Apps/<repo>", async () => {
+  const { hooks, sessionDirs } = await freshPlugin();
+  sessionDirs["ses_test"] = "C:\\Users\\margey\\Apps\\widgets";
+  const calls = stubFetch(() => {
+    throw new Error("should not fetch: cashew-ctr is not a wake-api alias");
+  });
+  const event = {
+    tool: "shell",
+    sessionID: "ses_test",
+    input: { workdir: "cashew-ctr:", command: "pwd" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "cashew-ctr:~/Apps/widgets");
+  assert.equal(calls.length, 0);
+});
+
+test("project-dir: non-project session dir -> workdir untouched + directive line", async () => {
+  const { hooks, sessionDirs } = await freshPlugin();
+  sessionDirs["ses_test"] = "/home/margey/random/work";
+  stubFetch(() => {
+    throw new Error("should not fetch");
+  });
+  const event = {
+    tool: "shell",
+    sessionID: "ses_test",
+    input: { workdir: "pine:", command: "pwd" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "pine:", "non-project session dir: untouched");
+  assert.deepEqual(event.system, [
+    {
+      type: "text",
+      text: `[fleet-machines] ${PROJECT_DIR_TEXT}`,
+    },
+  ]);
+});
+
+test("project-dir: unavailable session dir (session.get empty) -> workdir untouched + directive", async () => {
+  const { hooks } = await freshPlugin();
+  // No sessionDirs entry: ctx.session.get returns { data: {} }.
+  stubFetch(() => {
+    throw new Error("should not fetch");
+  });
+  const event = {
+    tool: "shell",
+    sessionID: "ses_test",
+    input: { workdir: "cashew:", command: "pwd" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "cashew:");
+  assert.equal(event.system?.length, 1);
+  assert.match(event.system[0].text, /~/);
+});
+
+test("project-dir: workdir with a path part is never rewritten", async () => {
+  const { hooks, sessionDirs } = await freshPlugin();
+  sessionDirs["ses_test"] = "/home/margey/projects/Acme/widgets";
+  const calls = stubFetch((url) => {
+    if (url === statusUrl("Pine")) return statusResponse("Pine", true);
+    throw new Error(`unexpected: ${url}`);
+  });
+  const event = {
+    tool: "shell",
+    sessionID: "ses_test",
+    input: { workdir: "pine:~/projects/Other/repo", command: "pwd" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "pine:~/projects/Other/repo");
+  assert.equal(event.system, undefined, "explicit path part: no directive");
+  assert.deepEqual(calls.map((c) => c.url), [statusUrl("Pine")]);
+});
+
+test("project-dir: bare alias on a non-shell tool is left alone", async () => {
+  const { hooks, sessionDirs } = await freshPlugin();
+  sessionDirs["ses_test"] = "/home/margey/projects/Acme/widgets";
+  stubFetch(() => {
+    throw new Error("should not fetch");
+  });
+  const event = {
+    tool: "read",
+    sessionID: "ses_test",
+    input: { workdir: "pine:", path: "pine:~/x" },
+  };
+  await fireBefore(hooks, event);
+  assert.equal(event.input.workdir, "pine:", "only shell calls get the rewrite");
 });

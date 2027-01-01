@@ -31,6 +31,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { existsSync, mkdirSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
@@ -39,6 +40,9 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_PATH = path.join(here, "..", "plugins", "fleet.js");
+// The headless twin of the plugin's worker block — both start handlers must
+// stay parallel (see the segment-equality test below).
+const WORKER_PATH = path.join(here, "..", "..", "..", "..", "setup", "opencode", "machine-worker.mjs");
 
 // The plugin logs by design (console.error); capture instead of printing so
 // harness output stays assertions-only.
@@ -218,4 +222,116 @@ test("setup retry (subprocess): no machines.json first, then file appears and se
 test("source: zero process.exit occurrences (serve lifecycle owns stopping)", async () => {
   const src = await readFile(PLUGIN_PATH, "utf8");
   assert.equal((src.match(/process\.exit/g) ?? []).length, 0);
+});
+
+// ---------------------------------------------------------------- start cwd
+// The `start` handler's cwd/mkdir segment, extracted verbatim from each
+// worker source and run with fake spawn / mkdirSync / sendMsg / homedir —
+// so the missing-cwd / mkdir-failure / absent-cwd behaviour is pinned on
+// BOTH copies (plugin + headless daemon), not just a copy of the logic here.
+
+function extractStartSegment(src) {
+  const start = src.indexOf("let cwd = msg.cwd || os.homedir();");
+  assert.notEqual(start, -1, "start-handler cwd/mkdir segment present");
+  const spawnIdx = src.indexOf("p = spawn(", start);
+  assert.notEqual(spawnIdx, -1, "spawn call follows the cwd/mkdir segment");
+  // Include the spawn try line AND its catch line (a bare try is incomplete).
+  const firstNl = src.indexOf("\n", spawnIdx);
+  return src.slice(start, src.indexOf("\n", firstNl + 1));
+}
+
+function runStartSegment(segment, { msg, mkdirImpl, spawnImpl, home }) {
+  const sent = [];
+  const spawnCalls = [];
+  const sendMsg = (m) => sent.push(m);
+  const mkdirSyncFake = (p, opts) => mkdirImpl(p, opts);
+  const spawnFake = (...args) => {
+    spawnCalls.push(args);
+    return spawnImpl(...args);
+  };
+  const osFake = { homedir: () => home };
+  const fn = new Function(
+    "msg",
+    "sendMsg",
+    "mkdirSync",
+    "spawn",
+    "os",
+    "process",
+    "sent",
+    "spawnCalls",
+    `for (let _i = 0; _i < 1; _i++) {\n${segment}\n}\nreturn { sent, spawnCalls };`,
+  );
+  return fn(msg, sendMsg, mkdirSyncFake, spawnFake, osFake, process, sent, spawnCalls);
+}
+
+const START_MSG = (cwd) => ({
+  type: "start",
+  id: "job-1",
+  argv: ["echo", "hi"],
+  ...(cwd === undefined ? {} : { cwd }),
+});
+
+for (const [label, workerPath] of [
+  ["plugin fleet.js worker block", PLUGIN_PATH],
+  ["headless setup/opencode/machine-worker.mjs", WORKER_PATH],
+]) {
+  test(`start cwd (${label}): missing cwd -> dir created, spawn cwd is it`, async () => {
+    const src = await readFile(workerPath, "utf8");
+    const base = await mkdtemp(path.join(os.tmpdir(), "worker-cwd-"));
+    try {
+      const target = path.join(base, "projects", "Acme", "widgets");
+      assert.equal(existsSync(target), false, "precondition: target missing");
+      const { sent, spawnCalls } = runStartSegment(extractStartSegment(src), {
+        msg: START_MSG(target),
+        mkdirImpl: (p, opts) => mkdirSync(p, opts),
+        spawnImpl: () => ({ pid: 4242 }),
+        home: "/fake/home",
+      });
+      assert.equal(existsSync(target), true, "worker created the missing cwd");
+      assert.equal(spawnCalls.length, 1);
+      assert.equal(spawnCalls[0][2].cwd, target);
+      assert.deepEqual(sent, [], "no failed frame on a successful mkdir");
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test(`start cwd (${label}): mkdir failure -> failed frame, no spawn`, async () => {
+    const src = await readFile(workerPath, "utf8");
+    const { sent, spawnCalls } = runStartSegment(extractStartSegment(src), {
+      msg: START_MSG("/no/such/dir"),
+      mkdirImpl: () => {
+        throw new Error("boom");
+      },
+      spawnImpl: () => ({ pid: 4242 }),
+      home: "/fake/home",
+    });
+    assert.deepEqual(sent, [
+      { type: "failed", id: "job-1", request: "start", message: "Error: boom" },
+    ]);
+    assert.equal(spawnCalls.length, 0, "no homedir fallback spawn on mkdir failure");
+  });
+
+  test(`start cwd (${label}): absent cwd -> homedir default, mkdir not called`, async () => {
+    const src = await readFile(workerPath, "utf8");
+    const mkdirCalls = [];
+    const { sent, spawnCalls } = runStartSegment(extractStartSegment(src), {
+      msg: START_MSG(undefined),
+      mkdirImpl: (p) => mkdirCalls.push(p),
+      spawnImpl: () => ({ pid: 4242 }),
+      home: "/fake/home",
+    });
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0][2].cwd, "/fake/home");
+    assert.deepEqual(mkdirCalls, []);
+    assert.deepEqual(sent, []);
+  });
+}
+
+test("start cwd: plugin and headless worker segments are identical (parallel blocks)", async () => {
+  const [pluginSrc, workerSrc] = await Promise.all([
+    readFile(PLUGIN_PATH, "utf8"),
+    readFile(WORKER_PATH, "utf8"),
+  ]);
+  assert.equal(extractStartSegment(pluginSrc), extractStartSegment(workerSrc));
 });

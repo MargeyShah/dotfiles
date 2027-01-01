@@ -98,7 +98,9 @@ function buildAliasForms(aliases) {
   return {
     formToAlias,
     matchForms,
-    pattern: "(^|[\\s\"'`(=:])(" + matchForms.map(escapeRegExpEarly).join("|") + "):/",
+    // `:/` or `:~/` — a rewritten bare-alias workdir (`pine:~/projects/...`)
+    // must still wake-dispatch like any other machine path.
+    pattern: "(^|[\\s\"'`(=:])(" + matchForms.map(escapeRegExpEarly).join("|") + "):(?:/|~)",
   };
 }
 let aliasForms = buildAliasForms(activeAliases);
@@ -265,7 +267,8 @@ async function renderRoster() {
   if (results.every((r) => r.threw)) return null;
   return (
     "[fleet-machines] " +
-    activeAliases.map((alias, i) => `${alias}=${results[i].state}`).join(" ")
+    activeAliases.map((alias, i) => `${alias}=${results[i].state}`).join(" ") +
+    ` — ${PROJECT_DIR_RULE}`
   );
 }
 
@@ -290,6 +293,111 @@ async function probeUp(alias) {
 // is longest-first so "element-windows:" wins over "element:" inside it.
 // Forms live in `aliasForms` (built from activeAliases at loadFleetConfig()
 // time in setup(); defaults until then — see buildAliasForms above).
+
+// Project-dir rule (owner ticket): machines (shell) work runs in the SAME
+// project dir as the calling session — ~/projects/<Owner>/<repo> on Linux/mac
+// fleet hosts, ~/Apps/<repo> on Windows hosts (no owner dirs) — creating it
+// if missing (the worker mkdirs a given cwd before spawn), never bare ~.
+// Carried in the roster context line + the guard hit messages + the bare-alias
+// rewrite below, so the model sees it wherever dispatch is decided.
+const PROJECT_DIR_RULE =
+  "project-dir: run machines (shell) work in the calling session's project dir — " +
+  "~/projects/<Owner>/<repo> on Linux/mac fleet hosts, ~/Apps/<repo> on Windows hosts " +
+  "(no owner dirs) — creating it if missing; never bare ~ (homedir).";
+
+// All spellings a bare workdir alias may use: aliasForms forms (registry +
+// lowercased) plus FLEET_HOSTS and their -ctr container forms (the default
+// alias list does not carry -ctr). Same set hasMachineWorkdir uses.
+function machineAliasForms() {
+  const forms = new Set(aliasForms.matchForms);
+  for (const host of FLEET_HOSTS) {
+    forms.add(host);
+    forms.add(host.toLowerCase());
+    if (!host.endsWith("-ctr")) forms.add(`${host}-ctr`);
+  }
+  return forms;
+}
+
+// The alias of a BARE machine workdir (`pine:`, `pine`, `cashew-ctr:` — colon
+// optional, NO path part), as written, or null. `pine:/...`, `pine:~/...` and
+// plain paths have a path part and are left alone by the caller.
+function bareMachineWorkdirAlias(workdir) {
+  if (typeof workdir !== "string") return null;
+  const v = workdir.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  const m = /^([A-Za-z0-9_.-]+):?$/.exec(v);
+  if (!m) return null;
+  const lowerForms = new Set([...machineAliasForms()].map((f) => f.toLowerCase()));
+  return lowerForms.has(m[1].toLowerCase()) ? m[1] : null;
+}
+
+// Map a calling session's directory to its remote project dir, or null when
+// the session dir is not project-shaped. `.../projects/<Owner>/<repo>` ->
+// ~/projects/<Owner>/<repo> (a deeper subdir still maps to the repo root);
+// `.../Apps/<repo>` -> ~/Apps/<repo>. Backslashes are normalized first, so
+// Windows-shaped session dirs (C:\Users\...\Apps\repo) map too. A bare
+// `~/projects/<Owner>` (no repo) or any non-project dir returns null.
+function machineProjectDirFromSessionDir(sessionDir) {
+  if (typeof sessionDir !== "string" || !sessionDir) return null;
+  const normalized = sessionDir.replace(/\\/g, "/");
+  const projects = /(?:^|\/)projects\/([^/]+)\/([^/]+)/.exec(normalized);
+  if (projects) return `~/projects/${projects[1]}/${projects[2]}`;
+  const apps = /(?:^|\/)Apps\/([^/]+)/.exec(normalized);
+  if (apps) return `~/Apps/${apps[1]}`;
+  return null;
+}
+
+// Resolve the calling session's directory for the bare-alias rewrite. The
+// execute.before event carries sessionID (see collectCandidates); the
+// reliable directory source is the guard section's resolveSessionDirectory:
+// ctx.session.get({sessionID}) -> info.directory, cached per session, with
+// ctx.location.directory as fallback (function/const declared below — both
+// initialized at module load, before any hook fires). Without a sessionID
+// only ctx.location.directory is available; without either, the session dir
+// is unknown and the caller leaves the workdir untouched + adds a directive.
+async function resolveProjectSessionDir(event, ctx) {
+  const sid = typeof event?.sessionID === "string" ? event.sessionID : undefined;
+  if (sid) {
+    try {
+      return await resolveSessionDirectory(sid, ctx);
+    } catch {
+      /* fall through to ctx.location */
+    }
+  }
+  if (typeof ctx?.location?.directory === "string" && ctx.location.directory)
+    return ctx.location.directory;
+  return undefined;
+}
+
+// Bare-alias project-dir rewrite for shell tool calls. Only event.input.workdir
+// with NO path part is rewritten, to `<alias>:~/projects/<Owner>/<repo>` (or
+// `<alias>:~/Apps/<repo>` for a Windows-shaped session dir); an explicit path
+// part is never touched. Non-project / unavailable session dirs leave the
+// workdir untouched and push a [fleet-machines] directive line (same
+// event.system push pattern as the context hooks) so the model applies the
+// rule itself. Returns true when rewritten. Fail-open: never throws.
+async function applyMachineProjectDir(event, ctx) {
+  try {
+    if (!SHELL_TOOLS.has(normalizeToolName(event?.tool))) return false;
+    const input = event?.input;
+    if (!input || typeof input !== "object") return false;
+    const alias = bareMachineWorkdirAlias(input.workdir);
+    if (!alias) return false;
+    const mapped = machineProjectDirFromSessionDir(
+      await resolveProjectSessionDir(event, ctx),
+    );
+    if (mapped) {
+      input.workdir = `${alias}:${mapped}`;
+      return true;
+    }
+    if (!Array.isArray(event.system)) event.system = [];
+    const text = `[fleet-machines] ${PROJECT_DIR_RULE}`;
+    if (!event.system.some((p) => p && p.text === text))
+      event.system.push({ type: "text", text });
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 // Candidate strings from a v2.5.1 execute.before event
 // ({tool, sessionID, agent, input, ...}). Defensive optional chaining
@@ -363,6 +471,10 @@ const setupMachines = async (ctx) => {
   if (typeof ctx?.tool?.hook === "function") {
     await ctx.tool.hook("execute.before", async (event) => {
       try {
+        // Bare-alias workdir (`pine:`, `cashew-ctr:`) -> the calling
+        // session's project dir, BEFORE wake matching so the rewritten
+        // `alias:~/...` workdir wakes like any other machine path.
+        await applyMachineProjectDir(event, ctx);
         for (const alias of matchedAliases(event)) {
           const cached = upSince.get(alias);
           if (cached !== undefined && Date.now() - cached < UP_CACHE_TTL_MS) {
@@ -622,8 +734,16 @@ async function runOnce() {
       // The home reads outputFile as soon as `started` lands, so create it (and
       // its parent) up front rather than on first output.
       if (msg.outputFile) { try { mkdirSync(path.dirname(msg.outputFile), { recursive: true }); writeFileSync(msg.outputFile, ""); } catch {} }
+      let cwd = msg.cwd || os.homedir();
+      if (msg.cwd) {
+        // Create a missing project dir before spawn (recursive mkdir is a
+        // no-op on an existing dir); a failed mkdir answers `failed` rather
+        // than spawning in homedir. Absent msg.cwd keeps the homedir default.
+        try { mkdirSync(cwd, { recursive: true }); }
+        catch (e) { sendMsg({ type: "failed", id: msg.id, request: "start", message: String(e) }); continue; }
+      }
       let p;
-      try { p = spawn(msg.argv[0], msg.argv.slice(1), { cwd: msg.cwd || os.homedir(), env: { ...process.env, ...(msg.env||{}) }, stdio: ["pipe","pipe","pipe"] }); }
+      try { p = spawn(msg.argv[0], msg.argv.slice(1), { cwd, env: { ...process.env, ...(msg.env||{}) }, stdio: ["pipe","pipe","pipe"] }); }
       catch (e) { sendMsg({ type:"failed", id: msg.id, request:"start", message: String(e) }); continue; }
       rec.proc = p; liveJobs++;
       sendMsg({ type: "started", id: msg.id, pid: p.pid });
@@ -1332,6 +1452,7 @@ function appleHit(seg) {
     message:
       "Apple-specific work prefers PINE bare metal; the guard only blocks local execution and does not dispatch. " +
       "Verify Pine is online with `opencode machine list`, then use an explicit machines route with the ios-sideload / ios-swiftui skills. " +
+      `${PROJECT_DIR_RULE} ` +
       `Redirected from: ${snippet(seg)}`,
   };
 }
@@ -1344,6 +1465,7 @@ function gradleHit(seg) {
       "(Pine-ctr, then cashew-ctr), but its parent host must also be reachable. " +
       "Check both identities in `opencode machine list`, then use the explicit " +
       "machines route or `just ctr-test` / `just ctr-apk`; this guard does not dispatch. " +
+      `${PROJECT_DIR_RULE} ` +
       `Redirected from: ${snippet(seg)}`,
   };
 }
@@ -1353,7 +1475,8 @@ function sshHit(seg, host) {
     kind: "ssh",
     message:
       "Use the opencode machines route (workdir: pine:... / cashew-ctr:...), " +
-      `not raw ssh to ${host}. Redirected from: ${snippet(seg)}`,
+      `not raw ssh to ${host}. ${PROJECT_DIR_RULE} ` +
+      `Redirected from: ${snippet(seg)}`,
   };
 }
 

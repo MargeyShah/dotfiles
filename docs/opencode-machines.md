@@ -255,7 +255,7 @@ All opencode setup except the generic CLI binary is gated by `is_known_host`; a 
 - The managed launchd agent owns `:4096` on mac — keep the desktop app's bundled CLI off it (Service shapes per OS).
 - Windows can't run bare `.vbs` from Startup — use a `.lnk` whose target is the `.vbs`; and prepend Git for Windows `usr\bin` to `PATH` (no `sh` otherwise).
 - element (Windows) and element (WSL) must use different ports (mirrored IP).
-- Machine shell jobs need an EXISTING workdir on the machine (v2.5.1 home bug drops the worker link on a nonexistent one) — existing dir + `mkdir -p` inside the command (§Operational caveats).
+- Machine (shell) work runs in the SAME project dir as the calling session — `~/projects/<Owner>/<repo>` on Linux/mac fleet hosts, `~/Apps/<repo>` on Windows hosts (no owner dirs) — never bare `~`. The fleet plugin rewrites a bare-alias workdir (`pine:`, `cashew-ctr:`) to that project dir, and the worker now `mkdir -p`s a given `cwd` before spawn (a `failed` frame instead of a homedir spawn when the mkdir fails), so a missing project dir is safe — pass the project dir explicitly (§Operational caveats).
 
 ## cashew-ctr — ephemeral container worker
 
@@ -372,9 +372,10 @@ systemd-run --user --unit=oc-worker-ctr --collect -- "$INHIBIT" \
   host"). Workers self-heal (3 s reconnect after the close event) when the link returns; while asleep, dials fail until wake-api WoL (~10 s). Owner-level hardware/driver issue — not fixed here.
 - **Zombie links after harsh flaps**: a worker whose TCP dies without a close event stays ESTAB-but-dead (home sees offline; the worker never notices — by design there is no recv timeout). Recovery: restart the
   worker (`systemctl --user restart opencode-machine-worker.service`) or re-run the container unit.
-- **Home-side workdir-creation bug (v2.5.1)**: a machine shell job whose workdir does NOT exist on the machine (`<machine>:/tmp/new-dir`) drops the worker link ("Lost connection to <machine>") — reproduced 5/5
-  on both cashew and cashew-ctr; the workdir is never created. Jobs with an EXISTING workdir work; file tools (read/write) via machine paths work. Workaround — OWNER-APPROVED convention (2026-12-18): existing
-  dir + `mkdir -p` inside the command (mirrored in AGENTS.md → Work allocation). Upstream issue candidate.
+- **Workdir creation (worker-side, supersedes the v2.5.1 home bug)**: a machine shell job whose workdir did NOT exist on the machine (`<machine>:/tmp/new-dir`) dropped the worker link ("Lost connection to <machine>") — reproduced 5/5
+  on both cashew and cashew-ctr; the workdir was never created. The worker now `mkdir -p`s a given `cwd` (recursive) before spawn and answers a `failed` start frame if the mkdir fails, instead of spawning in homedir — so a
+  non-existing workdir is safe at the worker. Guidance stays: pass the calling session's project dir (`~/projects/<Owner>/<repo>`, Windows `~/Apps/<repo>`; the plugin rewrites a bare-alias workdir to it), never bare `~`
+  (mirrored in AGENTS.md → Work allocation).
 
 ### Suspend-on-done (the loop end)
 

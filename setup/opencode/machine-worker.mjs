@@ -208,8 +208,16 @@ async function runOnce() {
       // The home reads outputFile as soon as `started` lands, so create it (and
       // its parent) up front rather than on first output.
       if (msg.outputFile) { try { mkdirSync(path.dirname(msg.outputFile), { recursive: true }); writeFileSync(msg.outputFile, ""); } catch {} }
+      let cwd = msg.cwd || os.homedir();
+      if (msg.cwd) {
+        // Create a missing project dir before spawn (recursive mkdir is a
+        // no-op on an existing dir); a failed mkdir answers `failed` rather
+        // than spawning in homedir. Absent msg.cwd keeps the homedir default.
+        try { mkdirSync(cwd, { recursive: true }); }
+        catch (e) { sendMsg({ type: "failed", id: msg.id, request: "start", message: String(e) }); continue; }
+      }
       let p;
-      try { p = spawn(msg.argv[0], msg.argv.slice(1), { cwd: msg.cwd || os.homedir(), env: { ...process.env, ...(msg.env||{}) }, stdio: ["pipe","pipe","pipe"] }); }
+      try { p = spawn(msg.argv[0], msg.argv.slice(1), { cwd, env: { ...process.env, ...(msg.env||{}) }, stdio: ["pipe","pipe","pipe"] }); }
       catch (e) { sendMsg({ type:"failed", id: msg.id, request:"start", message: String(e) }); continue; }
       rec.proc = p;
       startJobLease(msg.id);

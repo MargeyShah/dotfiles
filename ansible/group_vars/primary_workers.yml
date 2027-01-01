@@ -1,6 +1,7 @@
 ---
 # Derived from HOSTS_PRIMARY_WORKERS in env.zsh. Container aliases are
-# metadata-only inventory entries; this group targets each parent host once.
+# metadata in all.vars.fleet_primary_worker_containers, not inventory hosts;
+# this group targets each parent host once.
 # This provisioning lane is independent of fleet_provision and default-off.
 fleet_primary_workers_enabled: false
 fleet_primary_workers_install_runtime: true

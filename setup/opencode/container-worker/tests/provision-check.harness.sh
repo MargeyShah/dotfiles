@@ -19,6 +19,10 @@ if [[ "$1" == image && "$2" == exists ]]; then
   [[ "$3" == oc-worker-base:latest ]] && exit 0
   exit 1
 fi
+if [[ "$1" == build ]]; then
+  printf '%s\n' "$*" >> "$BUILD_LOG"
+  exit 0
+fi
 exit 91
 SH
 chmod +x "$TMP/bin/podman"
@@ -38,7 +42,39 @@ cat > "$TMP/home/.config/opencode/machines.json" <<'JSON'
 {"url":"ws://home:4096","home":"test-key"}
 JSON
 # Linux render uses an unavailable systemd manager, leaving the generated unit for inspection.
-HOME="$TMP/home" PATH="$TMP/bin:$PATH" bash "$PROVISION" --name test-ctr --runtime podman >/dev/null
+mkdir -p "$TMP/build"
+BUILD_LOG="$TMP/builds.log" TMPDIR="$TMP/build" HOME="$TMP/home" PATH="$TMP/bin:$PATH" \
+  bash "$PROVISION" --name test-ctr --runtime podman > "$TMP/first-provision.log"
+[[ $(wc -l < "$TMP/builds.log") -eq 1 ]] || { echo 'unstamped base image must build once' >&2; exit 1; }
+BUILD_LOG="$TMP/builds.log" TMPDIR="$TMP/build" HOME="$TMP/home" PATH="$TMP/bin:$PATH" \
+  bash "$PROVISION" --name test-ctr --runtime podman > "$TMP/second-provision.log"
+grep -q 'base image current' "$TMP/second-provision.log"
+[[ $(wc -l < "$TMP/builds.log") -eq 1 ]] || { echo 'unchanged worker image must not rebuild' >&2; exit 1; }
+
+# A deployed machine-worker source change invalidates the stamp and rebuilds once.
+FINGERPRINT_REPO="$TMP/fingerprint-repo"
+mkdir -p "$FINGERPRINT_REPO/setup/opencode/container-worker"
+cp "$PROVISION" "$FINGERPRINT_REPO/setup/opencode/container-worker/provision.sh"
+cp "$ROOT/setup/opencode/machine-worker.mjs" "$FINGERPRINT_REPO/setup/opencode/machine-worker.mjs"
+cp "$ROOT/setup/opencode/container-worker/Dockerfile" \
+  "$ROOT/setup/opencode/container-worker/entrypoint.sh" \
+  "$ROOT/setup/opencode/container-worker/oc-worker.service.template" \
+  "$FINGERPRINT_REPO/setup/opencode/container-worker/"
+chmod +x "$FINGERPRINT_REPO/setup/opencode/container-worker/provision.sh"
+FINGERPRINT_PROVISION="$FINGERPRINT_REPO/setup/opencode/container-worker/provision.sh"
+BUILD_LOG="$TMP/builds.log" TMPDIR="$TMP/build" HOME="$TMP/home" PATH="$TMP/bin:$PATH" \
+  bash "$FINGERPRINT_PROVISION" --name test-ctr --runtime podman > "$TMP/unchanged-fixture.log"
+grep -q 'base image current' "$TMP/unchanged-fixture.log"
+[[ $(wc -l < "$TMP/builds.log") -eq 1 ]] || { echo 'same source fingerprint must be idempotent' >&2; exit 1; }
+printf '\n// fingerprint harness source change\n' >> "$FINGERPRINT_REPO/setup/opencode/machine-worker.mjs"
+BUILD_LOG="$TMP/builds.log" TMPDIR="$TMP/build" HOME="$TMP/home" PATH="$TMP/bin:$PATH" \
+  bash "$FINGERPRINT_PROVISION" --name test-ctr --runtime podman > "$TMP/changed-fixture.log"
+grep -q 'image built: oc-worker-base:latest' "$TMP/changed-fixture.log"
+[[ $(wc -l < "$TMP/builds.log") -eq 2 ]] || { echo 'changed worker source must rebuild once' >&2; exit 1; }
+BUILD_LOG="$TMP/builds.log" TMPDIR="$TMP/build" HOME="$TMP/home" PATH="$TMP/bin:$PATH" \
+  bash "$FINGERPRINT_PROVISION" --name test-ctr --runtime podman > "$TMP/changed-again.log"
+[[ $(wc -l < "$TMP/builds.log") -eq 2 ]] || { echo 'repeated changed fingerprint must not rebuild' >&2; exit 1; }
+
 linux_unit="$TMP/home/.config/systemd/user/oc-worker-test-ctr.service"
 grep -F -- "-v $TMP/home/.local/state/opencode:$TMP/home/.local/state/opencode" "$linux_unit" >/dev/null
 grep -F -- "BACKSTOP_TOUCH=$TMP/home/.local/state/opencode/worker-activity" "$linux_unit" >/dev/null

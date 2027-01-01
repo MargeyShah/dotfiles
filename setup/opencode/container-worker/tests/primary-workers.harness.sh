@@ -43,11 +43,6 @@ PATH="$fakebin:$PATH" HOST=Pine PROVISION_ARGS_FILE="$fakebin/args" "$mockrepo/s
 [ "$(cat "$fakebin/args")" = "--name Pine-ctr --runtime container" ] || fail 'no-argument provision-host must select Pine-ctr'
 rm -rf "$fakebin"; trap - EXIT HUP INT TERM
 
-if command -v ansible-playbook >/dev/null 2>&1; then
-  ansible-playbook --syntax-check -i "$ROOT/ansible/inventory/fleet.py" "$ROOT/ansible/setup.yml" >/dev/null || fail 'Ansible syntax check'
-fi
-echo 'primary-workers harness: PASS'
-
 # Inventory primary aliases are metadata-only and primaries are unique hosts.
 python3 -I - "$ROOT/ansible/inventory/fleet.py" <<'PYTHON'
 import importlib.util, sys
@@ -55,13 +50,30 @@ spec = importlib.util.spec_from_file_location('fleet', sys.argv[1])
 fleet = importlib.util.module_from_spec(spec); spec.loader.exec_module(fleet)
 inv = fleet.build()
 assert inv['primary_workers']['hosts'] == ['Pine', 'cashew']
-assert inv['primary_worker_containers']['hosts'] == ['Pine-ctr', 'cashew-ctr']
 assert inv['_meta']['hostvars']['Pine']['fleet_primary_worker_host'] is True
-assert inv['_meta']['hostvars']['Pine-ctr']['fleet_worker_kind'] == 'container'
-assert 'ansible_host' not in inv['_meta']['hostvars']['Pine-ctr']
-assert inv['_meta']['hostvars']['cashew-ctr']['fleet_container_host'] == 'cashew'
+worker_metadata = inv['all']['vars']['fleet_primary_worker_containers']
+assert worker_metadata == {
+    'Pine-ctr': {
+        'fleet_container_host': 'Pine',
+        'fleet_worker_kind': 'container',
+        'fleet_primary_worker_host': False,
+    },
+    'cashew-ctr': {
+        'fleet_container_host': 'cashew',
+        'fleet_worker_kind': 'container',
+        'fleet_primary_worker_host': False,
+    },
+}
+assert 'primary_worker_containers' not in inv
+assert not {'Pine-ctr', 'cashew-ctr'} & set(inv['_meta']['hostvars'])
+inventory_hosts = {
+    host
+    for group_name, group in inv.items() if group_name != '_meta'
+    for host in group.get('hosts', [])
+}
+assert not {'Pine-ctr', 'cashew-ctr'} & inventory_hosts
 assert 'Pistachio' not in inv['primary_workers']['hosts']
-assert 'Pistachio-ctr' not in inv['primary_worker_containers']['hosts']
+assert 'Pistachio-ctr' not in worker_metadata
 assert inv['primary_workers']['hosts'].count('Pine') == 1
 assert inv['primary_workers']['hosts'].count('cashew') == 1
 from pathlib import Path
@@ -70,11 +82,22 @@ text = vars_path.read_text(encoding='utf-8')
 assert 'fleet_primary_workers_enabled: false' in text
 assert 'fleet_primary_worker_runtime_by_family:' in text
 assert 'fleet_primary_worker_runtime_ready_by_host: {}' in text
+setup_text = (Path(sys.argv[1]).parents[1] / 'setup.yml').read_text(encoding='utf-8')
+assert 'fleet_primary_workers_enabled | default(false) | bool' in setup_text
 assert 'verify selected runtime is available after package installation' in (Path(sys.argv[1]).parents[1] / 'roles/primary_workers/tasks/main.yml').read_text(encoding='utf-8')
 assert 'require operator-verified runtime when package installation is disabled' in (Path(sys.argv[1]).parents[1] / 'roles/primary_workers/tasks/main.yml').read_text(encoding='utf-8')
 assert 'provision primary container worker' in (Path(sys.argv[1]).parents[1] / 'roles/primary_workers/tasks/main.yml').read_text(encoding='utf-8')
 role_text = (Path(sys.argv[1]).parents[1] / 'roles/primary_workers/tasks/main.yml').read_text(encoding='utf-8')
 assert 'when: fleet_primary_workers_install_runtime | bool' not in role_text.split('- name: provision primary container worker', 1)[1].split('- name: report pairing remains operator-driven', 1)[0]
+homebrew_task = role_text.split('- name: ensure worker runtime and transfer tooling are installed via Homebrew', 1)[1].split('- name: ensure worker runtime and transfer tooling are installed via package manager', 1)[0]
+linux_package_task = role_text.split('- name: ensure worker runtime and transfer tooling are installed via package manager', 1)[1].split('- name: require operator-verified runtime', 1)[0]
+assert 'community.general.homebrew:' in homebrew_task
+assert "fleet_family == 'mac'" in homebrew_task
+assert 'fleet_primary_workers_install_runtime | bool' in homebrew_task
+assert 'ansible.builtin.package:' in linux_package_task
+assert "fleet_family in ['ubuntu', 'bazzite', 'wsl']" in linux_package_task
+assert 'fleet_primary_workers_install_runtime | bool' in linux_package_task
+assert 'become: true' in linux_package_task
 assert 'fleet_primary_worker_runtime_ready_by_host.<host>=true' in (Path(sys.argv[1]).parents[2] / 'docs/opencode-machines.md').read_text(encoding='utf-8')
 assert 'fleet_primary_workers_enabled: false' in text
 assert 'podman' in text
@@ -84,7 +107,26 @@ assert 'cashew: true' not in text
 # This lane is deliberately not a live-operation test; only inspect its default gate.
 PYTHON
 
+if command -v ansible-inventory >/dev/null 2>&1; then
+  ansible-inventory -i "$ROOT/ansible/inventory/fleet.py" --list |
+    python3 -I -c '
+import json, sys
+inventory = json.load(sys.stdin)
+aliases = {"Pine-ctr", "cashew-ctr"}
+def hosts(group):
+    found = set(group.get("hosts", []))
+    for child_name in group.get("children", []):
+        child = inventory.get(child_name, {})
+        if isinstance(child, dict):
+            found.update(hosts(child))
+    return found
+assert not aliases.intersection(hosts(inventory["all"]))
+worker_metadata = inventory["_meta"]["hostvars"]["Pine"]["fleet_primary_worker_containers"]
+assert sorted(worker_metadata) == ["Pine-ctr", "cashew-ctr"]
+' || fail 'container aliases must not be Ansible inventory hosts and metadata must remain available'
+fi
+
 if command -v ansible-playbook >/dev/null 2>&1; then
-  ansible-playbook --syntax-check -i "$ROOT/ansible/inventory/fleet.py" "$ROOT/ansible/setup.yml" >/dev/null || fail 'Ansible syntax check'
+  ansible-playbook --syntax-check --tags primary_workers -i "$ROOT/ansible/inventory/fleet.py" "$ROOT/ansible/setup.yml" >/dev/null || fail 'primary_workers Ansible syntax check'
 fi
 echo 'primary-workers harness: PASS'

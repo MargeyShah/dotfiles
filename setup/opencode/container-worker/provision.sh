@@ -18,7 +18,7 @@
 #   --image <tag>         worker image (default oc-worker-base:latest;
 #                         per-project dep images: project-image.sh)
 #   --runtime <r>         container|podman|docker (default: auto-detect)
-#   --rebuild             force image rebuild (build-once is the default)
+#   --rebuild             force image rebuild (default: rebuild when inputs change)
 #   --no-guard            Linux only: skip the systemd-inhibit sleep guard
 #   --check               report state only, change nothing (exit 0 = ready)
 #   --dry-run             print actions, execute nothing
@@ -56,7 +56,7 @@ case "$IDLE_MINUTES" in (*[!0-9]*|'') die "--idle-minutes must be a positive int
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 KIT="$REPO_ROOT/setup/opencode"
-BUILD_DIR=/tmp/oc-worker-build
+BUILD_DIR="${TMPDIR:-/tmp}/oc-worker-build"
 SEED="${SEED:-$HOME/.config/opencode/seeds/$NAME}"
 UNIT_NAME="oc-worker-$NAME"
 STATE_DIR="$HOME/.local/state/opencode"
@@ -163,24 +163,54 @@ ensure_seed() {
   info "  here: node <repo>/setup/opencode/container-worker/pair.mjs - $SEED"
 }
 
-# --- image (build-once) ------------------------------------------------------
+# --- image -------------------------------------------------------------------
+worker_image_fingerprint() {
+  local checksum hashes
+  local -a checksum_args=() build_inputs=(
+    machine-worker.mjs
+    container-worker/Dockerfile
+    container-worker/entrypoint.sh
+  )
+  if command -v sha256sum >/dev/null 2>&1; then
+    checksum=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then
+    checksum=shasum
+    checksum_args=(-a 256)
+  else
+    die "need sha256sum or shasum to fingerprint the worker image inputs"
+  fi
+  hashes="$(cd "$KIT" && "$checksum" "${checksum_args[@]}" "${build_inputs[@]}")"
+  printf '%s\n' "$hashes" | "$checksum" "${checksum_args[@]}" | awk '{print $1}'
+}
+
 ensure_image() {
   if [ "$IMAGE" != "oc-worker-base:latest" ]; then
-    # per-project dep image: built by project-image.sh, not here. Verify
-    # presence only (the base chain it derives from is ensured below).
+    # Per-project dep image: built by project-image.sh, not here. Verify
+    # presence only; this provisioning path manages the shared base image.
     if image_exists "$IMAGE"; then info "image present: $IMAGE"; else
       die "image $IMAGE missing — build it first: project-image.sh --project <dir>"
     fi
   fi
+
+  local fingerprint stamp
+  fingerprint="$(worker_image_fingerprint)"
+  stamp="$HOME/.local/state/opencode/oc-worker-base.${RUNTIME}.fingerprint"
   if image_exists_base && [ "$REBUILD" = 0 ]; then
-    info "base image present: oc-worker-base:latest (build-once; --rebuild to force)"
-    return 0
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ]; then
+      info "base image current: oc-worker-base:latest (build inputs unchanged)"
+      return 0
+    fi
+    info "base image outdated or unstamped: rebuilding from current build inputs"
   fi
   [ "$DRYRUN" = 1 ] && { info "+ stage kit + build oc-worker-base:latest ($RUNTIME)"; return 0; }
   mkdir -p "$BUILD_DIR/container-worker"
   cp "$KIT/machine-worker.mjs" "$BUILD_DIR/machine-worker.mjs"
   cp "$KIT/container-worker/Dockerfile" "$KIT/container-worker/entrypoint.sh" "$BUILD_DIR/container-worker/"
   ( cd "$BUILD_DIR" && "$(runtime_bin)" build -t oc-worker-base:latest -f container-worker/Dockerfile . )
+  mkdir -p "$(dirname "$stamp")"
+  local stamp_tmp="${stamp}.$$"
+  printf '%s\n' "$fingerprint" > "$stamp_tmp"
+  mv -f "$stamp_tmp" "$stamp"
   info "image built: oc-worker-base:latest"
 }
 

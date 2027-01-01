@@ -186,7 +186,7 @@
     #     fleet_provision so llm_primary hosts remain excluded from all normal
     #     lanes while still allowing worker capacity to be provisioned) --------
     - role: primary_workers
-      when: fleet_primary_workers_enabled | bool and fleet_primary_worker_host | default(false) | bool
+      when: fleet_primary_workers_enabled | default(false) | bool and fleet_primary_worker_host | default(false) | bool
       tags: [primary_workers, provisioning]
     # --- llm_engine lane (BOTH LLM tiers: engine selection + GPU policy —
     #     NOT gated on fleet_provision, the basalt carve-out precedent: the

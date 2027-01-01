@@ -232,8 +232,8 @@ stay on the host. Ephemeral: `--rm`, NO volume mounts; the identity seed is inje
 - `setup/opencode/machine-worker.mjs` (shared with native workers) — idle backstop, opt-in: `BACKSTOP_TOUCH=<path>` rewrites an activity file on EVERY inbound message; `BACKSTOP_IDLE_MINUTES=<n>` exits 0 once
   it is stale AND no job child is running (idle self-stop: `--rm` cleans up, the host unit and its sleep guard release = automated suspend-on-done). Reaping is job-aware — a long silent job is never reaped mid-
   run. Native workers set neither env var → behavior unchanged.
-- `setup/opencode/container-worker/provision.sh` — idempotent per-host provisioning (lib.sh opt-in `OC_CONTAINER_WORKER=<name>`): seed (node ≥ 22, openssl fallback), build-once image (runtime auto-detect
-  container/podman/docker, absolute-path resolution for ssh PATH gaps), per-OS unit install (templates `oc-worker.plist.template` / `oc-worker.service.template`; sleep guard + backstop env), `--image` override,
+- `setup/opencode/container-worker/provision.sh` — idempotent per-host provisioning (lib.sh opt-in `OC_CONTAINER_WORKER=<name>`): seed (node ≥ 22, openssl fallback), content-fingerprinted base image (runtime auto-detect
+  container/podman/docker, per-runtime stamp; rebuilds when machine-worker.mjs, Dockerfile, or entrypoint changes; `--rebuild` forces it), per-OS unit install (templates `oc-worker.plist.template` / `oc-worker.service.template`; sleep guard + backstop env), `--image` override,
   owner-setup summary (sudoers/linger/wake-api seed); `--check`/`--dry-run` included. Linux guard = `systemd-inhibit --mode=DELAY` (block mode needs polkit auth_admin — denied in headless user units; delay
   needs no auth and yields to an explicit owner sleep). Docker runtime: docker calls run under setuid `sg docker -c` (a user manager started before `usermod -aG docker` carries stale groups —
   SupplementaryGroups= dies 216/GROUP; sg switches from the group DB regardless) + a docker-group membership prerequisite check. Pairing stays a separate step (short-TTL join). Unit naming convention: the FULL
@@ -286,7 +286,9 @@ printf %s "$OCJOIN" | ssh cashew \
 Notes: the join's `reach` already carries the full ws link URL (`ws://192.168.0.2:4096/api/experimental/machine/link`) — pair.mjs dials it directly (an http(s) reach would be converted + the link path
 appended). After `WELCOME`, every later dial is key-identity-only (flag=0 + 32 zero bytes): a stable per-container seed means ZERO re-pairing per start; fresh state = full join dance. ONE worker per key.
 
-### Build (once per target host)
+### Build / refresh
+
+`provision.sh` fingerprints `machine-worker.mjs`, the Dockerfile, and entrypoint per runtime. Existing images are reused while those inputs match; the next provision run rebuilds once after a change, and `--rebuild` forces a rebuild. The manual recipe below bypasses the fingerprint stamp, so the next managed provision run rebuilds once to record it.
 
 cashew's runtime: **podman rootless is the real runtime** (the `docker` CLI is the podman-docker shim; `podman info` → `rootless: true`).
 
@@ -299,7 +301,7 @@ scp setup/opencode/container-worker/{Dockerfile,entrypoint.sh,pair.mjs} \
 ssh cashew 'cd /tmp/oc-worker-build && podman build -t oc-worker-base:latest -f container-worker/Dockerfile .'
 ```
 
-Image tag `oc-worker-base:latest` — build-once semantics; the image persists across runs (232 MB on cashew, node:22-slim base).
+Image tag `oc-worker-base:latest` persists across runs when its fingerprint matches (232 MB on cashew, node:22-slim base); `--rebuild` forces a refresh.
 
 ### Run (guarded — container up = machine awake)
 
@@ -348,8 +350,8 @@ Homebrew install — brew 1.8.0 == GitHub release 1.8.0, no pkg migration.
 
 - Runtime: `brew install container` (homebrew-core, bottled) → `container system kernel set --recommended` (kata-static 4.3.1 arm64) → `container system start`. CLI differs from docker/podman: `list/ls` (NO
   `ps`), `delete/rm`, `logs`, `kill`. A `buildkit` shim container (ghcr.io/apple/container-builder-shim/builder) runs persistently after any `container build` — normal, leave it.
-- Image: `oc-worker-base:latest` built ONCE on Pine from the repo kit (`cd setup/opencode && container build -t oc-worker-base:latest -f container-worker/Dockerfile .`); Apple normalizes the tag to
-  docker.io/library/oc-worker-base:latest. Rebuild after any kit change (build-once semantics).
+- Image: `oc-worker-base:latest` is content-fingerprinted by `provision.sh`; it rebuilds after machine-worker/Dockerfile/entrypoint changes and is otherwise reused. Apple normalizes the tag to
+  docker.io/library/oc-worker-base:latest. `--rebuild` forces a refresh.
 - Seed: `~/.config/opencode/seeds/pine-ctr` (dir 700, file 600, raw 32B) — generated BEFORE pairing (§Pairing generation step) with the nvm node (v26.13.1 — not on the ssh default PATH). Join redeemed → WELCOME
   pine-ctr. HOME_KEY derived from the home key (PKCS8 wrapper → SPKI tail → base64url), cross-checked equal to the cashew-ctr value.
 - Unit: launchd `com.margeyshah.opencode-machine-worker-pine-ctr` (FULL worker name — unique labels for multi-worker hosts), installed by provision.sh (dogfood): sh -c wrapper = `container kill` + `container

@@ -27,6 +27,9 @@ Groups produced:
              wake-api container uses). Empty when the registry/.env is absent
              — graceful.
 
+Primary worker container aliases are metadata under
+all.vars.fleet_primary_worker_containers, never inventory hosts.
+
 Usage (legacy external-inventory protocol):
   fleet.py --list
   fleet.py --host <name>
@@ -137,7 +140,10 @@ def build():
     wake_env = parse_wake_env(os.path.expanduser("~/docker/.env"))
     hosts_lower = {h.lower(): h for h in hosts}
 
-    inv = {"_meta": {"hostvars": {}}}
+    inv = {
+        "_meta": {"hostvars": {}},
+        "all": {"vars": {"fleet_primary_worker_containers": {}}},
+    }
     wakeable = []
     for name, h in hosts.items():
         hv = {
@@ -181,23 +187,21 @@ def build():
     for gname, members in sorted(role_groups.items()):
         # The reusable primary-worker roster expands each primary host to its
         # preferred container worker plus a bare-metal fallback. Keep aliases
-        # derived from the one HOSTS_PRIMARY_WORKERS source in env.zsh.
+        # derived from the one HOSTS_PRIMARY_WORKERS source in env.zsh, but
+        # expose them as metadata rather than inventory hosts: each alias has
+        # no SSH endpoint, so it must not join the implicit all group.
         primary_worker_hosts = members if gname == "primary_workers" else []
         g = inv.setdefault(gname, {"hosts": []})
         if gname == "primary_workers":
-            # The provisioning group contains SSH-reachable bare-metal hosts
-            # only. Container worker aliases live in a separate metadata group
-            # so --limit primary_workers cannot target aliases without SSH.
             g["hosts"].extend(primary_worker_hosts)
-            container_group = inv.setdefault("primary_worker_containers", {"hosts": []})
+            container_workers = inv["all"]["vars"]["fleet_primary_worker_containers"]
             for host in primary_worker_hosts:
                 alias = f"{host}-ctr"
-                container_group["hosts"].append(alias)
-                inv["_meta"]["hostvars"].setdefault(alias, {}).update({
+                container_workers[alias] = {
                     "fleet_container_host": host,
                     "fleet_worker_kind": "container",
                     "fleet_primary_worker_host": False,
-                })
+                }
                 if host in hosts:
                     inv["_meta"]["hostvars"][host]["fleet_primary_worker_host"] = True
                 else:
@@ -219,8 +223,6 @@ def build():
                     "Host block in dotfiles/ssh/config\n"
                 )
                 continue
-            if gname == "primary_workers":
-                inv["_meta"]["hostvars"][m]["fleet_primary_worker_host"] = True
 
 
     # Roster-drift warning: a registry entry with no roster block can never be

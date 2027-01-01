@@ -1,6 +1,6 @@
 # Ephemeral opencode "machines" worker image — v1 (manual, no lib.sh wiring).
 #
-# Build ONCE on the target host; the image persists for reuse. Containers
+# provision.sh rebuilds on worker-source fingerprint changes; the image persists otherwise. Containers
 # run --rm (no volumes, no mounts): the only state is the identity seed,
 # injected via stdin at run time — it never enters the image.
 #

@@ -20,13 +20,25 @@
   register: primary_worker_provisioner
   tags: primary_workers
 
-- name: ensure worker runtime and transfer tooling are installed
+- name: ensure worker runtime and transfer tooling are installed via Homebrew
+  community.general.homebrew:
+    name: "{{ item }}"
+    state: present
+  loop: "{{ fleet_primary_worker_packages }}"
+  when:
+    - fleet_family == 'mac'
+    - fleet_primary_workers_install_runtime | bool
+  tags: primary_workers
+
+- name: ensure worker runtime and transfer tooling are installed via package manager
   ansible.builtin.package:
     name: "{{ item }}"
     state: present
   loop: "{{ fleet_primary_worker_packages }}"
-  become: "{{ fleet_family != 'mac' }}"
-  when: fleet_primary_workers_install_runtime | bool
+  become: true
+  when:
+    - fleet_family in ['ubuntu', 'bazzite', 'wsl']
+    - fleet_primary_workers_install_runtime | bool
   tags: primary_workers
 
 - name: require operator-verified runtime when package installation is disabled

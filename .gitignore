@@ -15,6 +15,9 @@ docs/opencode-heals.md
 # committed (owner decision 2026-12-17; Art. 7 global-list ruling)
 dotfiles/fleet/forbidden-terms
 
+# Local Claude Code session state — never committed.
+.claude/
+
 # Build/tool caches — never committed, any language (owner ruling 2026-12-18).
 # Sessions and lanes clean these from the tree after builds; the gitignore is
 # the backstop. /tmp residuals are a session-cleanup duty (tmpfs), not git.

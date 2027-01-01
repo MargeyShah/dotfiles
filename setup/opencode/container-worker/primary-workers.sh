@@ -37,84 +37,115 @@ select_worker() {
 
 manifest_excludes() {
     cat <<'EXCLUDES'
-.git/
-node_modules/
-target/
-.next/
-dist/
-build/
-out/
-.gradle/
-.cargo/
-.pnpm-store/
-.cache/
-DerivedData/
-Pods/
-Carthage/Build/
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-/id_rsa
-/id_ed25519
-**/id_rsa
-**/id_ed25519
-local.properties
-*.keystore
-*.p12
-*.mobileprovision
-*.o
-*.a
-*.dylib
-*.so
-*.class
-*.jar
-*.apk
-*.aab
-*.ipa
++ .env.example
++ id_rsa*.pub
++ id_ed25519*.pub
+- .git/
+- node_modules/
+- target/
+- .next/
+- dist/
+- build/
+- out/
+- .gradle/
+- .cargo/
+- .pnpm-store/
+- .cache/
+- DerivedData/
+- Pods/
+- Carthage/Build/
+- .env
+- .env.*
+- *.pem
+- *.key
+- /id_rsa*
+- /id_ed25519*
+- **/id_rsa*
+- **/id_ed25519*
+- local.properties
+- *.keystore
+- *.p12
+- *.mobileprovision
+- *.o
+- *.a
+- *.dylib
+- *.so
+- *.class
+- *.jar
+- *.apk
+- *.aab
+- *.ipa
 EXCLUDES
 }
 
+checksum_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s\n' sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        printf '%s\n' shasum
+    else
+        echo 'sha256sum or shasum is required for verified handoff' >&2
+        return 127
+    fi
+}
+
+manifest_path_excluded() {
+    local path=${1#./}
+    case "$path" in
+        .git/*|*/.git/*|node_modules/*|*/node_modules/*|target/*|*/target/*|.next/*|*/.next/*|dist/*|*/dist/*|build/*|*/build/*|out/*|*/out/*|.gradle/*|*/.gradle/*|.cargo/*|*/.cargo/*|.pnpm-store/*|*/.pnpm-store/*|.cache/*|*/.cache/*|DerivedData/*|*/DerivedData/*|Pods/*|*/Pods/*|Carthage/Build/*|*/Carthage/Build/*) return 0 ;;
+        .env.example|*/.env.example) return 1 ;;
+        .env|*/.env|.env.*|*/.env.*) return 0 ;;
+        id_rsa*.pub|*/id_rsa*.pub|id_ed25519*.pub|*/id_ed25519*.pub) return 1 ;;
+        *.pem|*.key|id_rsa*|*/id_rsa*|id_ed25519*|*/id_ed25519*|local.properties|*/local.properties|*.keystore|*.p12|*.mobileprovision|*.o|*.a|*.dylib|*.so|*.class|*.jar|*.apk|*.aab|*.ipa) return 0 ;;
+    esac
+    return 1
+}
+
 write_manifest() {
-    local src=$1 out=$2
-    (cd "$src" && find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
-        case "$path" in
-            ./.git/*|./node_modules/*|./target/*|./.next/*|./dist/*|./build/*|./out/*|./.gradle/*|./.cargo/*|./.pnpm-store/*|./.cache/*|./DerivedData/*|./Pods/*|./Carthage/Build/*|./.env|./.env.*|*.pem|*.key|id_rsa|id_ed25519|*/id_rsa|*/id_ed25519|*/local.properties|*.keystore|*.p12|*.mobileprovision|*.o|*.a|*.dylib|*.so|*.class|*.jar|*.apk|*.aab|*.ipa) continue ;;
+    local src=$1 out=$2 tool path
+    tool=$(checksum_tool) || return $?
+    (cd "$src" && while IFS= read -r -d '' path; do
+        manifest_path_excluded "$path" && continue
+        case "$tool" in
+            sha256sum) sha256sum "$path" ;;
+            shasum) shasum -a 256 "$path" ;;
         esac
-        sha256sum "$path"
-    done) > "$out"
+    done < <(find . -type f -print0)) > "$out"
 }
 
 handoff_cleanup() {
     [[ -n "${handoff_host:-}" ]] || return 0
     if [[ "${handoff_owned:-0}" == 1 ]]; then
-        ssh "$handoff_host" "rm -rf '$handoff_stage' '$handoff_manifest'" >/dev/null 2>&1 || :
+        ssh "$handoff_host" "if [ -f '$handoff_lock/owner' ] && [ \"\$(cat '$handoff_lock/owner')\" = '$handoff_id' ]; then rm -rf '$handoff_stage' '$handoff_manifest'; rm -f '$handoff_lock/owner'; rmdir '$handoff_lock' 2>/dev/null || :; fi" >/dev/null 2>&1 || :
     fi
     [[ -n "${handoff_local_manifest:-}" ]] && rm -f "$handoff_local_manifest"
 }
 
 handoff_repo() {
     [[ $# -eq 3 ]] || { echo 'usage: primary-workers.sh handoff <source-dir> <host> <destination-dir>' >&2; return 2; }
-    local src=$1 host=$2 dest=$3 id
+    local src=$1 host=$2 dest=$3 id remote_verify
     [[ -e "$src/.git" ]] || { echo "source is not a git worktree: $src" >&2; return 2; }
     case " $PRIMARY_WORKERS " in *" $host "*) ;; *) echo "not a primary worker: $host" >&2; return 2 ;; esac
     case "$dest" in /*) ;; *) echo 'destination must be absolute' >&2; return 2 ;; esac
     case "$dest" in *[!A-Za-z0-9_./-]*) echo 'destination must use only letters, digits, slash, dot, underscore, hyphen' >&2; return 2 ;; esac
+    dest=$(printf '%s\n' "$dest" | sed 's#//*#/#g; s#/$##')
+    [[ -n "$dest" && "$dest" != / ]] || { echo 'destination cannot be the filesystem root' >&2; return 2; }
+    case "$dest" in */../*|*/..|*/./*|*/.) echo 'destination cannot contain . or .. path components' >&2; return 2 ;; esac
     command -v rsync >/dev/null && command -v ssh >/dev/null || { echo 'rsync and ssh are required' >&2; return 127; }
-    id=$(date +%s)-$$
+    handoff_local_manifest=$(mktemp)
+    id=${handoff_local_manifest##*/}-$$
     handoff_stage="${dest}.handoff-$id"
     handoff_manifest="${handoff_stage}.sha256"
-    handoff_local_manifest=$(mktemp)
+    handoff_lock="${dest}.handoff.lock"
+    handoff_id=$id
     handoff_host=$host
-    handoff_owned=0
+    handoff_owned=1
     trap handoff_cleanup EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     write_manifest "$src" "$handoff_local_manifest"
-    ssh "$host" "mkdir -p '$(dirname "$dest")' && test ! -e '$dest' && mkdir '$handoff_stage'"
-    handoff_owned=1
+    ssh "$host" "mkdir -p '$(dirname "$dest")' && mkdir '$handoff_lock' && printf '%s\\n' '$id' > '$handoff_lock/owner' && test ! -e '$dest' && test ! -L '$dest' && mkdir '$handoff_stage'"
     if rsync -a --checksum --partial --exclude-from=<(manifest_excludes) "$src/" "$host:$handoff_stage/"; then
         :
     else
@@ -122,7 +153,8 @@ handoff_repo() {
         return 1
     fi
     rsync -a "$handoff_local_manifest" "$host:$handoff_manifest"
-    ssh "$host" "cd '$handoff_stage' && sha256sum -c '$handoff_manifest' >/dev/null && test ! -e '$dest' && mv '$handoff_stage' '$dest'"
+    remote_verify="if command -v sha256sum >/dev/null 2>&1; then sha256sum -c '$handoff_manifest' >/dev/null; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -c '$handoff_manifest' >/dev/null; else echo 'sha256sum or shasum is required for verified handoff' >&2; exit 127; fi"
+    ssh "$host" "cd '$handoff_stage' && $remote_verify && test ! -e '$dest' && test ! -L '$dest' && mv '$handoff_stage' '$dest'"
     echo "handoff verified: $host:$dest"
     trap - EXIT HUP INT TERM
     handoff_cleanup
@@ -139,7 +171,9 @@ case ${1:-} in
         host_id=${host_id%%.*}
         primary_host=
         for candidate_host in $PRIMARY_WORKERS; do
-            if [[ "${candidate_host,,}" == "${host_id,,}" ]]; then
+            candidate_host_lc=$(printf '%s' "$candidate_host" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+            host_id_lc=$(printf '%s' "$host_id" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+            if [[ "$candidate_host_lc" == "$host_id_lc" ]]; then
                 primary_host=$candidate_host
                 break
             fi

@@ -41,6 +41,9 @@ cp "$fakebin/provision.sh" "$mockrepo/setup/opencode/container-worker/provision.
 chmod +x "$mockrepo/setup/opencode/container-worker/provision.sh"
 PATH="$fakebin:$PATH" HOST=Pine PROVISION_ARGS_FILE="$fakebin/args" "$mockrepo/setup/opencode/container-worker/primary-workers.sh" provision-host
 [ "$(cat "$fakebin/args")" = "--name Pine-ctr --runtime container" ] || fail 'no-argument provision-host must select Pine-ctr'
+PATH="$fakebin:$PATH" HOST=pInE PROVISION_ARGS_FILE="$fakebin/args" "$mockrepo/setup/opencode/container-worker/primary-workers.sh" provision-host
+[ "$(cat "$fakebin/args")" = "--name Pine-ctr --runtime container" ] || fail 'host normalization must be case-insensitive'
+if grep -Fq '${candidate_host,,}' "$SCRIPT"; then fail 'host normalization must remain Bash 3.2-compatible'; fi
 rm -rf "$fakebin"; trap - EXIT HUP INT TERM
 
 # Inventory primary aliases are metadata-only and primaries are unique hosts.

@@ -139,6 +139,9 @@ async function freshPlugin(files = [HANDOFF]) {
 async function fireContext(hooks, system = []) {
   const event = { system };
   for (const h of hooks.context ?? []) await h(event);
+  // Detached health refreshes are intentionally nonblocking in the plugin.
+  // Let their promise continuations settle before assertions on cache behavior.
+  await new Promise((resolve) => setImmediate(resolve));
   return event;
 }
 
@@ -267,13 +270,65 @@ test("tier-1 below floor -> silent (tier-1 never hands off — behavior unchange
   assert.equal(handoffParts(ctxEvent.system).length, 0);
 });
 
-test("tier-1 in_use -> silent (basalt.ps1 guards the primary host-side; no double-guard)", async () => {
+test("tier-1 in_use + saturated Basalt queue -> unresolved routing directive only", async () => {
   const { hooks } = await freshPlugin();
+  stubFetch({ health: { ...HEALTH_BODY, queue_limits: { waiting: 2, refused: { full: 1, timeout: 0 } } } });
   writeState(tier2Healthy({ tier: 1, in_use: true }));
+  const ctxEvent = await fireContext(hooks);
+  const parts = llmPauseParts(ctxEvent.system);
+  assert.equal(parts.length, 1);
+  assert.match(parts[0].text, /primary LLM host is marked in use/);
+  assert.match(parts[0].text, /Basalt queue health is unknown|Basalt's live queue is saturated/);
+  assert.match(parts[0].text, /No eligible secondary is established/);
+  assert.match(parts[0].text, /directive-only/);
+  assert.match(parts[0].text, /destination as unresolved/);
+  assert.equal(handoffParts(ctxEvent.system).length, 0);
+  assert.equal(ctxEvent.decision, undefined, "consumer does not dispatch or mutate a decision");
+});
+
+test("tier-1 in_use + non-saturated Basalt queue keeps host signal distinct", async () => {
+  const { hooks } = await freshPlugin();
+  stubFetch();
+  writeState(tier2Healthy({ tier: 1, in_use: true }));
+  const ctxEvent = await fireContext(hooks);
+  assert.match(llmPauseParts(ctxEvent.system)[0].text, /host-side in_use signal remains active|Basalt queue health is unknown/);
+  assert.doesNotMatch(llmPauseParts(ctxEvent.system)[0].text, /queue is saturated/);
+});
+
+test("tier-1 in_use + malformed Basalt queue fields remain unknown", async () => {
+  const { hooks } = await freshPlugin();
+  stubFetch({ health: { ...HEALTH_BODY, queue_limits: { waiting: "unknown", refused: {} } } });
+  writeState(tier2Healthy({ tier: 1, in_use: true }));
+  const ctxEvent = await fireContext(hooks);
+  assert.match(llmPauseParts(ctxEvent.system)[0].text, /Basalt queue health is unknown/);
+});
+
+test("tier-1 below floor + in_use -> no machine handoff; primary guidance still fires", async () => {
+  const { hooks } = await freshPlugin();
+  stubFetch();
+  writeState(tier2Below({ tier: 1, in_use: true }));
+  const ctxEvent = await fireContext(hooks);
+  assert.equal(handoffParts(ctxEvent.system).length, 0);
+  assert.equal(llmPauseParts(ctxEvent.system).length, 1);
+});
+
+test("tier-1 without in_use -> no primary routing directive", async () => {
+  const { hooks } = await freshPlugin();
+  writeState(tier2Healthy({ tier: 1, in_use: false }));
   const ctxEvent = await fireContext(hooks);
   assert.equal(llmPauseParts(ctxEvent.system).length, 0);
   assert.equal(handoffParts(ctxEvent.system).length, 0);
 });
+
+test("tier-2 in_use remains a secondary in-use directive", async () => {
+  const { hooks } = await freshPlugin();
+  writeState(tier2Healthy({ tier: 2, in_use: true }));
+  const ctxEvent = await fireContext(hooks);
+  assert.match(llmPauseParts(ctxEvent.system)[0].text, /TIER-2 LLM host is IN USE/);
+});
+
+// Secondary producer state is host-local, not globally queryable by this
+// plugin. A tier-2 local in_use signal must not be mistaken for primary routing eligibility.
 
 test("WORK_HANDOFF_FORCED manual hook, no state file -> handoff directive", async () => {
   const { hooks } = await freshPlugin();

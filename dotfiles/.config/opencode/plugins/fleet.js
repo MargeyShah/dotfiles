@@ -2180,7 +2180,9 @@ async function fetchHealth(host) {
       healthCache.set(url, { at: Date.now(), value });
       return value;
     } catch (err) {
-      return { ok: false, reason: err?.message ?? String(err) };
+      const value = { ok: false, reason: err?.message ?? String(err) };
+      healthCache.set(url, { at: Date.now(), value });
+      return value;
     }
   })();
   healthInflight.set(url, run);
@@ -2345,9 +2347,8 @@ const forcedHook = () =>
 // Verdict resolution — mirrors lib_should_handoff_work (setup/lib.sh):
 //   handoff = tier-2 AND (WORK_HANDOFF_FORCED OR below_floor)
 //   llm-paused = tier-2 AND in_use (tier-1 guarded by basalt.ps1, not here)
-// Returns { handoff, llmPaused, state, forced } or null when the host state
-// is unknown (no state file and no manual hook) — the plugin stays silent
-// then.
+// Returns handoff / in-use signals from the local producer file. This is
+// directive-only: no request dispatch or destination selection occurs here.
 function resolveVerdict() {
   const state = readState();
   const mine = stateForThisHost(state);
@@ -2364,6 +2365,7 @@ function resolveVerdict() {
   return {
     handoff: tier2 && (forced || belowFloor),
     llmPaused: tier2 && inUse,
+    primaryInUse: state.tier === 1 && inUse,
     state,
     forced,
   };
@@ -2455,6 +2457,37 @@ const buildLlmPauseDirective = (v) => {
   );
 };
 
+// Primary in-use signal shares the LLM routing marker. No secondary eligibility
+// contract exists in the producer: the accurate destination is unresolved.
+function basaltQueueState(health) {
+  if (!health?.ok) return "unknown";
+  const values = [health.waiting, health.full, health.timeout];
+  if (values.some((v) => typeof v !== "number" || !Number.isFinite(v))) return "unknown";
+  return values.some((v) => v > 0) ? "saturated" : "available";
+}
+
+const buildPrimaryInUseDirective = (health) => {
+  const queue = basaltQueueState(health);
+  const detail = queue === "saturated"
+    ? "Basalt's live queue is saturated or refusing requests"
+    : queue === "available"
+      ? "the host-side in_use signal remains active despite no reported queue saturation"
+      : "Basalt queue health is unknown";
+  return (
+    `${LLM_PAUSE_PREFIX} The primary LLM host is marked in use; ${detail}. ` +
+    `No eligible secondary is established by the available host-local state. ` +
+    `This plugin is directive-only: do not claim or imply a reroute. Treat ` +
+    `the destination as unresolved and report the routing limitation.`
+  );
+};
+
+function observePrimaryInUse(event) {
+  const cached = healthCache.get(BASEALT_HOST.healthUrl)?.value;
+  pushPart(event, LLM_PAUSE_PREFIX, buildPrimaryInUseDirective(cached ?? { ok: false }));
+  // Refresh in the background; this context assembly must never wait on health.
+  void fetchHealth(BASEALT_HOST);
+}
+
 // Push one directive part into event.system, deduped by marker prefix
 // (fleet-attrib precedent: one part per marker per context assembly).
 // Guard: event.system may be missing or not an array — init before push
@@ -2476,7 +2509,7 @@ const setupHandoff = async (ctx) => {
   // never touches event.decision, never gates/pauses (host-side policy owns
   // service stop/start + the VRAM guard; basalt-busy-wait / fleet-wake own
   // retry decisions).
-  await ctx.session.hook("context", (event) => {
+  await ctx.session.hook("context", async (event) => {
     try {
       const v = resolveVerdict();
       if (!v) {
@@ -2532,6 +2565,9 @@ const setupHandoff = async (ctx) => {
       // in-use concern is dropped (owner 2026-12-23: model both).
       if (v.llmPaused) {
         pushPart(event, LLM_PAUSE_PREFIX, buildLlmPauseDirective(v));
+      }
+      if (v.primaryInUse) {
+        observePrimaryInUse(event);
       }
     } catch (err) {
       handoffStderrOnce("context-hook", err);

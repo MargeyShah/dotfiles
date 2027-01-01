@@ -59,6 +59,9 @@ KIT="$REPO_ROOT/setup/opencode"
 BUILD_DIR=/tmp/oc-worker-build
 SEED="${SEED:-$HOME/.config/opencode/seeds/$NAME}"
 UNIT_NAME="oc-worker-$NAME"
+STATE_DIR="$HOME/.local/state/opencode"
+ACTIVITY_FILE="$STATE_DIR/worker-activity"
+JOB_LEASE_FILE="$STATE_DIR/worker-activity.jobs.$NAME"
 LABEL="com.margeyshah.opencode-machine-worker-$NAME"
 
 run() { if [ "$DRYRUN" = 1 ]; then echo "+ $*"; else "$@"; fi; }
@@ -201,10 +204,11 @@ load_home_cfg() {
 }
 
 # --- unit install (mac: launchd, linux: systemd --user) ----------------------
-run_cmd_str() {  # the container-run line (seed on stdin, backstop env)
-  echo "$(preclean_cmd); cat $SEED | $(runtime_bin) run -i --rm --name oc-worker-$NAME \
+run_cmd_str() {  # the container-run line (seed on stdin, mounted host activity/job state)
+  echo "$(preclean_cmd); mkdir -p $STATE_DIR; cat $SEED | $(runtime_bin) run -i --rm --name oc-worker-$NAME \
+    -v $STATE_DIR:$STATE_DIR \
     -e HOME_URL=$HOME_URL -e HOME_KEY=$HOME_KEY \
-    -e BACKSTOP_TOUCH=/tmp/oc-activity -e BACKSTOP_IDLE_MINUTES=$IDLE_MINUTES $IMAGE"
+    -e BACKSTOP_TOUCH=$ACTIVITY_FILE -e WORKER_JOB_LEASE_FILE=$JOB_LEASE_FILE -e BACKSTOP_IDLE_MINUTES=$IDLE_MINUTES $IMAGE"
 }
 
 install_unit() {
@@ -215,10 +219,12 @@ install_unit() {
     local dst="$HOME/Library/LaunchAgents/$LABEL.plist"
     [ -f "$tpl" ] || die "template missing: $tpl"
     if [ "$DRYRUN" = 1 ]; then info "+ render plist -> $dst; bootout+bootstrap $LABEL"; return 0; fi
-    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs" "$STATE_DIR"
     sed -e "s|__NAME__|$NAME|g" -e "s|__HOME__|$HOME|g" -e "s|__RUNTIME__|$(runtime_bin)|g" \
         -e "s|__HOME_URL__|$HOME_URL|g" -e "s|__HOME_KEY__|$HOME_KEY|g" \
-        -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__IMAGE__|$IMAGE|g" "$tpl" > "$dst"
+        -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__IMAGE__|$IMAGE|g" \
+        -e "s|__STATE_DIR__|$STATE_DIR|g" -e "s|__ACTIVITY_FILE__|$ACTIVITY_FILE|g" \
+        -e "s|__JOB_LEASE_FILE__|$JOB_LEASE_FILE|g" "$tpl" > "$dst"
     plutil -lint "$dst" >/dev/null || die "plist lint failed: $dst"
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$dst"
@@ -250,12 +256,15 @@ install_unit() {
              "provision's own docker steps may need: sg docker -c '<command>'"
       gwrap="sg docker -c"
     fi
+    mkdir -p "$STATE_DIR"
     local body
     body="$(sed -e "s|__NAME__|$NAME|g" -e "s|__HOME__|$HOME|g" -e "s|__RUNTIME__|$(runtime_bin)|g" \
           -e "s|__HOME_URL__|$HOME_URL|g" -e "s|__HOME_KEY__|$HOME_KEY|g" \
           -e "s|__IDLE_MINUTES__|$IDLE_MINUTES|g" -e "s|__SEED__|$SEED|g" \
           -e "s|__INHIBIT__|$inhibit|g" -e "s|__PRECLEAN__|$(preclean_cmd)|g" \
-          -e "s|__IMAGE__|$IMAGE|g" -e "s|__GROUPWRAP__|$gwrap|g" "$tpl")"
+          -e "s|__IMAGE__|$IMAGE|g" -e "s|__GROUPWRAP__|$gwrap|g" \
+          -e "s|__STATE_DIR__|$STATE_DIR|g" -e "s|__ACTIVITY_FILE__|$ACTIVITY_FILE|g" \
+          -e "s|__JOB_LEASE_FILE__|$JOB_LEASE_FILE|g" "$tpl")"
     if [ "$DRYRUN" = 1 ]; then info "+ render unit -> $dst"; info "$body"; return 0; fi
     if ! systemctl --user show-environment >/dev/null 2>&1; then
       # No user systemd (container test, headless): install the file, print the

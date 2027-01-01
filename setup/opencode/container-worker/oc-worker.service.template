@@ -14,7 +14,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=__GROUPWRAP__ '__PRECLEAN__'
-ExecStart=__INHIBIT__ __GROUPWRAP__ 'cat __SEED__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=__HOME__/.local/state/opencode/worker-activity -e WORKER_JOB_LEASE_FILE=__HOME__/.local/state/opencode/worker-activity.jobs.__NAME__ -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ __IMAGE__'
+ExecStart=__INHIBIT__ __GROUPWRAP__ 'cat __SEED__ | __RUNTIME__ run -i --rm --name oc-worker-__NAME__ -v __STATE_DIR__:__STATE_DIR__ -e HOME_URL=__HOME_URL__ -e HOME_KEY=__HOME_KEY__ -e BACKSTOP_TOUCH=__ACTIVITY_FILE__ -e WORKER_JOB_LEASE_FILE=__JOB_LEASE_FILE__ -e BACKSTOP_IDLE_MINUTES=__IDLE_MINUTES__ __IMAGE__'
 Restart=on-failure
 RestartSec=10
 

@@ -983,7 +983,10 @@ test("lane landing: explicit main push is gated; implicit upstream push is not m
     await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin" }, { agent: "fixer" }));
     await assert.rejects(
       () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
-      /Review gate/,
+      (err) => {
+        assert.match(err.message, /Review gate/);
+        return true;
+      },
     );
   } finally {
     delete process.env.FLEET_REVIEW_HEAD;

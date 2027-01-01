@@ -36,6 +36,16 @@ applying the `cloud` preset; root agents are unaffected either way. Adding a
 cloud model means adding it to the `magnetapi` provider's `models` list —
 see the `new-model` skill.
 
+The plugin treats custom agents as subagents for default permissions
+(`applyDefaultPermissions` with `isPrimary=false`: `task` → `subagent` deny,
+`question` deny, and skills/MCP namespaces deny via `TASK_NO_NESTED_DISPATCH`),
+so `agents.cloud` carries explicit `task`/`question`/`task_cancel`/`task_reply`/
+`task_status`/`acp_run`/`interview_submit_state` allows, `skills: ["*"]` and
+`mcps: ["*", "!context7"]` to give it orchestrator-equivalent delegation while
+keeping `edit` deny; without them the cloud orchestrator has no `subagent`
+tool. `wait_for_user` and `marketplace_*` stay plugin-forced deny for
+non-builtin primaries (known minor parity gap).
+
 ## Fleet
 
 | Host | OS | role | worker runtime |

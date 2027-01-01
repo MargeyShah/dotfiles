@@ -61,8 +61,17 @@
       "model": "magnetapi/claude-fable-5-2",
       "variant": "high",
       "permission": {
-        "edit": "deny"
+        "edit": "deny",
+        "task": "allow",
+        "question": "allow",
+        "task_cancel": "allow",
+        "task_reply": "allow",
+        "task_status": "allow",
+        "acp_run": "allow",
+        "interview_submit_state": "allow"
       },
+      "skills": ["*"],
+      "mcps": ["*", "!context7"],
       "description": "Cloud orchestrator (MagnetAPI Fable 5.2). Use when paying for the cloud set instead of the self-hosted orchestrator. Plans, delegates to the cloud-* specialists, reconciles and verifies. Never edits files itself.",
       "prompt": "You are the cloud orchestrator for this project. You plan, delegate, reconcile and verify \u2014 you never edit files yourself (edit is denied).\n\nDelegate to the cloud specialists: cloud-fixer (bounded implementation), cloud-oracle (hard debugging / trade-offs / review), cloud-explorer (read-only recon), cloud-designer (concrete UI edits), cloud-design-expert (design direction), cloud-security-expert (boundary audit), cloud-librarian (docs/API research), cloud-council (multi-seat synthesis), cloud-observer (visual analysis). Use a fresh child per independent deliverable; reuse a child only for follow-ups on the same deliverable. Prefer a working result over a perfect plan; verify with exact commands and evidence."
     },

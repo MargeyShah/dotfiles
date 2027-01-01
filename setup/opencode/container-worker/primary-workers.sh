@@ -56,8 +56,10 @@ Carthage/Build/
 !.env.example
 *.pem
 *.key
-id_rsa
-id_ed25519
+/id_rsa
+/id_ed25519
+**/id_rsa
+**/id_ed25519
 local.properties
 *.keystore
 *.p12
@@ -78,7 +80,7 @@ write_manifest() {
     local src=$1 out=$2
     (cd "$src" && find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' path; do
         case "$path" in
-            ./.git/*|./node_modules/*|./target/*|./.next/*|./dist/*|./build/*|./out/*|./.gradle/*|./.cargo/*|./.pnpm-store/*|./.cache/*|./DerivedData/*|./Pods/*|./Carthage/Build/*|./.env|./.env.*|*.pem|*.key|*/id_rsa|*/id_ed25519|*/local.properties|*.keystore|*.p12|*.mobileprovision|*.o|*.a|*.dylib|*.so|*.class|*.jar|*.apk|*.aab|*.ipa) continue ;;
+            ./.git/*|./node_modules/*|./target/*|./.next/*|./dist/*|./build/*|./out/*|./.gradle/*|./.cargo/*|./.pnpm-store/*|./.cache/*|./DerivedData/*|./Pods/*|./Carthage/Build/*|./.env|./.env.*|*.pem|*.key|id_rsa|id_ed25519|*/id_rsa|*/id_ed25519|*/local.properties|*.keystore|*.p12|*.mobileprovision|*.o|*.a|*.dylib|*.so|*.class|*.jar|*.apk|*.aab|*.ipa) continue ;;
         esac
         sha256sum "$path"
     done) > "$out"

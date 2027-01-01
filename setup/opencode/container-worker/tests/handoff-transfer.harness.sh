@@ -11,6 +11,10 @@ printf 'nested source file\n' > "$TMP/source/src/nested/module.c"
 printf 'cache\n' > "$TMP/source/target/ignored"
 printf 'module\n' > "$TMP/source/node_modules/ignored"
 printf 'secret\n' > "$TMP/source/.env.local"
+printf 'root rsa private key\n' > "$TMP/source/id_rsa"
+printf 'root ed25519 private key\n' > "$TMP/source/id_ed25519"
+printf 'nested rsa private key\n' > "$TMP/source/src/id_rsa"
+printf 'nested ed25519 private key\n' > "$TMP/source/src/nested/id_ed25519"
 cat > "$TMP/bin/ssh" <<'SH'
 #!/usr/bin/env bash
 host=$1; shift
@@ -44,7 +48,7 @@ if [[ -d "${src%/}" ]]; then
   mkdir -p "$dst"
   while IFS= read -r -d '' f; do
     rel=${f#"$src"/}
-    case "$rel" in .git/*|node_modules/*|target/*|.env|.env.*|*.pem|*.key|*/id_rsa|*/id_ed25519|*/local.properties|*.keystore|*.p12|*.mobileprovision) continue ;; esac
+    case "$rel" in .git/*|node_modules/*|target/*|.env|.env.*|*.pem|*.key|id_rsa|id_ed25519|*/id_rsa|*/id_ed25519|*/local.properties|*.keystore|*.p12|*.mobileprovision) continue ;; esac
     mkdir -p "$dst/$(dirname "$rel")"
     cp -p "$f" "$dst/$rel"
   done < <(find "$src" -type f -print0)
@@ -64,6 +68,17 @@ cmp "$TMP/source/src/nested/module.c" "$TMP/remote/project/src/nested/module.c"
 [[ ! -e "$TMP/remote/project/target/ignored" ]]
 [[ ! -e "$TMP/remote/project/node_modules/ignored" ]]
 [[ ! -e "$TMP/remote/project/.env.local" ]]
+for key in id_rsa id_ed25519 src/id_rsa src/nested/id_ed25519; do
+  [[ ! -e "$TMP/remote/project/$key" ]] || { echo "private key transferred: $key" >&2; exit 1; }
+done
+# The checksum manifest must omit root and nested private keys too.
+manifest="$TMP/manifest.sha256"
+eval "$(sed -n '/^write_manifest()/,/^}/p' "$HELPER")"
+write_manifest "$TMP/source" "$manifest"
+for key in id_rsa id_ed25519 src/id_rsa src/nested/id_ed25519; do
+  ! grep -Fq "  ./$key" "$manifest" || { echo "private key in manifest: $key" >&2; exit 1; }
+done
+grep -Fq '  ./main.c' "$manifest" || { echo 'manifest omitted regular source' >&2; exit 1; }
 # Destination is never overwritten.
 if PATH="$TMP/bin:$PATH" "$HELPER" handoff "$TMP/source" cashew "$TMP/remote/project" >/dev/null 2>&1; then
   echo 'existing destination overwritten' >&2; exit 1

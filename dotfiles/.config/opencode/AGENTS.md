@@ -19,11 +19,16 @@ that repo's AGENTS.md; this file is the small always-on layer — keep it short.
   restart/resize is fine when the state is on disk.
 - Backstop: a daily fleet cleanup cron (`setup/cleanup/fleet-cleanup.sh`,
   installed via `setup/cron/margey`) sweeps `/tmp/opencode/*` older than
-  7 days, opencode `snapshot/`/`shell/` data older than 14 days, and
-  deepwork `scratch-target-*` older than 14 days — lanes still clean up
-  their own; the timer is a backstop, not a license to leave scratch.
-  Git worktrees and `.scratch/` are never auto-deleted (unmerged work /
-  durable state — review by hand).
+  7 days, opencode `snapshot/`/`shell/` data older than 14 days, deepwork
+  `scratch-target-*` and project-repo `~/projects/*/*/.scratch` /
+  `~/Apps/*/.scratch` older than 14 days, and `/tmp/ctr-job-*` container-worker
+  sync scratch older than 14 days. Regenerable build/cache dirs in project
+  repos (`target/`, `build/`, `.gradle/`, `node_modules/.cache`,
+  `__pycache__/`, `.pytest_cache/`, >14d) and home-dir stray files (>14d)
+  are report-only by default (`--projects` deletes the build/cache dirs) —
+  lanes still clean up their own; the timer is a backstop, not a license
+  to leave scratch. Git worktrees and `.scratch/` are never auto-deleted
+  (unmerged work / durable state — review by hand).
 
 ## Output contract
 

@@ -99,11 +99,19 @@ Unclear size → ask. Never size down a risky change to skip review.
 - **Dependencies:** project-local for every language (D15).
 - **Data safety:** copy-don't-delete into scratch; lanes and top level clean
   up scratch/build assets; subagent briefs state the cleanup obligation
-  (D14).
+  (D14). The lane report must list the cleanup performed — what was removed
+  (scratch/build dirs, caches), or `none` — so review can see it happened,
+  not assume it.
 - **Build-cache hygiene:** no build/cache artifact left in the tree, any
   language (Python `__pycache__`/tool caches, node, rust `target/`, …) —
   clean after every build; Python uses uv + pyproject.toml with cache-file
   generation disabled; sessions clean their own `/tmp` footprint (tmpfs).
+- **Base image:** every plan names the project's base image — ecosystem
+  (Rust/node/python/bun), tag scheme, builder (GHA workflow or local), and
+  pull/fallback behavior (what happens when the image is missing or stale),
+  plus how the build consumes it (`FROM <base> AS builder` / cargo-chef deps
+  layer). A plan with no base image is a plan gap, not an omission to fill
+  in during the build.
 
 ## Conformance checklist — mechanical, verify before handoff
 
@@ -119,6 +127,9 @@ Unclear size → ask. Never size down a risky change to skip review.
   mandates (absolute worktree paths, LRN-20261228-j5f).
 - Scale-out path stated (horizontal / worker ramp / data-layer) and e2e
   evidence requirement present in acceptance criteria.
+- Base image declared (ecosystem, tag scheme, builder, pull/fallback
+  behavior, consumption: `FROM <base> AS builder` / cargo-chef deps layer);
+  missing = plan gap.
 - Review rounds bounded; exactly one human approval.
 
 ## Handoff

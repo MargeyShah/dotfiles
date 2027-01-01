@@ -46,6 +46,7 @@ three LLM review rounds — mechanical gates are the floor, not a courtesy.
 | Workflows | `zizmor .github/workflows/`, `actionlint` | workflow files |
 | Dependencies | the repo's auditor (osv-scanner / cargo audit / pip-audit / …) | lockfiles |
 | Diff scoping | reviewdog-style: LLM reviewers see added/changed hunks only | the diff |
+| Cleanup | `git status` free of build artifacts (`target/`, `__pycache__/`, `.scratch/`, `node_modules` cache) + lane report lists its cleanup | lane worktree |
 
 - Exit-code gates; severity-filtered failure — minor lint never blocks;
   blocker/major gate failures block the diff from review until fixed.
@@ -153,14 +154,17 @@ Codebase size never blocks review:
 
 ## Merge gate
 
-All four, in order:
+All five, in order:
 
 1. Mechanical gates green (severity-filtered).
 2. Reviewer verdicts converged — `NO_ISSUES`, or budget-exhausted with the
    escalation resolved (owner decision recorded).
 3. Lane evidence attached — test/build results from the lane's worktree,
    incl. e2e evidence or documented N/A (enforcement stage (a)).
-4. Lane auto-push — lanes push `origin/main` themselves once 1–3 converge
+4. Base image honored — the diff's build path actually uses the base image
+   the plan declares (no fresh `FROM rust:...` rebuild of deps when the
+   project declares a base image).
+5. Lane auto-push — lanes push `origin/main` themselves once 1–4 converge
    (owner decision 2026-12-28, LRN-20261228-j5f); owner confirmation for
    push REMAINS for orchestrator/primary sessions.
 

@@ -31,6 +31,7 @@ Don't guess routing/auth/datastore decisions. Ask (question tool) for:
 | Database | ASK: Postgres vs SQLite vs none — see §5 |
 | Secrets | See §4 — investigate the image first |
 | Profiles | None picked = always active; groups like `[music, media-mgmt, all]` gate under `--profile` |
+| Base image | Record the stack's base image line — image, tag, and build trigger (GHA workflow or local build): upstream image as declared, or the locally-built base (`<project>-<eco>-deps:<toolchain>-<lockhash>`) and what rebuilds it. Missing = not done |
 
 ## 2. Build
 

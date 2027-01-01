@@ -61,7 +61,19 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
   rust `target/`, etc.; clean after every build. Python projects use **uv +
   pyproject.toml with cache-file generation disabled**. Sessions/subagents also
   clean their own `/tmp` footprint (scratch dir *and* direct writes) — `/tmp` is
-  tmpfs and exhausts when left dirty.
+  tmpfs and exhausts when left dirty. The per-lane obligation (clean after
+  every build, report what was removed) is primary; `setup/cleanup/fleet-cleanup.sh`
+  (daily cron, `setup/cron/margey`) is only the backstop — project `.scratch`
+  >14d removed, regenerable build/cache dirs and home strays reported.
+- **Base image (project requirement):** every project declares a base image —
+  ecosystem (Rust/node/python/bun), tag scheme, builder (GHA workflow or
+  local), pull/fallback behavior, and how the build consumes it
+  (`FROM <base> AS builder` / cargo-chef deps layer); a missing base image is
+  a plan gap. Two readings, both change-gated on dependency inputs (lockfile +
+  toolchain file): the container-worker dep image
+  `oc-worker-proj-<slug>:<dep-hash>` (`setup/opencode/container-worker/project-image.sh`,
+  keyed to lockfile state, built once per hash), and per-project host-side
+  docker base images tagged `<project>-<eco>-deps:<toolchain>-<lockhash>`.
 - **Review-round serialization**: findings go back to the ORIGINAL lane in its
   own worktree; the orchestrator never writes into a lane branch mid-review
   (D13 generalization: branch isolation replaces lane scratch for file writes).

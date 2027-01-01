@@ -168,8 +168,9 @@ install_user_units() {
         sed "${sed_args[@]}" \
             "$UNIT_SRC_DIR/strata-launch.service" \
             > "$HOME/.config/systemd/user/strata-launch.service"
-        systemctl --user enable --now strata-launch.service 2>/dev/null \
-            || log "strata-launch.service enabled (start deferred — no preset loaded yet?)"
+        # Provisioning only installs the unit. Do not enable/start it:
+        # cashew is an on-demand secondary, while explicit systemctl start
+        # remains available to the user.
         # Watchdog: the oneshot launch unit stays "active (exited)" when the
         # daemonized engine dies, so a health timer supervises it (60 s).
         for unit in strata-health.service strata-health.timer; do
@@ -186,10 +187,6 @@ install_user_units() {
     systemctl --user daemon-reload
     systemctl --user enable --now strata-update.timer 2>/dev/null \
         || warn "strata-update.timer could not be enabled"
-    if [ -n "$preset" ] && [ -f "$HOME/.config/systemd/user/strata-health.timer" ]; then
-        systemctl --user enable --now strata-health.timer 2>/dev/null \
-            || warn "strata-health.timer could not be enabled"
-    fi
     if command -v flatpak >/dev/null 2>&1 && flatpak info "$GEARLEVER_APP" >/dev/null 2>&1; then
         for unit in fleet-gearlever-update.service fleet-gearlever-update.timer; do
             if [ -f "$UNIT_SRC_DIR/$unit" ]; then

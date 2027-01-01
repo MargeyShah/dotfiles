@@ -393,6 +393,11 @@ if [ -f "$UNIT" ]; then
         *--key-env*) not_ok "T15 ExecStart flag" "regressed to --key-env (strata: 'not a strata launch option')" ;;
         *) ok "T15 ExecStart: no --key-env (the flag strata does not have)" ;;
     esac
+    if grep -q 'systemctl --user enable --now strata-launch.service' "$REPO/setup/gpu/strata-install.sh"; then
+        not_ok "T15 install activation" "launch unit is enabled/started during install"
+    else
+        ok "T15 install activation: launch unit remains explicitly startable, not enabled"
+    fi
     grep -q '^Type=oneshot$' "$UNIT" \
         && ok "T15 shape: Type=oneshot (launch --no-tui daemonizes by design)" \
         || not_ok "T15 Type" "$(grep '^Type=' "$UNIT" 2>/dev/null)"

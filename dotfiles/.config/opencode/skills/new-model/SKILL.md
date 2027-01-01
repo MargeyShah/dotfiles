@@ -103,6 +103,13 @@ the new model; **variants stay shared**: orchestrator/designer/fixer/
 design-expert/security-expert = `high`, oracle = `xhigh`,
 explorer/librarian/council/observer = `medium`.
 
+The cloud set is a separate duplicate, not part of the 10 above: `cloud` +
+`cloud-*` agents and `presets.cloud` (root agent names remapped to
+`magnetapi/*`). Adding a model for cloud means adding it to the `magnetapi`
+provider's `models` list in `opencode.json` — env key `MAGNET_API_KEY`
+(never committed), no engine / `fleet_gpu_profiles` entry; root agents stay
+self-hosted.
+
 Prefer the per-host knobs over editing the static file. In
 `ansible/group_vars/all.yml` or `host_vars/<host>/vars.yml`, select a
 named `opencode_active_profile` from `opencode_profiles`, set individual

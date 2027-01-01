@@ -12,9 +12,29 @@ opencode is installed latest but not below **2.6.7** (`OPENCODE_MIN_VERSION` in
 `setup/lib.sh`, `opencode_min_version` in `ansible/group_vars/all.yml`): both
 installers probe the installed version and reinstall latest only when the
 binary is missing or below the floor, so a host already at/above the floor is
-unchanged. The MagnetAPI cloud provider uses the Responses provider
-(`@opencode/ai/providers/openai-compatible/responses`) and completes tool
-loops only on opencode >= 2.6.7.
+unchanged. The MagnetAPI cloud provider uses the anthropic-compatible provider
+(`@opencode/ai/providers/anthropic-compatible`, Messages route
+`/v1/messages`); the Responses route 400s tool continuations, so multi-tool
+loops pass only on opencode >= 2.6.7.
+
+## Cloud (MagnetAPI) agent set
+
+A duplicate `cloud` + `cloud-*` agent set (cloud, cloud-fixer, cloud-oracle,
+cloud-explorer, cloud-designer, cloud-design-expert, cloud-security-expert,
+cloud-librarian, cloud-council, cloud-observer) sits alongside the root set in
+`dotfiles/.config/opencode/oh-my-opencode-slim.json`, with a `cloud` preset
+that remaps the root agent names onto `magnetapi/*` models. Root/default
+agents are unchanged and self-hosted (`element-win-strata/muse-glimmer-512k`;
+`default_agent` stays `orchestrator`). `cloud` is `mode: primary`
+(`agent.cloud` in `opencode.json`) — shift-tab selectable — and delegates to
+the `cloud-*` specialists. The `magnetapi` provider in `opencode.json` uses
+`@opencode/ai/providers/anthropic-compatible` at
+`https://api.magnetapi.org/v1`, with the key from the env `MAGNET_API_KEY`
+(never committed; per-host `~/.config/opencode/serve.env` chmod 600, Pine's
+launchd plist, or Windows user env). Opt in by selecting `cloud`, or by
+applying the `cloud` preset; root agents are unaffected either way. Adding a
+cloud model means adding it to the `magnetapi` provider's `models` list —
+see the `new-model` skill.
 
 ## Fleet
 

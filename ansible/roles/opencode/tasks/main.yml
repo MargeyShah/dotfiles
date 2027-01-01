@@ -17,11 +17,38 @@
   when: fleet_is_known | bool
   tags: opencode
 
-- name: opencode CLI installed (idempotent via creates)
+- name: opencode binary present?
+  ansible.builtin.stat:
+    path: "{{ ansible_user_dir }}/.opencode/bin/opencode"
+  register: opencode_bin_stat
+  when: fleet_is_known | bool
+  tags: opencode
+
+- name: opencode installed version probe
+  ansible.builtin.command:
+    cmd: "{{ ansible_user_dir }}/.opencode/bin/opencode --version"
+  register: opencode_version_probe
+  failed_when: false
+  changed_when: false
+  when: fleet_is_known | bool
+  tags: opencode
+
+- name: opencode installed version (parsed)
+  ansible.builtin.set_fact:
+    opencode_installed_version: >-
+      {{ (opencode_version_probe.stdout | regex_findall('[0-9]+\\.[0-9]+\\.[0-9]+') | first) if (opencode_version_probe.stdout is defined and opencode_version_probe.stdout | length > 0) else '' }}
+  when: fleet_is_known | bool
+  tags: opencode
+
+- name: opencode CLI installed (latest, not below floor)
   ansible.builtin.command:
     cmd: bash /tmp/opencode-install.sh
-    creates: "{{ ansible_user_dir }}/.opencode/bin/opencode"
-  when: fleet_is_known | bool
+  when:
+    - fleet_is_known | bool
+    - >-
+      not (opencode_bin_stat.stat.exists | default(false))
+      or opencode_installed_version | length == 0
+      or (opencode_installed_version | length > 0 and opencode_installed_version is version(opencode_min_version, '<'))
   tags: opencode
 
 # ---------- Linux/WSL host: user systemd unit ----------

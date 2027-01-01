@@ -181,6 +181,10 @@ fleet_dotfile_links:
   - { src: "dotfiles/.zshrc",                            dst: ".zshrc",                            gate: always }
   - { src: "dotfiles/ssh/config",                        dst: ".ssh/config",                       gate: always }
 
+# opencode_min_version — minimum opencode version; installers track latest
+# but reinstall when missing or below this floor (MagnetAPI Responses tool loops).
+opencode_min_version: "2.6.7"
+
 # opencode_agent_model — the model for ALL oh-my-opencode-slim agents on this
 # host; override per host in host_vars/<host>/vars.yml to point at any
 # provider model (Basalt or cashew-strata). Rendered by the opencode role

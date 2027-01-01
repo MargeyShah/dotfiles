@@ -286,6 +286,11 @@
       "model": "element-win-strata/muse-glimmer-512k"
     }
   },
+  "agent": {
+    "cloud": {
+      "mode": "primary"
+    }
+  },
   "plugins": [
     "opencode-mobile-notifications",
     "oh-my-opencode-slim",
@@ -359,6 +364,484 @@
           "limit": {
             "context": 262144,
             "input": 245760,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "magnetapi": {
+      "name": "MagnetAPI.org",
+      "env": [
+        "MAGNET_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/anthropic-compatible",
+      "settings": {
+        "baseURL": "https://api.magnetapi.org/v1",
+        "headers": {
+          "X-CodexAPI-Client": "opencode",
+          "X-CodexAPI-Client-Version": "2.6.7"
+        }
+      },
+      "models": {
+        "claude-haiku-5-5": {
+          "name": "Claude Haiku 5.5",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.1-sol": {
+          "name": "ChatGPT-6.1 Sol",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gemini-4-argon": {
+          "name": "Google Argon 4",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "deepseek-flash-1214": {
+          "name": "Deepseek V4.1-Flash-1214",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-sol": {
+          "name": "ChatGPT 6.2 SOL",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "astra6-3": {
+          "name": "ChatGPT Astra 6.3 (New)",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6.2-astra": {
+          "name": "ChatGPT 6.2 Astra",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gemini-4-hydrogen": {
+          "name": "Google Gemini Hydrogen 4",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-sol": {
+          "name": "ChatGPT-6 Sol",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-6-astra": {
+          "name": "ChatGPT-6 Astra",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gemini-4-carbon": {
+          "name": "Google Carbon 4 (Managed preview)",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "claude-opus-5-6": {
+          "name": "Claude Opus 5.6",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "claude-opus-5-5": {
+          "name": "Claude Opus 5.5",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "claude-sonnet-5-5": {
+          "name": "Claude Sonnet 5.5",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "claude-fable-5-2": {
+          "name": "Claude Fable 5.2",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "claude-fable-5-1": {
+          "name": "Claude Fable 5.1",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "gpt-daybreak-blue-latest": {
+          "name": "Daybreak Blue - Advanced Security",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "deepseek-flash-uncensored": {
+          "name": "DeepSeek V4.1 Flash 1214 Uncensored",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.3": {
+          "name": "GLM 5.3",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.4": {
+          "name": "GLM 5.4",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "glm-5.4-uncensored": {
+          "name": "GLM 5.4 Uncensored",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
+            "output": 32768
+          },
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          }
+        },
+        "power-ai": {
+          "name": "Orivian 6.0",
+          "limit": {
+            "context": 131072,
+            "input": 122880,
             "output": 32768
           },
           "capabilities": {

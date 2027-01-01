@@ -6,6 +6,16 @@ identities. A paired machine is `online` only while its worker holds a live link
 in `dotfiles/.config/opencode/plugins/`) and the installers reconcile edge cases automatically; history lives in `docs/opencode-heals.md` + git log (referenced by ID here). Treat the wire protocol as resettable
 — it moves between releases.
 
+## Version floor (latest, not below 2.6.7)
+
+opencode is installed latest but not below **2.6.7** (`OPENCODE_MIN_VERSION` in
+`setup/lib.sh`, `opencode_min_version` in `ansible/group_vars/all.yml`): both
+installers probe the installed version and reinstall latest only when the
+binary is missing or below the floor, so a host already at/above the floor is
+unchanged. The MagnetAPI cloud provider uses the Responses provider
+(`@opencode/ai/providers/openai-compatible/responses`) and completes tool
+loops only on opencode >= 2.6.7.
+
 ## Fleet
 
 | Host | OS | role | worker runtime |

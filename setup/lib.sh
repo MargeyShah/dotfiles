@@ -63,6 +63,7 @@ OPENCODE_PORT=4096
 # fleet boxes"), so they cannot share a port; the Windows node uses this one.
 OPENCODE_WIN_PORT=4097
 OPENCODE_MACHINES_FLAG=machines
+OPENCODE_MIN_VERSION=2.6.7
 OPENCODE_SECRET_NAME=oc_basic_auth
 # Machines home: the link URL a peer worker dials + the home's Ed25519 public key
 # (from any ocjoin_). LAN URL; peers dial it directly.
@@ -965,9 +966,19 @@ app_android_tools() {
 }
 
 # OpenCode CLI. Installed to ~/.opencode/bin (the PATH entry the dotfiles add).
+# Tracks latest, but never below OPENCODE_MIN_VERSION (MagnetAPI cloud tool loops
+# need >= 2.6.7 with the Responses provider). Reinstalls latest only when missing
+# or below the floor.
 app_opencode() {
     step "opencode"
-    pkg_exists opencode && return
+    local bin="$HOME/.opencode/bin/opencode" cur
+    if [ -x "$bin" ]; then
+        cur="$("$bin" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+        if [ -n "$cur" ] && [ "$(printf '%s\n%s\n' "$OPENCODE_MIN_VERSION" "$cur" | sort -V | head -1)" = "$OPENCODE_MIN_VERSION" ]; then
+            return
+        fi
+        echo "opencode ${cur:-unknown} below required ${OPENCODE_MIN_VERSION} — installing latest"
+    fi
     curl -fsSL https://opencode.ai/install | bash
 }
 
@@ -2949,6 +2960,9 @@ ensure_opencode_serve_env() {
             echo "BACKSTOP_TOUCH=$HOME/.local/state/opencode/worker-activity"
         fi
         [ -n "$pw" ] && echo "OPENCODE_SERVER_PASSWORD=${pw}"
+        # Manual, per-host (never committed): keep a MAGNET_API_KEY line
+        # from the previous serve.env across managed rewrites.
+        if [ -f "$envf" ]; then grep '^MAGNET_API_KEY=' "$envf" || true; fi
     } > "$tmp"
     mkdir -p "$(dirname "$envf")"
     if [ ! -f "$envf" ] || ! cmp -s "$tmp" "$envf"; then

@@ -973,21 +973,66 @@ test("lane landing: projectDir resolves receipt root and unavailable HEAD fails 
   }
 });
 
-test("lane landing: explicit main push is gated; implicit upstream push is not misclassified", async () => {
+test("lane landing: armed implicit upstream pushes are gated; explicit non-main is not", async () => {
   const { hooks } = await freshPlugin();
   process.env.FLEET_REVIEW_HEAD = "abcdef1234567";
   process.env.FLEET_REVIEW_DIR = path.join(tmpRoot, "missing-implicit-receipts");
   try {
-    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/implicit-upstream" }, { agent: "fixer" }));
-    await fireToolBefore(hooks, toolEvent("shell", { command: "git push" }, { agent: "fixer" }));
-    await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin" }, { agent: "fixer" }));
-    await assert.rejects(
-      () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
-      (err) => {
-        assert.match(err.message, /Review gate/);
-        return true;
-      },
-    );
+    for (const command of ["git push", "git push origin", "git push origin main"]) {
+      await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/implicit-upstream" }, { agent: "fixer" }));
+      let rejection;
+      try {
+        await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "fixer" }));
+      } catch (err) {
+        rejection = err;
+      }
+      assert.ok(rejection?.message.includes("Review gate"), `${command} should reject with a review gate error`);
+    }
+    // Without an armed landing, implicit pushes retain their ordinary behavior.
+    for (const command of ["git push", "git push origin", "git push origin release", "git push origin feature/topic:feature/topic"]) {
+      await fireToolBefore(hooks, toolEvent("shell", { command }, { agent: "fixer", sessionID: "ses_unarmed" }));
+    }
+  } finally {
+    delete process.env.FLEET_REVIEW_HEAD;
+    delete process.env.FLEET_REVIEW_DIR;
+  }
+});
+
+test("lane landing: abbreviated and ambiguous receipt HEADs are rejected", async () => {
+  const { hooks } = await freshPlugin();
+  const repo = path.join(tmpRoot, "short-hash-repo");
+  await mkdir(repo, { recursive: true });
+  const { execFileSync } = await import("node:child_process");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Harness");
+  await writeFile(path.join(repo, "README.md"), "landed\n");
+  git("add", "README.md");
+  git("commit", "-m", "landing");
+  const head = git("rev-parse", "HEAD");
+  const reviewDir = path.join(repo, ".slim", "reviews");
+  await mkdir(reviewDir, { recursive: true });
+  process.env.FLEET_REVIEW_DIR = reviewDir;
+  process.env.FLEET_REVIEW_HEAD = head;
+  try {
+    for (const reviewedHead of [head.slice(0, 12), "deadbee"]) {
+      await writeFile(path.join(reviewDir, "short-hash-lane.json"), JSON.stringify({
+        slug: "short-hash-lane", tier: "trivial", reviewed_head: reviewedHead,
+        timestamp: new Date().toISOString(),
+      }));
+      await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/short-hash-lane" }, { agent: "fixer" }));
+      await assert.rejects(
+        () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
+        (err) => err.message.includes("full 40- or 64-character commit hash"),
+      );
+    }
+    await writeFile(path.join(reviewDir, "short-hash-lane.json"), JSON.stringify({
+      slug: "short-hash-lane", tier: "trivial", reviewed_head: head.toUpperCase(),
+      timestamp: new Date().toISOString(),
+    }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/short-hash-lane" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" }));
   } finally {
     delete process.env.FLEET_REVIEW_HEAD;
     delete process.env.FLEET_REVIEW_DIR;

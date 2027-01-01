@@ -1635,11 +1635,10 @@ function validateReviewReceipt(receipt, slug, head) {
   if (typeof head !== "string" || !head.trim()) {
     return { ok: false, reason: "current HEAD unavailable; cannot verify reviewed_head binding" };
   }
-  if (
-    receipt.reviewed_head !== head &&
-    !(receipt.reviewed_head.length >= 7 && head.startsWith(receipt.reviewed_head)) &&
-    !(head.length >= 7 && receipt.reviewed_head.startsWith(head))
-  ) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(receipt.reviewed_head)) {
+    return { ok: false, reason: "reviewed_head must be a full 40- or 64-character commit hash" };
+  }
+  if (receipt.reviewed_head.toLowerCase() !== head.toLowerCase()) {
     return { ok: false, reason: `stale receipt: reviewed_head ${receipt.reviewed_head} != current HEAD ${head} — re-run the review after the landing commit` };
   }
   if (typeof receipt.timestamp !== "string" || !receipt.timestamp.trim() || Number.isNaN(Date.parse(receipt.timestamp))) {
@@ -1779,11 +1778,10 @@ function classifyLaneGit(command, event, sessionID, projectDir) {
       }
       const { remote, dest } = gitPushTarget(info.args);
       const destBranch = pushDestBranch(dest);
-      // Only an explicit main destination is review-gated. A push without a
-      // refspec follows Git's configured push/upstream target, which this
-      // lightweight classifier cannot safely infer; don't misclassify it as
-      // origin/main. Lane branches themselves remain blocked above.
-      const isMainPush = destBranch === "main";
+      // Explicit non-main refspecs are not landing pushes. With no refspec,
+      // the configured upstream may target main; treat that conservatively as
+      // a main push whenever a landing receipt is armed.
+      const isMainPush = destBranch === "main" || destBranch === null;
       if (!isMainPush) continue;
       const slug =
         squashSlugLocal ??

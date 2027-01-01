@@ -1791,7 +1791,7 @@ PY
     for d in commands skills plugins oh-my-opencode-slim; do
         [ -d "$PROJECT_DIR/dotfiles/.config/opencode/$d" ] && {
             mkdir -p "$win_dir/.config/opencode/$d"
-            cp -rf "$PROJECT_DIR/dotfiles/.config/opencode/$d/." "$win_dir/.config/opencode/$d/"
+            cp -rL "$PROJECT_DIR/dotfiles/.config/opencode/$d/." "$win_dir/.config/opencode/$d/"
         }
     done
 

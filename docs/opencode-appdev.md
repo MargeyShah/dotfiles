@@ -96,6 +96,11 @@ boundaries. (BMAD Fast/Full + Kiro sizing precedent; deepwork activation rule.)
 
 ### Build & test topology (server work / macOS target)
 
+- **Orchestrator/cloud parity**: the shared fleet-work rules live in
+  `dotfiles/.config/opencode/oh-my-opencode-slim/fleet-work-rules.md` and are
+  appended to BOTH the root orchestrator and the MagnetAPI `cloud` loop via
+  the `orchestrator_append.md` / `cloud_append.md` symlinks — single source,
+  change once, both loops follow.
 - **Orchestrator host (Pistachio/Linux)** does the work: planning, code
   review, mechanical gates, and all review tooling — installed as server
   dependencies (dotfiles `app_*`/`install_deps`) and run here. Review tools

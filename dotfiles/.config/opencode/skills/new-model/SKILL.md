@@ -103,12 +103,21 @@ the new model; **variants stay shared**: orchestrator/designer/fixer/
 design-expert/security-expert = `high`, oracle = `xhigh`,
 explorer/librarian/council/observer = `medium`.
 
-Prefer the per-host knob over editing the static file: set
-`opencode_agent_model` in `host_vars/<host>/vars.yml` (default in
-`ansible/group_vars/all.yml`: `element-win-strata/muse-glimmer-512k`)
-and let the opencode role render the slim json per host. The static
-dotfiles file is the fresh_install fallback. Windows hosts keep the
-static copy via the windows lane.
+Prefer the per-host knobs over editing the static file. In
+`ansible/group_vars/all.yml` or `host_vars/<host>/vars.yml`, select a
+named `opencode_active_profile` from `opencode_profiles`, set individual
+`opencode_agent_models`, or retain the scalar `opencode_agent_model`
+fallback (`element-win-strata/muse-glimmer-512k`). Resolution is
+profile → per-agent override → scalar fallback. The Ansible role validates
+every provider/model against `opencode_provider_hosts` and the mapped
+`fleet_gpu_profiles[host].models`; unknown agents/providers/unserved models
+fail the render. For one-host, one-agent temporary selection, edit
+`~/.config/opencode/oh-my-opencode-slim.local.json` as
+`{"agents":{"fixer":"provider/model"}}`; only a model listed in the
+rendered `oh-my-opencode-slim.json.fleet` allow-list is accepted by
+`slim-local-merge`. Linux fresh-install keeps the checked-in static JSON
+until Ansible renders a host profile. WSL-to-Windows sync copies the active
+rendered profile and local override sidecar; it does not recalculate models.
 
 Verify coverage: `grep -rn "element-win-strata/\|cashew-strata/"
 dotfiles/.config/opencode` (excl. `tests/`) — every agent + default +

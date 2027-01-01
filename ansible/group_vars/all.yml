@@ -170,8 +170,8 @@ fleet_dotfile_links:
   # Generalized agent pattern (owner decision 2026-12-11): top-level assets,
   # ALL known hosts INCLUDING the server (separate additive file).
   # oh-my-opencode-slim.json is NOT linked: rendered per-host by the opencode
-  # role from opencode_agent_model (see templates/oh-my-opencode-slim.json.j2);
-  # the static dotfiles copy is the fresh_install fallback.
+  # role from the selected model profile. Fresh-install retains the static
+  # fallback until Ansible renders the host-specific profile.
   - { src: "dotfiles/.config/opencode/commands",         dst: ".config/opencode/commands",         gate: known, force: true }
   - { src: "dotfiles/.config/opencode/skills",           dst: ".config/opencode/skills",           gate: known, force: true }
   - { src: "dotfiles/.config/opencode/oh-my-opencode-slim", dst: ".config/opencode/oh-my-opencode-slim", gate: known }
@@ -185,7 +185,61 @@ fleet_dotfile_links:
 # provider model (Basalt or cashew-strata). Rendered by the opencode role
 # (template) — the shared static file is the fresh_install fallback; Windows
 # hosts keep the static copy via the windows lane.
+#
+# Agent-model profiles (owner decision 2026-12-28): opencode has no native
+# "profiles" feature — per-agent `model` + config layering only — so a
+# profile is a fleet-side named set rendered by the opencode role template.
+# Resolution per agent (first hit wins):
+#   1. opencode_profiles[opencode_active_profile][agent]   (named set)
+#   2. opencode_agent_models[agent]                        (per-agent override)
+#   3. opencode_agent_model                                (scalar fallback)
+# Profiles/overrides are PARTIAL: agents they omit fall through. Values are
+# "<provider>/<model>" strings (the opencode `provider/model` form). Unknown
+# agent keys fail the render loudly. Every value is guard-checked at render
+# time against fleet_gpu_profiles[<provider's home host>].models (see
+# opencode_provider_hosts) — a model exists only where its engine serves it,
+# so a mismatch fails instead of silently reconciling.
+#
+# Removal (repo full-CRUD rule): delete the profile entry + set
+# opencode_active_profile to "" (or drop the var — default is ""), or clear
+# opencode_agent_models to {} — the scalar alone reproduces today's shape.
+# Per-host override: set any of the three in host_vars/<host>/vars.yml.
+# Per-work switch without converge: edit ~/.config/opencode/
+# oh-my-opencode-slim.local.json ({agents: {<agent>: "<provider>/<model>"}})
+# and run `slim-local-merge` (installed by the opencode role; merges only
+# agents.*.model over the rendered file, preserving variants/permissions).
+# Local files are per-host, survive converge, and do not propagate (the
+# rendered file does — managed links on Linux, wsl_outbound_opencode copies
+# on Windows).
 opencode_agent_model: "element-win-strata/muse-glimmer-512k"
+opencode_active_profile: ""
+opencode_agent_models: {}
+opencode_provider_hosts:
+  element-win-strata: element-windows
+  cashew-strata: cashew
+# Only providers explicitly listed here may use fleet_gpu_profiles family
+# prefixes. Omitted providers (including all remote endpoints) require exact
+# model keys or prune_allowlist IDs.
+opencode_local_providers: []
+# Named model sets. `offload` expresses the owner routing pattern
+# (LRN-20261228-b7k): planning/research agents stay on Basalt; implementing
+# agents run on cashew-strata (qwen4 @256K) when Basalt is saturated.
+# Queue-first is runtime (fleet-attrib probes /health before dispatch), not
+# part of the static profile — activating this profile is a fleet decision,
+# not an automatic queue reaction. Planning briefs for the weaker secondary
+# model must stay verbose. observer stays on Basalt (vision analysis).
+opencode_profiles:
+  offload:
+    orchestrator: "element-win-strata/muse-glimmer-512k"
+    explorer: "element-win-strata/muse-glimmer-512k"
+    oracle: "element-win-strata/muse-glimmer-512k"
+    librarian: "element-win-strata/muse-glimmer-512k"
+    council: "element-win-strata/muse-glimmer-512k"
+    observer: "element-win-strata/muse-glimmer-512k"
+    fixer: "cashew-strata/qwen4-35b-a3b-balanced"
+    designer: "cashew-strata/qwen4-35b-a3b-balanced"
+    design-expert: "cashew-strata/qwen4-35b-a3b-balanced"
+    security-expert: "cashew-strata/qwen4-35b-a3b-balanced"
 
 # ---------- CRUD / removal semantics (owner directive 2026-19) --------------
 # Full CRUD: everything the fleet ADDS must be removable. Two levels:

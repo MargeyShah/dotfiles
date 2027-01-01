@@ -1757,10 +1757,23 @@ PY
         cp -f "$cfg_src" "$win_dir/.config/opencode/opencode.json"
     fi
     local a
-    for a in oh-my-opencode-slim.json AGENTS.md; do
+    # Use the Ansible-rendered per-host profile when available; the static
+    # repository JSON is only the fresh-install fallback.
+    if [ -f "$HOME/.config/opencode/oh-my-opencode-slim.json" ]; then
+        cp -f "$HOME/.config/opencode/oh-my-opencode-slim.json" "$win_dir/.config/opencode/oh-my-opencode-slim.json"
+    elif [ -f "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim.json" ]; then
+        cp -f "$PROJECT_DIR/dotfiles/.config/opencode/oh-my-opencode-slim.json" "$win_dir/.config/opencode/oh-my-opencode-slim.json"
+    fi
+    for a in AGENTS.md; do
         [ -f "$PROJECT_DIR/dotfiles/.config/opencode/$a" ] &&
             cp -f "$PROJECT_DIR/dotfiles/.config/opencode/$a" "$win_dir/.config/opencode/$a"
     done
+    [ -f "$HOME/.config/opencode/oh-my-opencode-slim.local.json" ] &&
+        cp -f "$HOME/.config/opencode/oh-my-opencode-slim.local.json" "$win_dir/.config/opencode/oh-my-opencode-slim.local.json" || true
+    [ -f "$HOME/.config/opencode/oh-my-opencode-slim.json.fleet" ] &&
+        cp -f "$HOME/.config/opencode/oh-my-opencode-slim.json.fleet" "$win_dir/.config/opencode/oh-my-opencode-slim.json.fleet" || true
+    [ -f "$PROJECT_DIR/ansible/roles/opencode/files/slim-local-merge.py" ] &&
+        cp -f "$PROJECT_DIR/ansible/roles/opencode/files/slim-local-merge.py" "$win_dir/.local/bin/slim-local-merge.py" || true
     local d
     for d in commands skills plugins oh-my-opencode-slim; do
         [ -d "$PROJECT_DIR/dotfiles/.config/opencode/$d" ] && {

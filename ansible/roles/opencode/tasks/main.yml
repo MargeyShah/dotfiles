@@ -145,19 +145,115 @@
     - fleet_family == 'mac'
   tags: opencode
 
-- name: oh-my-opencode-slim rendered (per-host agent model)
+- name: OpenCode config directory exists
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.config/opencode"
+    state: directory
+    mode: "0755"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: oh-my-opencode-slim fleet base rendered
   ansible.builtin.template:
-    src: oh-my-opencode-slim.json.j2
-    dest: "{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.json"
+    src: oh-my-opencode-slim.json.fleet.j2
+    dest: "{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.json.fleet"
     mode: "0644"
   when:
     - fleet_is_known | bool
     - not fleet_in_container
   tags: opencode
 
-# Review finding 6: installer temp cleaned.
+- name: fleet model allow-list rendered
+  ansible.builtin.template:
+    src: slim-model-allowlist.json.j2
+    dest: "{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.models.json"
+    mode: "0644"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: fleet model allow-list linked to active config
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "import json; p='{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.json.fleet'; d=json.load(open(p)); d['_fleet_model_allowlist']=json.load(open('{{ ansible_user_dir }}/.config/opencode/oh-my-opencode-slim.models.json')); json.dump(d,open(p,'w'),indent=2); open(p,'a').write('\\n')"
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: ~/.local/bin exists for the merge helper
+  ansible.builtin.file:
+    path: "{{ ansible_user_dir }}/.local/bin"
+    state: directory
+    mode: "0755"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: slim-local-merge helper installed
+  ansible.builtin.copy:
+    src: slim-local-merge.py
+    dest: "{{ ansible_user_dir }}/.local/bin/slim-local-merge"
+    mode: "0755"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: active profile merged into OpenCode config
+  ansible.builtin.command:
+    cmd: "{{ ansible_user_dir }}/.local/bin/slim-local-merge"
+  register: slim_profile_merge
+  changed_when: slim_profile_merge.rc == 0
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+  notify: opencode profile updated
+
+- name: active profile merge follow-up verified
+  ansible.builtin.command:
+    cmd: "{{ ansible_user_dir }}/.local/bin/slim-local-merge"
+  register: slim_profile_merge_verify
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: profile merge remains valid on follow-up
+  ansible.builtin.assert:
+    that: slim_profile_merge_verify.rc == 0
+    fail_msg: "slim-local-merge failed on the follow-up idempotency pass"
+  when:
+    - fleet_is_known | bool
+    - not fleet_in_container
+  tags: opencode
+
+- name: profile updated notice
+  ansible.builtin.debug:
+    msg: "Per-agent model profile is rendered; fresh OpenCode sessions will use it."
+  changed_when: false
+  tags: opencode
+
 - name: installer temp cleaned
   ansible.builtin.file:
     path: /tmp/opencode-install.sh
     state: absent
   tags: [opencode]
+
+# Windows propagation is performed by setup/lib.sh wsl_outbound_opencode,
+# which copies the already-merged active config and local override sidecar.
+- name: Windows profile propagation is handled by the WSL bridge
+  ansible.builtin.debug:
+    msg: "Windows profile propagation is handled by wsl_outbound_opencode."
+  changed_when: false
+  when: fleet_family == 'wsl'
+  tags: opencode

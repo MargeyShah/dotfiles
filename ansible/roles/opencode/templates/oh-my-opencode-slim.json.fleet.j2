@@ -1,0 +1,13 @@
+{# Fleet-owned rendered base, plus allow-list for safe per-host local selection. #}
+{%- set slim_agents = ["orchestrator", "explorer", "oracle", "designer", "fixer", "design-expert", "security-expert", "librarian", "council", "observer"] -%}
+{%- set profiles = opencode_profiles | default({}) -%}
+{%- set overrides = opencode_agent_models | default({}) -%}
+{%- set allow = {} -%}
+{%- for agent in slim_agents -%}
+{%- set models = namespace(values=[overrides.get(agent), opencode_agent_model]) -%}
+{%- for name, profile in profiles.items() -%}{%- set models.values = models.values + [profile.get(agent)] -%}{%- endfor -%}
+{%- set _ = allow.update({agent: models.values | reject('none') | unique | list}) -%}
+{%- endfor -%}
+{%- set base = lookup('template', 'oh-my-opencode-slim.json.j2') | from_json -%}
+{%- set _ = base.update({'_fleet_model_allowlist': allow}) -%}
+{{ base | to_nice_json }}

@@ -202,6 +202,8 @@ Precedence (low -> high): `group_vars/all.yml` < `group_vars/<group>.yml` <
 override any flag, add host-only package entries. The owner's per-host
 "configure your stuff" layer is exactly that file.
 
+`opencode_active_profile`, `opencode_profiles`, and `opencode_agent_models` in `group_vars/all.yml` select per-agent model sets. The opencode role resolves profile → per-agent override → scalar `opencode_agent_model`, validates provider/model availability against the provider-host map and GPU model allow-list, and preserves one-off host overrides through `oh-my-opencode-slim.local.json` only when the model is already allow-listed. `wsl_outbound_opencode` copies the rendered active profile to the Windows node; the fresh-install path uses the static checked-in config until Ansible renders a host profile.
+
 `group_vars/all.yml` carries: the lane/profile model, the package map
 (`fleet_packages` — apt/brew/cargo per family, resolve_pkg semantics), the
 constants moved out of the old shell lib (zinit/pyenv/nvm/nvim-handroll repos,

@@ -12,7 +12,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
@@ -894,23 +894,123 @@ test("lane + git commit in a worktree (workdir / git -C / cd) -> allowed", async
   ));
 });
 
-test("lane + landing sequence (merge --squash omos/*, then commit, then push) -> allowed", async () => {
+test("lane landing: valid HEAD-bound receipt permits normal and upstream push", async () => {
   const { hooks } = await freshPlugin();
-  // Separate tool calls (the real landing shape): squash-merge arms a
-  // one-shot pending flag that the next main-checkout commit consumes.
-  await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/hook-lane-policy" }, { agent: "fixer" }));
-  await fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'fleet guard + docs: lane worktree policy'" }, { agent: "fixer" }));
-  await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" }));
-  // Same-command chain also lands (pending is local to the segment scan).
-  await fireToolBefore(hooks, toolEvent(
-    "shell", { command: "git merge --squash omos/other-lane && git commit -m 'landing' && git push origin main" }, { agent: "fixer" },
-  ));
+  const repo = path.join(tmpRoot, "review-repo");
+  await mkdir(repo, { recursive: true });
+  const { execFileSync } = await import("node:child_process");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Harness");
+  await writeFile(path.join(repo, "README.md"), "landed\n");
+  git("add", "README.md");
+  git("commit", "-m", "landing");
+  const head = git("rev-parse", "HEAD");
+  const reviewDir = path.join(repo, ".slim", "reviews");
+  await mkdir(reviewDir, { recursive: true });
+  await writeFile(path.join(reviewDir, "hook-lane-policy.json"), JSON.stringify({
+    slug: "hook-lane-policy", tier: "bounded", verdict: "NO_ISSUES",
+    evidence: { mechanical_gates: ["harness passed"] }, reviewed_head: head,
+    timestamp: new Date().toISOString(),
+  }));
+  process.env.FLEET_REVIEW_DIR = reviewDir;
+  process.env.FLEET_REVIEW_HEAD = head;
+  try {
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/hook-lane-policy" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git commit -m 'landing'" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/hook-lane-policy && git commit -m 'landing' && git push -u origin main" }, { agent: "fixer" }));
+    process.env.FLEET_REVIEW_HEAD = "different-head";
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/hook-lane-policy" }, { agent: "fixer" }));
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
+      /stale receipt/,
+    );
+  } finally {
+    delete process.env.FLEET_REVIEW_DIR;
+    delete process.env.FLEET_REVIEW_HEAD;
+  }
+});
+
+test("lane landing: projectDir resolves receipt root and unavailable HEAD fails closed", async () => {
+  const { hooks } = await freshPlugin();
+  const repo = path.join(tmpRoot, "projectdir-repo");
+  const worktree = path.join(repo, ".slim", "worktrees", "projectdir-lane");
+  const reviewDir = path.join(repo, ".slim", "reviews");
+  await mkdir(worktree, { recursive: true });
+  await mkdir(reviewDir, { recursive: true });
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "-b", "main"], { cwd: repo, encoding: "utf8" });
+  execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: repo });
+  execFileSync("git", ["config", "user.name", "Harness"], { cwd: repo });
+  await writeFile(path.join(repo, "README.md"), "landed\n");
+  execFileSync("git", ["add", "README.md"], { cwd: repo });
+  execFileSync("git", ["commit", "-m", "landing"], { cwd: repo });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  await writeFile(path.join(reviewDir, "projectdir-lane.json"), JSON.stringify({
+    slug: "projectdir-lane", tier: "trivial", reviewed_head: head,
+    timestamp: new Date().toISOString(),
+  }));
+  process.env.FLEET_REVIEW_HEAD = "";
+  delete process.env.FLEET_REVIEW_DIR;
+  try {
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/projectdir-lane" }, { agent: "fixer" }));
+    const event = toolEvent("shell", { command: "git push -u origin main" }, { agent: "fixer", workdir: worktree });
+    await assert.rejects(() => fireToolBefore(hooks, event), /current HEAD unavailable/);
+    process.env.FLEET_REVIEW_HEAD = head;
+    await fireToolBefore(hooks, event); // valid receipt proves projectDir resolved root
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/projectdir-lane" }, { agent: "fixer" }));
+    process.env.FLEET_REVIEW_HEAD = "";
+    process.env.FLEET_REVIEW_DIR = reviewDir;
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command: "git push -u origin main" }, { agent: "fixer", workdir: worktree })),
+      /current HEAD unavailable/,
+    );
+  } finally {
+    delete process.env.FLEET_REVIEW_HEAD;
+    delete process.env.FLEET_REVIEW_DIR;
+  }
+});
+
+test("lane landing: explicit main push is gated; implicit upstream push is not misclassified", async () => {
+  const { hooks } = await freshPlugin();
+  process.env.FLEET_REVIEW_HEAD = "abcdef1234567";
+  process.env.FLEET_REVIEW_DIR = path.join(tmpRoot, "missing-implicit-receipts");
+  try {
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/implicit-upstream" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git push" }, { agent: "fixer" }));
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git push origin" }, { agent: "fixer" }));
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
+      /Review gate/,
+    );
+  } finally {
+    delete process.env.FLEET_REVIEW_HEAD;
+    delete process.env.FLEET_REVIEW_DIR;
+  }
+});
+
+test("lane landing: missing receipt blocks push", async () => {
+  const { hooks } = await freshPlugin();
+  process.env.FLEET_REVIEW_HEAD = "abcdef1234567";
+  process.env.FLEET_REVIEW_DIR = path.join(tmpRoot, "missing-receipts");
+  try {
+    await fireToolBefore(hooks, toolEvent("shell", { command: "git merge --squash omos/missing-receipt" }, { agent: "fixer" }));
+    await assert.rejects(
+      () => fireToolBefore(hooks, toolEvent("shell", { command: "git push origin main" }, { agent: "fixer" })),
+      /no receipt/,
+    );
+  } finally {
+    delete process.env.FLEET_REVIEW_HEAD;
+    delete process.env.FLEET_REVIEW_DIR;
+  }
 });
 
 test("lane + git push / read-only git -> allowed", async () => {
   const { hooks } = await freshPlugin();
   const allowed = [
-    "git push origin main",
+    "git push origin main", "git push", "git push origin",
     "git log --oneline -5", "git status --short", "git diff HEAD",
     "git show HEAD", "git branch --show-current", "git worktree list",
     "git fetch origin", "git add dotfiles/.config/opencode/plugins/fleet.js",

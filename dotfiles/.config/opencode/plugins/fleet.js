@@ -857,11 +857,12 @@ const agentBySession = new Map(); // sessionID -> agent (FIFO-capped)
 const directoryBySession = new Map(); // sessionID -> project directory (FIFO-capped)
 const nudged = new Map(); // sessionID -> true (reminder outcome settled)
 const laneSquashPending = new Map(); // sessionID -> a `merge --squash omos/*` was seen; next main-checkout commit is the landing
+const laneReviewPending = new Map(); // sessionID -> slug armed by `merge --squash omos/<slug>`; survives the landing commit, consumed by the gated push (blocked push stays armed)
 const globCache = new Map();
 const stderrWarned = new Set();
 
 function keepBounded() {
-  for (const map of [agentBySession, directoryBySession, nudged, laneSquashPending]) {
+  for (const map of [agentBySession, directoryBySession, nudged, laneSquashPending, laneReviewPending]) {
     while (map.size > MAX_TRACKED_SESSIONS) {
       map.delete(map.keys().next().value);
     }
@@ -1544,13 +1545,183 @@ function laneGitHit(label, seg) {
       "in the worktree (pathspec commits), then squash-merge into main " +
       "from the main checkout and auto-push main. Blocked: " +
       snippet(seg) +
-      ". Read-only git and `git push` stay allowed.",
+      ". Read-only git stays allowed; `git push` to main is review-gated.",
   };
 }
 
-function classifyLaneGit(command, event, sessionID) {
+// ── review gate (owner 2026-12-28): receipt-gated lane push ────────────────
+// The appdev-review stage writes `.slim/reviews/<slug>.json` (gitignored
+// via `.slim/`) after the squash-merge landing commit, bound to that
+// landing HEAD; the push is the only gated step. Design: option (a) — the
+// build lane runs the appdev-review stage itself before pushing (a separate
+// review lane is equally fine — the gate only reads the receipt), so the
+// flow never deadlocks: a blocked push keeps its slug armed, no re-merge.
+// Receipt shape:
+//   { slug, tier: "trivial"|"bounded"|"risky"|"large",
+//     verdict: "NO_ISSUES"|"findings"|...,
+//     evidence: { mechanical_gates: [...], e2e: "<result or documented N/A>" },
+//     reviewed_head: "<landing HEAD sha>", timestamp: "<ISO-8601>" }
+// Tier matrix: trivial → receipt alone (slug + HEAD binding); bounded →
+// NO_ISSUES + mechanical_gates; risky/large → NO_ISSUES + mechanical_gates
+// + e2e. Stale receipt (reviewed_head no longer the current HEAD) = invalid.
+// Env overrides (tests): FLEET_REVIEW_DIR, FLEET_REVIEW_HEAD.
+const REVIEW_TIERS = new Set(["trivial", "bounded", "risky", "large"]);
+
+function reviewRepoRoot(dir) {
+  if (typeof dir !== "string" || !dir) return process.cwd();
+  const marker = "/.slim/worktrees/";
+  const idx = dir.replace(/\\/g, "/").indexOf(marker);
+  return idx >= 0 ? dir.slice(0, idx) || "/" : dir;
+}
+
+function reviewReceiptPath(slug, effective, projectDir) {
+  if (typeof process.env.FLEET_REVIEW_DIR === "string" && process.env.FLEET_REVIEW_DIR.trim()) {
+    return path.join(process.env.FLEET_REVIEW_DIR.trim(), `${slug}.json`);
+  }
+  return path.join(
+    reviewRepoRoot(effective ?? projectDir ?? process.cwd()),
+    ".slim", "reviews", `${slug}.json`,
+  );
+}
+
+function currentReviewHead(effective, projectDir) {
+  if (typeof process.env.FLEET_REVIEW_HEAD === "string") {
+    return process.env.FLEET_REVIEW_HEAD.trim();
+  }
+  const root = reviewRepoRoot(effective ?? projectDir ?? process.cwd());
+  try {
+    const res = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: root, encoding: "utf8", timeout: 3000, windowsHide: true,
+    });
+    if (res.status === 0 && typeof res.stdout === "string" && res.stdout.trim()) {
+      return res.stdout.trim();
+    }
+  } catch { /* fail-closed: caller rejects receipts when HEAD is unavailable */ }
+  return null;
+}
+
+function evidencePresent(evidence, keys) {
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) return false;
+  for (const key of keys) {
+    const v = evidence[key];
+    if (Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim())) return true;
+    if (typeof v === "string" && v.trim()) return true;
+  }
+  return false;
+}
+
+function tierRequirement(tier) {
+  if (tier === "trivial") return "tier 'trivial' (no verdict/evidence beyond slug + reviewed_head binding)";
+  if (tier === "bounded") return "tier 'bounded': verdict NO_ISSUES + evidence.mechanical_gates (non-empty)";
+  if (tier === "risky" || tier === "large") {
+    return `tier '${tier}': verdict NO_ISSUES + evidence.mechanical_gates (non-empty) + evidence.e2e (result or documented N/A)`;
+  }
+  return "tier 'trivial' | 'bounded' | 'risky' | 'large'";
+}
+
+function validateReviewReceipt(receipt, slug, head) {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    return { ok: false, reason: "receipt is not a JSON object" };
+  }
+  if (receipt.slug !== slug) {
+    return { ok: false, reason: `receipt slug ${JSON.stringify(receipt.slug)} != omos/${slug}` };
+  }
+  if (!REVIEW_TIERS.has(receipt.tier)) {
+    return { ok: false, reason: `receipt tier ${JSON.stringify(receipt.tier)} is not one of trivial|bounded|risky|large` };
+  }
+  if (typeof receipt.reviewed_head !== "string" || !receipt.reviewed_head.trim()) {
+    return { ok: false, reason: "receipt has no reviewed_head" };
+  }
+  if (typeof head !== "string" || !head.trim()) {
+    return { ok: false, reason: "current HEAD unavailable; cannot verify reviewed_head binding" };
+  }
+  if (
+    receipt.reviewed_head !== head &&
+    !(receipt.reviewed_head.length >= 7 && head.startsWith(receipt.reviewed_head)) &&
+    !(head.length >= 7 && receipt.reviewed_head.startsWith(head))
+  ) {
+    return { ok: false, reason: `stale receipt: reviewed_head ${receipt.reviewed_head} != current HEAD ${head} — re-run the review after the landing commit` };
+  }
+  if (typeof receipt.timestamp !== "string" || !receipt.timestamp.trim() || Number.isNaN(Date.parse(receipt.timestamp))) {
+    return { ok: false, reason: "receipt has no valid ISO-8601 timestamp" };
+  }
+  if (receipt.tier === "trivial") return { ok: true };
+  if (receipt.verdict !== "NO_ISSUES") {
+    return { ok: false, reason: `verdict is ${JSON.stringify(receipt.verdict)}, not NO_ISSUES (findings/ESCALATE need another round)` };
+  }
+  if (!evidencePresent(receipt.evidence, ["mechanical_gates", "mechanical"])) {
+    return { ok: false, reason: "evidence.mechanical_gates missing or empty" };
+  }
+  if ((receipt.tier === "risky" || receipt.tier === "large") &&
+      !evidencePresent(receipt.evidence, ["e2e", "e2e_evidence"])) {
+    return { ok: false, reason: "evidence.e2e missing (result or documented N/A) for risky/large" };
+  }
+  return { ok: true };
+}
+
+function checkReviewReceipt(slug, effective, projectDir) {
+  const receiptPath = reviewReceiptPath(slug, effective, projectDir);
+  let raw;
+  try {
+    raw = readFileSync(receiptPath, "utf8");
+  } catch {
+    return { ok: false, receiptPath, reason: `no receipt at ${receiptPath}`, requirement: tierRequirement(undefined) };
+  }
+  let receipt;
+  try {
+    receipt = JSON.parse(raw);
+  } catch {
+    return { ok: false, receiptPath, reason: `receipt at ${receiptPath} is not valid JSON`, requirement: tierRequirement(undefined) };
+  }
+  const verdict = validateReviewReceipt(receipt, slug, currentReviewHead(effective, projectDir));
+  if (verdict.ok) return { ok: true, receiptPath };
+  return { ok: false, receiptPath, reason: verdict.reason, requirement: tierRequirement(receipt?.tier) };
+}
+
+// `git push` positionals: remote first, refspec second; value-taking flags
+// (and --flag=value forms) are skipped. Returns {remote, dest} (null = absent).
+function gitPushTarget(args) {
+  const valueFlags = new Set(["--set-upstream-to", "--push-option", "-o", "--exec", "--receive-pack"]);
+  const booleanFlags = new Set(["-u", "--set-upstream"]);
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (t.startsWith("--") && t.includes("=")) continue;
+    if (valueFlags.has(t)) { i++; continue; }
+    if (booleanFlags.has(t)) continue;
+    if (t.startsWith("-") && t !== "-") continue;
+    positionals.push(t);
+  }
+  return {
+    remote: positionals[0] ?? null,
+    dest: positionals.length > 1 ? positionals[1] : null,
+  };
+}
+
+function pushDestBranch(dest) {
+  if (!dest) return null;
+  const d = dest.includes(":") ? dest.split(":")[1] : dest;
+  return d.replace(/^refs\/heads\//, "");
+}
+
+function reviewGateHit(slug, gate, seg) {
+  return {
+    kind: "review-gate",
+    label: `review gate for omos/${slug}`,
+    message:
+      `[fleet-guard] Review gate: push to main needs a review receipt ` +
+      `at ${gate.receiptPath} for omos/${slug} — ${gate.reason}. Required: ` +
+      `${gate.requirement}. Run the appdev-review stage (skill) in this lane ` +
+      `(or dispatch a review lane to write the receipt bound to the landing ` +
+      `HEAD), then push again — the landing is already done; the blocked ` +
+      `push stays armed, no re-merge needed. Blocked: ${snippet(seg)}.`,
+  };
+}
+
+function classifyLaneGit(command, event, sessionID, projectDir) {
   let cwdOverride = eventWorkdir(event); // null = main checkout (outside a worktree)
   let pendingLocal = false;
+  let squashSlugLocal = null; // slug armed by a `merge --squash omos/<slug>` earlier in this command
   for (const seg of splitSegments(command)) {
     const toks = stripCommandPrefixes(tokenize(seg));
     if (!toks.length) continue;
@@ -1567,11 +1738,19 @@ function classifyLaneGit(command, event, sessionID) {
     if (info.sub === "merge") {
       if (inWorktree) continue;
       const squash = info.args.some((a) => a === "--squash");
-      const omos = info.args.some(
+      const omosArg = info.args.find(
         (a) => !a.startsWith("-") && a.startsWith("omos/"),
       );
-      if (squash && omos) {
+      if (squash && omosArg) {
         pendingLocal = true;
+        const slug = omosArg.slice("omos/".length);
+        if (/^[A-Za-z0-9._-]+$/.test(slug)) {
+          squashSlugLocal = slug;
+          if (typeof sessionID === "string" && sessionID) {
+            laneReviewPending.set(sessionID, slug);
+            keepBounded();
+          }
+        }
         if (typeof sessionID === "string" && sessionID) {
           laneSquashPending.set(sessionID, true);
           keepBounded();
@@ -1593,7 +1772,32 @@ function classifyLaneGit(command, event, sessionID) {
       if (inWorktree) continue;
       return laneGitHit(`git ${info.sub} on main checkout`, seg);
     }
-    // push / pull / fetch / add / log / status / diff / show / branch /
+    if (info.sub === "push") {
+      // Lane branches are never pushed (j5f) — defense in depth.
+      if (info.args.some((a) => !a.startsWith("-") && /^(?:refs\/heads\/)?omos\//.test(a))) {
+        return laneGitHit("git push of omos/<slug> branch", seg);
+      }
+      const { remote, dest } = gitPushTarget(info.args);
+      const destBranch = pushDestBranch(dest);
+      // Only an explicit main destination is review-gated. A push without a
+      // refspec follows Git's configured push/upstream target, which this
+      // lightweight classifier cannot safely infer; don't misclassify it as
+      // origin/main. Lane branches themselves remain blocked above.
+      const isMainPush = destBranch === "main";
+      if (!isMainPush) continue;
+      const slug =
+        squashSlugLocal ??
+        (typeof sessionID === "string" ? laneReviewPending.get(sessionID) : undefined);
+      if (!slug) continue; // no landing armed this session → fail-open (pre-landing push / reloaded hook)
+      const gate = checkReviewReceipt(slug, effective, projectDir);
+      if (gate.ok) {
+        if (typeof sessionID === "string" && sessionID) laneReviewPending.delete(sessionID);
+        squashSlugLocal = null;
+        continue;
+      }
+      return reviewGateHit(slug, gate, seg);
+    }
+    // pull / fetch / add / log / status / diff / show / branch /
     // worktree / stash / ...: always allowed.
   }
   return null;
@@ -1830,7 +2034,7 @@ function evaluateBefore(event, projectDir) {
     // via squash-merge + commit + push; orchestrator unchanged above,
     // unknown agents fail open.
     if (agent !== undefined && agent !== ORCHESTRATOR) {
-      const lane = classifyLaneGit(command, event, sessionID);
+      const lane = classifyLaneGit(command, event, sessionID, projectDir);
       if (lane) {
         return {
           kind: "lane-workflow",

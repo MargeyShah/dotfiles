@@ -23,7 +23,7 @@ unknown aliases still 404 with `known_aliases`.
 
 ## Windows PowerShell `q` fleet SSH helper
 
-Status: open
+Status: done (2096963, 2027-01-01)
 
 Add a PowerShell `q` helper for the Windows node and deploy/update it through the existing Windows provisioning path (Ansible and/or WSL-driven fresh-install convergence). Derive destinations from the Windows SSH config rather than adding a parallel fleet roster. Match the useful behavior of the existing zsh `q()`: list/select other fleet hosts, exclude the current host, wake the selection through the fleet wake app when needed, then SSH using the existing aliases/config semantics. Add fresh-install and idempotency verification.
 

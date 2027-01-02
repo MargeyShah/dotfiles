@@ -144,7 +144,7 @@ function q(){
   # so a false "down" (up but password-only) is harmless.
   if ! ssh -o BatchMode=yes -o ConnectTimeout=4 "$target" true 2>/dev/null; then
     if (( $+functions[wake] )); then
-      wake "${(L)target}"
+      wake "$target"
     fi
   fi
   ssh "$target"

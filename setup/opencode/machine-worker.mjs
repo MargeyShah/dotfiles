@@ -10,7 +10,7 @@
 //   node machine-worker.mjs     (Windows, node >= 22)
 import crypto from "node:crypto";
 import os from "node:os";
-import { readFileSync, appendFileSync, writeFileSync, lstatSync, readdirSync, mkdirSync, rmSync, renameSync, existsSync } from "node:fs";
+import { readFileSync, appendFileSync, writeFileSync, lstatSync, readdirSync, mkdirSync, rmSync, renameSync, existsSync, openSync, closeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
 
@@ -61,6 +61,40 @@ const cfg = (() => { try { return JSON.parse(readFileSync(`${os.homedir()}/.conf
 const homeKey = Buffer.from(process.env.HOME_KEY || cfg.home, "base64url");
 const url = process.env.HOME_URL || cfg.url;
 const log = (...a) => console.error(new Date().toISOString(), ...a);
+// Single instance per home: two workers on one peer key replace each
+// other's link at the home and flap (`connected; hello sent` then
+// `link ended: closed` ~0.01s later). Claim an exclusive pid lock before
+// dialing; a duplicate exits 0 (launchd KeepAlive restarts it, where the
+// lock then re-resolves — the holder keeps the link). A stale lock (dead
+// holder) is stolen. WORKER_SINGLETON=0 disables; WORKER_SINGLETON_FILE
+// overrides the path (containers have their own HOME/FS, so unaffected).
+if (process.env.WORKER_SINGLETON !== "0") {
+  const lockPath = process.env.WORKER_SINGLETON_FILE || `${os.homedir()}/.local/state/opencode/machine-worker.lock`;
+  const acquire = () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        mkdirSync(path.dirname(lockPath), { recursive: true });
+        const fd = openSync(lockPath, "wx");
+        try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+        process.on("exit", () => { try { if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) rmSync(lockPath, { force: true }); } catch {} });
+        // Default SIGTERM/SIGINT termination skips `exit` handlers here.
+        process.on("SIGTERM", () => process.exit(0));
+        process.on("SIGINT", () => process.exit(0));
+        return true;
+      } catch (e) {
+        if (e.code !== "EEXIST") return true; // lock unusable — don't block the only worker
+        let holder = 0; try { holder = Number(readFileSync(lockPath, "utf8").trim()); } catch {}
+        if (holder && holder !== process.pid) {
+          try { process.kill(holder, 0); log("another worker (pid " + holder + ") holds the link — exiting"); process.exit(0); }
+          catch (err) { if (err.code === "EPERM") { log("another worker (pid " + holder + ") holds the link — exiting"); process.exit(0); } }
+        }
+        try { rmSync(lockPath, { force: true }); } catch {}
+      }
+    }
+    return true; // give up stealing — dial anyway rather than never connect
+  };
+  acquire();
+}
 // Backstop (opt-in, container workers): BACKSTOP_TOUCH=<path> — a file
 // rewritten on every inbound message (job start/exit/stdin, fs ops, …);
 // BACKSTOP_IDLE_MINUTES=<n> — exit 0 once that file is stale beyond n

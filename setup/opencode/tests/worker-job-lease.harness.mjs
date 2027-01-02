@@ -19,6 +19,14 @@ test("worker lease tracks concurrent starts and exits with a quiet-job heartbeat
   assert.match(source, /if \(activeJobs\.size > 0\) publishJobLease\(\)/);
 });
 
+test("single instance per home: exclusive pid lock, duplicate exits, stale lock stolen", () => {
+  assert.match(source, /WORKER_SINGLETON !== "0"/);
+  assert.match(source, /machine-worker\.lock/);
+  assert.match(source, /openSync\(lockPath, "wx"\)/);
+  assert.match(source, /process\.kill\(holder, 0\)/);
+  assert.match(source, /another worker \(pid/);
+});
+
 test("lease writes are atomic and private, and daemon exit clears stale state", () => {
   assert.match(source, /writeFileSync\(tmp, body, \{ mode: 0o600 \}\)/);
   assert.match(source, /renameSync\(tmp, JOB_LEASE_FILE\)/);

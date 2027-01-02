@@ -147,6 +147,28 @@
     - fleet_family == 'mac'
   tags: opencode
 
+# A stray system-domain daemon with the same label (Pine, Dec 25) dialed
+# the same peer key and flapped the link; the gui agent is the single worker.
+- name: system-domain machine-worker daemon booted out (mac)
+  ansible.builtin.command:
+    cmd: "launchctl bootout system/com.margeyshah.opencode-machine-worker"
+  failed_when: false
+  changed_when: false
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
+- name: system-domain machine-worker plist removed (mac)
+  ansible.builtin.file:
+    path: /Library/LaunchDaemons/com.margeyshah.opencode-machine-worker.plist
+    state: absent
+  become: true
+  when:
+    - fleet_is_known | bool
+    - fleet_family == 'mac'
+  tags: opencode
+
 - name: launchd serve agent booted out (mac; desktop app owns port)
   ansible.builtin.command:
     cmd: "launchctl bootout gui/{{ ansible_user_uid | default('501') }}/com.margeyshah.opencode-serve"

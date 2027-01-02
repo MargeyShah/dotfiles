@@ -3168,6 +3168,13 @@ sync_opencode_service() {
         install_launch_agent "$PROJECT_DIR/setup/launchd/com.margeyshah.opencode-machine-worker.plist" "$worker_plist"
         ensure_opencode_service_json
         launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-serve" 2>/dev/null || true
+        # Single worker: a stray system-domain daemon with the same label
+        # (Pine, Dec 25) dialed the same peer key and flapped the link.
+        # The gui agent above is the one; drop the system one if present.
+        if [ -f /Library/LaunchDaemons/com.margeyshah.opencode-machine-worker.plist ]; then
+            launchctl bootout system/com.margeyshah.opencode-machine-worker 2>/dev/null || sudo launchctl bootout system/com.margeyshah.opencode-machine-worker 2>/dev/null || true
+            sudo -n rm -f /Library/LaunchDaemons/com.margeyshah.opencode-machine-worker.plist 2>/dev/null || sudo rm -f /Library/LaunchDaemons/com.margeyshah.opencode-machine-worker.plist 2>/dev/null || true
+        fi
         launchctl bootout "gui/$(id -u)/com.margeyshah.opencode-machine-worker" 2>/dev/null || true
         launchctl bootstrap "gui/$(id -u)" "$worker_plist" 2>/dev/null || true
         # Worker Macs sleep by design (WoL wake on demand) — no sleep pin:

@@ -1,0 +1,40 @@
+---
+# q.yml — Windows PowerShell fleet SSH picker, sourced from the repo helper.
+
+- name: q helper directory present
+  ansible.windows.win_file:
+    path: "{{ fleet_win_userprofile }}\\.config\\opencode"
+    state: directory
+  tags: [windows]
+
+- name: q helper copied from repo source
+  ansible.windows.win_copy:
+    src: "{{ fleet_repo_root }}/setup/q.ps1"
+    dest: "{{ fleet_win_userprofile }}\\.config\\opencode\\q.ps1"
+  tags: [windows]
+
+- name: q helper loaded by Windows PowerShell 5.1 + PowerShell 7 profiles
+  ansible.windows.win_shell:
+    cmd: |
+      $helper = Join-Path $env:USERPROFILE '.config\opencode\q.ps1'
+      $markerStart = '# BEGIN fleet q helper (managed)'
+      $markerEnd = '# END fleet q helper (managed)'
+      $profilePaths = @(
+        (Join-Path $env:USERPROFILE 'Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1'),
+        (Join-Path $env:USERPROFILE 'Documents\PowerShell\Microsoft.PowerShell_profile.ps1')
+      ) | Select-Object -Unique
+      foreach ($profile in $profilePaths) {
+        $dir = Split-Path -Parent $profile
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $old = if (Test-Path -LiteralPath $profile) { Get-Content -LiteralPath $profile -Raw } else { '' }
+        $block = "$markerStart`r`n. `"$helper`"`r`n$markerEnd"
+        if ($old -match '(?s)# BEGIN fleet q helper \(managed\).*?# END fleet q helper \(managed\)') {
+          $new = [regex]::Replace($old, '(?s)# BEGIN fleet q helper \(managed\).*?# END fleet q helper \(managed\)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $block }, 1)
+        } else {
+          $new = $old.TrimEnd() + "`r`n`r`n$block`r`n"
+        }
+        if ($new -cne $old) { Set-Content -LiteralPath $profile -Value $new -NoNewline; Write-Output "CHANGED $profile" }
+      }
+  register: win_q_profiles
+  changed_when: "'CHANGED' in win_q_profiles.stdout"
+  tags: [windows]

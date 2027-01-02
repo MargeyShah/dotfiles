@@ -56,6 +56,9 @@
 - name: Lane tasks — sshd convention + mesh
   ansible.builtin.import_tasks: sshd.yml
 
+- name: Lane tasks — q helper (PowerShell profiles)
+  ansible.builtin.import_tasks: q.yml
+
 - name: Lane tasks — git identity + signing
   ansible.builtin.import_tasks: git.yml
 
